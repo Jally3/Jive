@@ -1,7 +1,7 @@
 import 'package:flutter/material.dart';
 
 /// 播放画面上的手势层：单击切换控制条、双击播放/暂停、
-/// 横向滑动快进快退、长按右侧 2 倍速、纵向滑动调亮度/音量。
+/// 横向滑动快进快退、左右侧长按 2 倍速、纵向滑动调亮度/音量。
 /// 具体手势逻辑由宿主页面通过回调实现；涉及区域尺寸的回调
 /// 会把手势区域的宽/高一并传出。
 class PlayerGestureLayer extends StatelessWidget {
@@ -69,7 +69,7 @@ class PlayerGestureLayer extends StatelessWidget {
 }
 
 /// 屏幕锁定时的精简手势层：单击只唤出解锁按钮，
-/// 右半屏长按仍可临时倍速；滑动和双击不会下传。
+/// 左右侧长按仍可临时倍速；滑动和双击不会下传。
 class PlayerLockedGestureLayer extends StatelessWidget {
   const PlayerLockedGestureLayer({
     super.key,

@@ -47,6 +47,11 @@ abstract class PlayerStateBase extends ConsumerState<PlayerPage>
   Future<void> _resumePlayback([VideoPlayerController? target]);
   void _skipOutro();
   void _queueVolumeChange(double value);
+  Future<void> _queuePlaybackSpeedChange(
+    VideoPlayerController current,
+    double speed, {
+    required bool updateBaseSpeed,
+  });
 
   // ── 屏幕手势（player_gestures.dart）─────────────────────────────
   void _stopSpeedBoost(VideoPlayerController? current);
@@ -112,7 +117,6 @@ abstract class PlayerStateBase extends ConsumerState<PlayerPage>
   Duration positionBeforeSeek = Duration.zero;
   Duration screenSeekStartPosition = Duration.zero;
   double screenSeekStartX = 0;
-  bool screenLongPressOnRight = false;
   double playbackSpeed = 1;
   double playbackVolume = 1;
   double volumeBeforeMute = 1;
@@ -131,6 +135,8 @@ abstract class PlayerStateBase extends ConsumerState<PlayerPage>
   final ValueNotifier<({bool isVolume, double value})?> verticalDrag =
       ValueNotifier(null);
   Future<void> longPressSpeedChange = Future.value();
+  int _speedBoostChangeGeneration = 0;
+  bool _baseSpeedChangePending = false;
   bool wasPlayingBeforeSeek = false;
   Future<void> seekPause = Future.value();
   int seekGeneration = 0;

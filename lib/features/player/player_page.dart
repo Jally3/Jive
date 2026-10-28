@@ -160,6 +160,14 @@ class _PlayerPageState extends PlayerStateBase
   }
 
   @override
+  void didChangeMetrics() {
+    // 左右横屏翻转时宽高可能相同，仅安全区变化。取消依赖旧坐标的拖动，
+    // 保留触摸锁和仍有效的长按；系统取消触摸时再走长按取消回调。
+    _screenHorizontalDragCancel();
+    _screenVerticalDragEnd();
+  }
+
+  @override
   void dispose() {
     _startupTrace?.cancel();
     setupGeneration++;

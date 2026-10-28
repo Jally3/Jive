@@ -8,15 +8,20 @@ mixin PlayerScreenGestures on PlayerStateBase {
     if (current == null ||
         !current.value.isInitialized ||
         current.value.duration <= Duration.zero ||
+        !_isAppForeground ||
+        !_playbackDesired ||
+        failed ||
+        current.value.isCompleted ||
+        _episodeMenuOpen ||
+        _speedMenuOpen ||
+        speedBoosting.value ||
+        _baseSpeedChangePending ||
         isSeeking ||
         seekCommitting.value) {
       return;
     }
-    screenSeekStartX = details.localPosition.dx;
-    screenSeekStartPosition = current.value.position;
-    screenLongPressOnRight = details.localPosition.dx >= width / 2;
     controlsTimer?.cancel();
-    if (screenLongPressOnRight && current.value.isPlaying) {
+    if (current.value.isPlaying) {
       unawaited(HapticFeedback.lightImpact());
       speedBoosting.value = true;
       speedBoostFallback.value = current.value.isBuffering;
@@ -213,14 +218,9 @@ mixin PlayerScreenGestures on PlayerStateBase {
   }
 
   void _queueSpeedBoostChange(VideoPlayerController current, double speed) {
-    longPressSpeedChange = longPressSpeedChange.catchError((_) {}).then((
-      _,
-    ) async {
-      if (!mounted || !identical(controller, current)) return;
-      try {
-        await current.setPlaybackSpeed(speed);
-      } catch (_) {}
-    });
+    unawaited(
+      _queuePlaybackSpeedChange(current, speed, updateBaseSpeed: false),
+    );
   }
 
   @override

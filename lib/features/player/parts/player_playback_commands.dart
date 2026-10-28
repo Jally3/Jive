@@ -65,6 +65,7 @@ mixin PlayerPlaybackCommands on PlayerStateBase {
       return;
     }
     _playbackDesired = false;
+    _stopSpeedBoost(current);
     playbackToggleInFlight = true;
     try {
       await current.pause();
@@ -159,15 +160,51 @@ mixin PlayerPlaybackCommands on PlayerStateBase {
   Future<void> _setPlaybackSpeed(double speed) async {
     final current = controller;
     if (current == null || !current.value.isInitialized) return;
-    try {
-      await current.setPlaybackSpeed(speed);
-      if (mounted && identical(controller, current)) {
-        setState(() => playbackSpeed = speed);
-        _showControls();
+    _stopSpeedBoost(current);
+    await _queuePlaybackSpeedChange(current, speed, updateBaseSpeed: true);
+  }
+
+  @override
+  Future<void> _queuePlaybackSpeedChange(
+    VideoPlayerController current,
+    double speed, {
+    required bool updateBaseSpeed,
+  }) {
+    final generation = ++_speedBoostChangeGeneration;
+    if (updateBaseSpeed) _baseSpeedChangePending = true;
+    final change = longPressSpeedChange.catchError((_) {}).then((_) async {
+      if (!mounted ||
+          !identical(controller, current) ||
+          generation != _speedBoostChangeGeneration) {
+        return;
       }
-    } catch (_) {
-      if (mounted) showAppToast(context, '倍速切换失败，请稍后重试');
-    }
+      try {
+        await current.setPlaybackSpeed(speed);
+        if (updateBaseSpeed &&
+            mounted &&
+            identical(controller, current) &&
+            generation == _speedBoostChangeGeneration) {
+          setState(() => playbackSpeed = speed);
+          _showControls();
+        }
+      } catch (_) {
+        if (mounted &&
+            identical(controller, current) &&
+            generation == _speedBoostChangeGeneration) {
+          if (updateBaseSpeed) {
+            showAppToast(context, '倍速切换失败，请稍后重试');
+          } else {
+            _stopSpeedBoost(current);
+          }
+        }
+      } finally {
+        if (updateBaseSpeed && generation == _speedBoostChangeGeneration) {
+          _baseSpeedChangePending = false;
+        }
+      }
+    });
+    longPressSpeedChange = change;
+    return change;
   }
 
   Future<void> _downloadCurrentEpisode() async {

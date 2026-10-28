@@ -75,6 +75,8 @@ class _FakeVideoPlayerPlatform extends VideoPlayerPlatform {
   Duration videoDuration = const Duration(minutes: 10);
   Duration Function(Duration requested)? seekLanding;
   Completer<void>? seekGate;
+  bool rejectBoost = false;
+  Completer<void>? speedGate;
   int _nextPlayerId = 0;
 
   int get lastPlayerId => _nextPlayerId - 1;
@@ -184,6 +186,8 @@ class _FakeVideoPlayerPlatform extends VideoPlayerPlatform {
   @override
   Future<void> setPlaybackSpeed(int playerId, double speed) async {
     calls.add('setPlaybackSpeed:$playerId:$speed');
+    if (rejectBoost && speed == 2) throw StateError('unsupported speed');
+    await speedGate?.future;
   }
 
   @override
@@ -1319,6 +1323,220 @@ void main() {
     await _unmountPlayerPage(tester);
   });
 
+  for (final fraction in [0.15, 0.5, 0.85]) {
+    testWidgets('hold at $fraction restores the selected 3× speed', (
+      tester,
+    ) async {
+      final video = _playableVideo('https://example.com/1.mp4');
+      await _pumpPlayerPage(
+        tester,
+        video: video,
+        repository: _FakeVideoRepository(video),
+      );
+      await _pumpUntil(tester, () => videoPlatform.playing[0] == true);
+      await tester.tap(find.byKey(const ValueKey('playback-speed-menu')));
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(find.text('3×'));
+      await tester.tap(find.text('3×'));
+      await tester.pumpAndSettle();
+      final bounds = tester.getRect(find.byType(PlayerGestureLayer));
+      final finger = await tester.startGesture(
+        Offset(bounds.left + bounds.width * fraction, bounds.center.dy),
+      );
+      await tester.pump(const Duration(milliseconds: 600));
+      expect(videoPlatform.calls.last, 'setPlaybackSpeed:0:2.0');
+      await finger.moveBy(const Offset(30, 0));
+      await tester.pump();
+      expect(videoPlatform.seekPositions, isEmpty);
+      await finger.up();
+      await tester.pump();
+      expect(videoPlatform.calls.last, 'setPlaybackSpeed:0:3.0');
+      expect(find.text('3×'), findsOneWidget);
+      await _unmountPlayerPage(tester);
+    });
+  }
+
+  for (final interruption in ['pause', 'completed', 'error']) {
+    testWidgets('2× hold ends on $interruption before finger release', (
+      tester,
+    ) async {
+      final video = _playableVideo('https://example.com/1.mp4');
+      await _pumpPlayerPage(
+        tester,
+        video: video,
+        repository: _FakeVideoRepository(video),
+      );
+      await _pumpUntil(tester, () => videoPlatform.playing[0] == true);
+      final current = tester
+          .widget<VideoPlayer>(find.byType(VideoPlayer))
+          .controller;
+      final bounds = tester.getRect(find.byType(PlayerGestureLayer));
+      final finger = await tester.startGesture(
+        Offset(bounds.right - 50, bounds.center.dy),
+      );
+      await tester.pump(const Duration(milliseconds: 600));
+      expect(current.value.playbackSpeed, 2);
+      if (interruption == 'pause') {
+        await tester.tap(find.byTooltip('暂停'));
+      } else if (interruption == 'completed') {
+        videoPlatform.emitCompleted(0);
+      } else {
+        videoPlatform.emitError(0);
+      }
+      await tester.pump();
+      await tester.pump();
+      expect(current.value.playbackSpeed, 1);
+      await finger.up();
+      await tester.pump();
+      await _unmountPlayerPage(tester);
+    });
+  }
+
+  testWidgets('rejected 2× hold restores base speed and hides boost feedback', (
+    tester,
+  ) async {
+    final video = _playableVideo('https://example.com/1.mp4');
+    await _pumpPlayerPage(
+      tester,
+      video: video,
+      repository: _FakeVideoRepository(video),
+    );
+    await _pumpUntil(tester, () => videoPlatform.playing[0] == true);
+    videoPlatform.rejectBoost = true;
+    final current = tester
+        .widget<VideoPlayer>(find.byType(VideoPlayer))
+        .controller;
+    final bounds = tester.getRect(find.byType(PlayerGestureLayer));
+    final finger = await tester.startGesture(
+      Offset(bounds.right - 50, bounds.center.dy),
+    );
+    await tester.pump(const Duration(milliseconds: 600));
+    await tester.pump();
+    expect(current.value.playbackSpeed, 1);
+    final indicator = tester.widget<PlayerGestureIndicator>(
+      find.byType(PlayerGestureIndicator).first,
+    );
+    expect(indicator.speedBoosting.value, isFalse);
+    await finger.up();
+    await _unmountPlayerPage(tester);
+  });
+
+  testWidgets(
+    'canceling 2× hold while speed write is pending restores base speed',
+    (tester) async {
+      final video = _playableVideo('https://example.com/1.mp4');
+      await _pumpPlayerPage(
+        tester,
+        video: video,
+        repository: _FakeVideoRepository(video),
+      );
+      await _pumpUntil(tester, () => videoPlatform.playing[0] == true);
+      final gate = Completer<void>();
+      videoPlatform.speedGate = gate;
+      final current = tester
+          .widget<VideoPlayer>(find.byType(VideoPlayer))
+          .controller;
+      final bounds = tester.getRect(find.byType(PlayerGestureLayer));
+      final finger = await tester.startGesture(
+        Offset(bounds.right - 50, bounds.center.dy),
+      );
+      await tester.pump(const Duration(milliseconds: 600));
+      await finger.cancel();
+      gate.complete();
+      await tester.pump();
+      await tester.pump();
+      expect(current.value.playbackSpeed, 1);
+      await _unmountPlayerPage(tester);
+    },
+  );
+
+  testWidgets('new menu speed wins over a pending hold restoration', (
+    tester,
+  ) async {
+    final video = _playableVideo('https://example.com/1.mp4');
+    await _pumpPlayerPage(
+      tester,
+      video: video,
+      repository: _FakeVideoRepository(video),
+    );
+    await _pumpUntil(tester, () => videoPlatform.playing[0] == true);
+    final gate = Completer<void>();
+    videoPlatform.speedGate = gate;
+    final current = tester
+        .widget<VideoPlayer>(find.byType(VideoPlayer))
+        .controller;
+    final bounds = tester.getRect(find.byType(PlayerGestureLayer));
+    final finger = await tester.startGesture(
+      Offset(bounds.left + bounds.width * 0.25, bounds.center.dy),
+    );
+    await tester.pump(const Duration(milliseconds: 600));
+    await finger.up();
+    await tester.tap(find.byKey(const ValueKey('playback-speed-menu')));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('3×'));
+    await tester.tap(find.text('3×'));
+    await tester.pump();
+    gate.complete();
+    await tester.pump();
+    await tester.pump();
+    await tester.pumpAndSettle();
+    expect(current.value.playbackSpeed, 3);
+    expect(videoPlatform.calls.last, 'setPlaybackSpeed:0:3.0');
+    expect(find.text('3×'), findsOneWidget);
+    await _unmountPlayerPage(tester);
+  });
+
+  testWidgets(
+    'new episode hold does not wait for the old controller speed write',
+    (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(844, 390);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(tester.view.resetPhysicalSize);
+      final video = _playableSeries('https://example.com');
+      await _pumpPlayerPage(
+        tester,
+        video: video,
+        repository: _FakeVideoRepository(video),
+      );
+      await _pumpUntil(tester, () => videoPlatform.playing[0] == true);
+      final gate = Completer<void>();
+      addTearDown(() {
+        if (!gate.isCompleted) gate.complete();
+      });
+      videoPlatform.speedGate = gate;
+      final bounds = tester.getRect(find.byType(PlayerGestureLayer));
+      final finger = await tester.startGesture(
+        Offset(bounds.left + bounds.width * 0.25, bounds.center.dy),
+      );
+      await tester.pump(const Duration(milliseconds: 600));
+      await finger.up();
+      videoPlatform.speedGate = null;
+      await tester.tap(find.byKey(const ValueKey('player-next-episode')));
+      await _pumpUntil(
+        tester,
+        () =>
+            find.byKey(const ValueKey('fake-video-1')).evaluate().isNotEmpty &&
+            videoPlatform.playing[1] == true,
+      );
+      final current = tester
+          .widget<VideoPlayer>(find.byType(VideoPlayer))
+          .controller;
+      final nextFinger = await tester.startGesture(
+        Offset(bounds.left + bounds.width * 0.25, bounds.center.dy),
+      );
+      await tester.pump(const Duration(milliseconds: 600));
+      expect(current.value.playbackSpeed, 2);
+      gate.complete();
+      await tester.pump();
+      expect(current.value.playbackSpeed, 2);
+      await nextFinger.up();
+      await tester.pump();
+      expect(current.value.playbackSpeed, 1);
+      await _unmountPlayerPage(tester);
+    },
+  );
+
   testWidgets('long press shows a compact 2× indicator at the top right', (
     tester,
   ) async {
@@ -1417,66 +1635,69 @@ void main() {
     );
   });
 
-  testWidgets('2× hold falls back during buffering and retries only once', (
-    tester,
-  ) async {
-    final video = _playableVideo('https://example.com/1.mp4');
-    await _pumpPlayerPage(
-      tester,
-      video: video,
-      repository: _FakeVideoRepository(video),
-    );
-    await _pumpUntil(tester, () => videoPlatform.playing[0] == true);
-    final pauseCallsBefore = videoPlatform.calls
-        .where((call) => call == 'pause:0')
-        .length;
-    final bounds = tester.getRect(find.byType(PlayerGestureLayer));
-    final finger = await tester.startGesture(
-      Offset(bounds.right - 60, bounds.center.dy),
-    );
-    await tester.pump(const Duration(milliseconds: 600));
-    expect(videoPlatform.calls, contains('setPlaybackSpeed:0:2.0'));
+  for (final fraction in [0.15, 0.85]) {
+    testWidgets(
+      '2× hold at $fraction falls back during buffering and retries only once',
+      (tester) async {
+        final video = _playableVideo('https://example.com/1.mp4');
+        await _pumpPlayerPage(
+          tester,
+          video: video,
+          repository: _FakeVideoRepository(video),
+        );
+        await _pumpUntil(tester, () => videoPlatform.playing[0] == true);
+        final pauseCallsBefore = videoPlatform.calls
+            .where((call) => call == 'pause:0')
+            .length;
+        final bounds = tester.getRect(find.byType(PlayerGestureLayer));
+        final finger = await tester.startGesture(
+          Offset(bounds.left + bounds.width * fraction, bounds.center.dy),
+        );
+        await tester.pump(const Duration(milliseconds: 600));
+        expect(videoPlatform.calls, contains('setPlaybackSpeed:0:2.0'));
 
-    videoPlatform.emitBuffering(0, buffering: true);
-    await tester.pump();
-    await tester.pump();
-    expect(videoPlatform.calls.last, 'setPlaybackSpeed:0:1.0');
-    expect(find.byTooltip('缓冲中'), findsOneWidget);
-    expect(find.byTooltip('播放'), findsNothing);
-    expect(
-      videoPlatform.calls.where((call) => call == 'pause:0').length,
-      pauseCallsBefore,
-    );
+        videoPlatform.emitBuffering(0, buffering: true);
+        await tester.pump();
+        await tester.pump();
+        expect(videoPlatform.calls.last, 'setPlaybackSpeed:0:1.0');
+        expect(find.byTooltip('缓冲中'), findsOneWidget);
+        expect(find.byTooltip('播放'), findsNothing);
+        expect(
+          videoPlatform.calls.where((call) => call == 'pause:0').length,
+          pauseCallsBefore,
+        );
 
-    videoPlatform.emitBuffering(0, buffering: false);
-    await tester.pump();
-    await tester.pump(const Duration(seconds: 2));
-    await tester.pump();
-    expect(
-      videoPlatform.calls
-          .where((call) => call == 'setPlaybackSpeed:0:2.0')
-          .length,
-      2,
-    );
+        videoPlatform.emitBuffering(0, buffering: false);
+        await tester.pump();
+        await tester.pump(const Duration(seconds: 2));
+        await tester.pump();
+        expect(
+          videoPlatform.calls
+              .where((call) => call == 'setPlaybackSpeed:0:2.0')
+              .length,
+          2,
+        );
 
-    videoPlatform.emitBuffering(0, buffering: true);
-    await tester.pump();
-    await tester.pump();
-    videoPlatform.emitBuffering(0, buffering: false);
-    await tester.pump(const Duration(seconds: 3));
-    expect(
-      videoPlatform.calls
-          .where((call) => call == 'setPlaybackSpeed:0:2.0')
-          .length,
-      2,
+        videoPlatform.emitBuffering(0, buffering: true);
+        await tester.pump();
+        await tester.pump();
+        videoPlatform.emitBuffering(0, buffering: false);
+        await tester.pump(const Duration(seconds: 3));
+        expect(
+          videoPlatform.calls
+              .where((call) => call == 'setPlaybackSpeed:0:2.0')
+              .length,
+          2,
+        );
+        await finger.up();
+        await tester.pump();
+        await _unmountPlayerPage(tester);
+      },
     );
-    await finger.up();
-    await tester.pump();
-    await _unmountPlayerPage(tester);
-  });
+  }
 
   testWidgets(
-    'screen lock blocks playback gestures but keeps right-side 2× boost',
+    'screen lock blocks playback gestures but keeps both-side 2× boost',
     (tester) async {
       tester.view.devicePixelRatio = 1;
       tester.view.physicalSize = const Size(844, 390);
@@ -1549,26 +1770,19 @@ void main() {
       await tester.pump();
       expect(videoPlatform.seekPositions.length, seekCountBefore);
 
-      final boostCallsBefore = videoPlatform.calls
-          .where((call) => call == 'setPlaybackSpeed:0:2.0')
-          .length;
-      await tester.longPressAt(
-        Offset(lockedBounds.left + 40, lockedBounds.center.dy),
-      );
-      await tester.pump();
-      expect(
-        videoPlatform.calls
-            .where((call) => call == 'setPlaybackSpeed:0:2.0')
-            .length,
-        boostCallsBefore,
-      );
-
-      await tester.longPressAt(
-        Offset(lockedBounds.right - 40, lockedBounds.center.dy),
-      );
-      await tester.pump();
-      expect(videoPlatform.calls, contains('setPlaybackSpeed:0:2.0'));
-      expect(videoPlatform.calls.last, 'setPlaybackSpeed:0:3.0');
+      for (final x in [
+        lockedBounds.left + lockedBounds.width * 0.25,
+        lockedBounds.left + lockedBounds.width * 0.75,
+      ]) {
+        final finger = await tester.startGesture(
+          Offset(x, lockedBounds.center.dy),
+        );
+        await tester.pump(const Duration(milliseconds: 600));
+        expect(videoPlatform.calls.last, 'setPlaybackSpeed:0:2.0');
+        await finger.up();
+        await tester.pump();
+        expect(videoPlatform.calls.last, 'setPlaybackSpeed:0:3.0');
+      }
 
       if (find.byTooltip('解除锁定').hitTestable().evaluate().isEmpty) {
         await tester.tapAt(lockedBounds.center);
@@ -2638,6 +2852,92 @@ void main() {
     expect(find.byType(PlayerInfoPanel), findsNothing);
     await _unmountPlayerPage(tester);
   });
+
+  testWidgets('landscape inset reversal preserves lock and playback session', (
+    tester,
+  ) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(844, 390);
+    tester.view.padding = const FakeViewPadding(left: 59);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetPadding);
+    final video = _playableVideo('https://example.com/1.mp4');
+    final repository = _FakeVideoRepository(video);
+    await _pumpPlayerPage(tester, video: video, repository: repository);
+    await _pumpUntil(tester, () => videoPlatform.playing[0] == true);
+    final current = tester
+        .widget<VideoPlayer>(find.byType(VideoPlayer))
+        .controller;
+    await tester.tap(find.byKey(const ValueKey('player-screen-lock-button')));
+    await tester.pump();
+    final callsBefore = List<String>.of(videoPlatform.calls);
+    final resolutionsBefore = repository.resolveCalls;
+    tester.view.padding = const FakeViewPadding(right: 59);
+    await tester.pump();
+    await tester.pump();
+    expect(find.byTooltip('解除锁定'), findsOneWidget);
+    expect(find.byType(PlayerLockedGestureLayer), findsOneWidget);
+    expect(
+      tester.widget<VideoPlayer>(find.byType(VideoPlayer)).controller,
+      same(current),
+    );
+    expect(videoPlatform.calls, callsBefore);
+    expect(videoPlatform.dataSources, hasLength(1));
+    expect(videoPlatform.seekPositions, isEmpty);
+    expect(repository.resolveCalls, resolutionsBefore);
+    expect(tester.takeException(), isNull);
+    await _unmountPlayerPage(tester);
+  });
+
+  for (final drag in ['seek', 'brightness']) {
+    testWidgets('landscape metrics change cancels active $drag drag', (
+      tester,
+    ) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(844, 390);
+      tester.view.padding = const FakeViewPadding(left: 59);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetPadding);
+      final video = _playableVideo('https://example.com/1.mp4');
+      await _pumpPlayerPage(
+        tester,
+        video: video,
+        repository: _FakeVideoRepository(video),
+      );
+      await _pumpUntil(tester, () => videoPlatform.playing[0] == true);
+      final bounds = tester.getRect(find.byType(PlayerGestureLayer));
+      final finger = await tester.startGesture(
+        Offset(bounds.left + 100, bounds.center.dy),
+      );
+      await finger.moveBy(
+        drag == 'seek' ? const Offset(100, 0) : const Offset(0, -50),
+      );
+      await tester.pump();
+      final indicator = tester.widget<PlayerGestureIndicator>(
+        find.byType(PlayerGestureIndicator).first,
+      );
+      if (drag == 'seek') {
+        expect(indicator.screenSeeking.value, isTrue);
+      } else {
+        expect(indicator.verticalDrag.value, isNotNull);
+      }
+      tester.view.padding = const FakeViewPadding(right: 59);
+      await tester.pump();
+      await tester.pump();
+      expect(indicator.screenSeeking.value, isFalse);
+      expect(indicator.verticalDrag.value, isNull);
+      expect(videoPlatform.seekPositions, isEmpty);
+      await finger.up();
+      await tester.pump();
+      await tester.pump();
+      expect(videoPlatform.seekPositions, isEmpty);
+      expect(videoPlatform.playing[0], isTrue);
+      await tester.pump(const Duration(milliseconds: 300));
+      await _unmountPlayerPage(tester);
+    });
+  }
 
   testWidgets('phone landscape fullscreen hides the fill-screen button', (
     tester,

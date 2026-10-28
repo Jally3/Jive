@@ -652,6 +652,10 @@ mixin PlayerSessionLifecycle on PlayerStateBase {
     final current = controller;
     final session = _activeSession;
     _stopSpeedBoost(current);
+    // 旧控制器的 native 写入可能尚未返回；新会话使用独立队列，避免被它阻塞。
+    _speedBoostChangeGeneration++;
+    longPressSpeedChange = Future.value();
+    _baseSpeedChangePending = false;
     _lastBuffering = null;
     controller = null;
     _activeSession = null;
@@ -712,6 +716,7 @@ mixin PlayerSessionLifecycle on PlayerStateBase {
     _handleSpeedBoostBuffering(current);
     if (value.isInitialized) _notePlaybackDuration(value.duration);
     if (value.hasError && !failed) {
+      _stopSpeedBoost(current);
       saveTimer?.cancel();
       saveTimer = null;
       controlsTimer?.cancel();
@@ -748,6 +753,7 @@ mixin PlayerSessionLifecycle on PlayerStateBase {
     }
     if (value.isCompleted && !_completionHandled) {
       _completionHandled = true;
+      _stopSpeedBoost(current);
       final nextEpisode = _adjacentEpisode(1);
       if (nextEpisode != null) {
         // video_player 在 completed 事件里会同步通知 listener；

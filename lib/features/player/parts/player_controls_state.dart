@@ -289,6 +289,8 @@ mixin PlayerControlsState on PlayerStateBase {
           !isTv && MediaQuery.sizeOf(context).shortestSide < 600;
     }
     final portraitVideo = _isPortraitVideo && !isTv;
+    // 双横屏方向由系统随姿态切换（Android 为 userLandscape），遵循系统
+    // 旋转锁；不要改成单方向锁定或用传感器强制覆盖用户的旋转偏好。
     await SystemChrome.setPreferredOrientations(
       enabled
           ? (portraitVideo
