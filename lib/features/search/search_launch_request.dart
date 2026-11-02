@@ -42,3 +42,18 @@ final searchLaunchRequestProvider =
     NotifierProvider<SearchLaunchRequestNotifier, SearchLaunchRequest?>(
       SearchLaunchRequestNotifier.new,
     );
+
+/// Ephemeral keyword used to prefill an explicit source health retry.
+/// It is intentionally excluded from persisted preferences and backups.
+class SearchHealthKeywordNotifier extends Notifier<String> {
+  @override
+  String build() => '';
+  void update(String keyword) {
+    if (state != keyword) state = keyword;
+  }
+}
+
+final searchHealthKeywordProvider =
+    NotifierProvider<SearchHealthKeywordNotifier, String>(
+      SearchHealthKeywordNotifier.new,
+    );

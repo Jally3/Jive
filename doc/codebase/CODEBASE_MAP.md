@@ -231,8 +231,13 @@ lib/features/
 │       └── home_scroll_memory.dart          # Feed 滚动记忆 FeedScrollMemory：按 key 保存/恢复滚动位置、滚动过渡与返回顶部可见性
 ├── search/
 │   ├── search_page.dart               # 搜索页：输入防抖、本地搜索历史、跟随全局切源、多源结果聚合展示
-│   ├── multi_source_search_controller.dart  # 多源搜索控制器：并行探测各可搜索源、逐源分页与状态聚合
-│   └── search_launch_request.dart      # 跨页面搜索导航请求：携带关键词、起始来源与当前源审阅模式
+│   ├── search_sources_sheet.dart      # 搜索来源弹窗：状态筛选、当前查看标记、多选补查与统一提交
+│   ├── search_compact_bar.dart        # 结果滚动时的单行摘要：模式/来源、结果数量、加载和来源操作
+│   ├── multi_source_search_controller.dart  # 多源搜索编排：共享健康、固定范围、两槽请求、综合分页/刷新与聚合投影
+│   ├── search_group.dart              # 会话分组索引：稳定成员、来源计数与来源刷新投影
+│   ├── search_identity.dart           # 搜索标准身份：受控季号归一化、元数据冲突检测与年份/版本隔离
+│   ├── search_mode_preferences.dart   # 综合/按来源模式偏好：本机保存、默认综合、失败保留会话选择
+│   └── search_launch_request.dart      # 跨页面搜索请求与内存健康重试关键词：起始来源、当前源审阅模式、不落盘上下文
 ├── detail/
 │   ├── detail_page.dart               # 详情页壳 VideoDetailPage：详情加载/播放、追更收藏装配、下载创建与响应式动作行
 │   ├── detail_layout.dart             # 详情页宽屏布局指标 DetailPageLayout：断点、封面宽度、剧集网格列数

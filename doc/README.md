@@ -21,6 +21,13 @@ doc/
 ├── player/
 │   ├── PLAYER_GESTURES_AND_ORIENTATION_REQUIREMENTS.md # 双侧长按二倍速与横屏自动翻转需求
 │   └── PLAYER_GESTURES_AND_ORIENTATION_IMPLEMENTATION.md # 实施计划、验证与待真机验收记录
+├── search/
+│   ├── SEARCH_MULTI_SELECT_PLAN.md            # 来源多选补查、统一提交与跨搜索代次隔离
+│   ├── SEARCH_COLLAPSIBLE_HEADER_PLAN.md      # 搜索工具栏随滚动收起为单行摘要的交互与验证
+│   ├── SEARCH_SOURCE_VISIBILITY_PLAN.md       # 搜索进度、来源状态与补查/重试交互优化
+│   ├── AGGREGATED_SEARCH_REQUIREMENTS.md      # 综合/按来源搜索、保守影片聚合与分页需求
+│   ├── SEARCH_IDENTITY_NORMALIZATION_REQUIREMENTS.md # 季号等价写法聚合需求与误合并边界
+│   └── SEARCH_IDENTITY_NORMALIZATION_VALIDATION.md # 设计决策、真实来源样本与验证边界
 ├── flows/
 │   ├── README.md                             # 应用流程剖析与原型图主题入口
 │   ├── NAVIGATION_MAP.md                     # 启动链路、AppShell 骨架与全局导航地图
@@ -87,6 +94,9 @@ doc/
 | [`design/DESIGN_SYSTEM.md`](design/DESIGN_SYSTEM.md) | 持续生效 | 「夜幕影院」深色主题设计规范（颜色/字号/组件 Token），UI 改动须遵守 |
 | [`player/PLAYER_GESTURES_AND_ORIENTATION_REQUIREMENTS.md`](player/PLAYER_GESTURES_AND_ORIENTATION_REQUIREMENTS.md) | 核心代码已实现，待真机验收 | 左右侧长按临时 2×、横屏 180° 自动翻转、旋转锁策略及交叉场景验收 |
 | [`player/PLAYER_GESTURES_AND_ORIENTATION_IMPLEMENTATION.md`](player/PLAYER_GESTURES_AND_ORIENTATION_IMPLEMENTATION.md) | 实施与验证记录 | 速度队列、转向拖动清理、自动化回归与既有测试问题 |
+| [`search/AGGREGATED_SEARCH_REQUIREMENTS.md`](search/AGGREGATED_SEARCH_REQUIREMENTS.md) | 核心代码与自动化验证完成，待真机验收 | P1：综合/按来源双模式、保守影片身份聚合、来源选择、流式结果与分页/刷新预算 |
+| [`search/SEARCH_IDENTITY_NORMALIZATION_REQUIREMENTS.md`](search/SEARCH_IDENTITY_NORMALIZATION_REQUIREMENTS.md) | 已实施，自动化及 iOS 模拟器验证完成 | 第四季/第4季等价表达、版本隔离、原文保留与验收样例；年份缺失关联另行评估 |
+| [`search/SEARCH_IDENTITY_NORMALIZATION_VALIDATION.md`](search/SEARCH_IDENTITY_NORMALIZATION_VALIDATION.md) | 实施与验证记录 | 身份算法决策、回归入口、真实来源快照及待真机验收项 |
 | [`flows/README.md`](flows/README.md) | 持续生效 | 应用流程剖析与原型图主题入口（基于 v1.1.0+5 盘点），改版/重构规划的现状底稿 |
 | [`flows/NAVIGATION_MAP.md`](flows/NAVIGATION_MAP.md) | 持续生效 | 启动链路、AppShell 骨架、全局导航地图与路由/弹层方式盘点 |
 | [`flows/USER_FLOWS.md`](flows/USER_FLOWS.md) | 持续生效 | 内容浏览、搜索、详情换源、续播、收藏追更、设置的用户流程与状态分支 |

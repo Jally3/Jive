@@ -1,6 +1,8 @@
 import 'dart:async';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:jive/data/video_repository.dart';
+import 'package:jive/data/vod_source/vod_source_health_service.dart';
 import 'package:jive/domain/video.dart';
 import 'package:jive/domain/vod_source.dart';
 import 'package:jive/features/search/multi_source_search_controller.dart';
@@ -14,6 +16,152 @@ VodSource _src(String id, String name) => VodSource(
 );
 
 void main() {
+  test(
+    'selected batch retries the pending page and skips completed duplicates',
+    () async {
+      final repository = _PageFailureRepository();
+      final source = _src('s1', '源1');
+      final controller = MultiSourceSearchController(
+        repository: repository,
+        globalSource: source,
+        allSources: [source],
+      );
+      addTearDown(controller.dispose);
+      controller.search('测试', immediate: true, includeBackups: false);
+      await Future<void>.delayed(Duration.zero);
+      await controller.loadMore();
+      expect(controller.state.sources['s1']!.error, isNotNull);
+      await controller.searchSelectedSources(['s1', 's1', 'missing']);
+      expect(repository.pagesQueried['s1:测试'], [1, 2, 2]);
+      expect(controller.state.sources['s1']!.items.length, 2);
+      await controller.searchSelectedSources(['s1']);
+      expect(repository.pagesQueried['s1:测试'], [1, 2, 2]);
+    },
+  );
+
+  test(
+    'selected batch shares two slots and does not duplicate an active source',
+    () async {
+      final repository = _ConcurrentRepository();
+      final sources = List.generate(6, (i) => _src('s${i + 1}', '源${i + 1}'));
+      final controller = MultiSourceSearchController(
+        repository: repository,
+        globalSource: sources.first,
+        allSources: sources,
+      );
+      addTearDown(controller.dispose);
+      controller.search('测试', immediate: true, includeBackups: false);
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+      await controller.searchSelectedSources([
+        ...sources.map((source) => source.id),
+        's2',
+        'invalid',
+      ]);
+      expect(repository.peak, lessThanOrEqualTo(2));
+      expect(
+        repository.queriedSources.toSet(),
+        sources.map((source) => source.id).toSet(),
+      );
+      expect(repository.queriedSources.length, 6);
+    },
+  );
+
+  test(
+    'new keyword cancels selected queued work from the old session',
+    () async {
+      final repository = _DelayedMultiRepository();
+      final sources = List.generate(4, (i) => _src('s${i + 1}', '源${i + 1}'));
+      final controller = MultiSourceSearchController(
+        repository: repository,
+        globalSource: sources.first,
+        allSources: sources,
+      );
+      addTearDown(controller.dispose);
+      controller.search('旧', immediate: true, includeBackups: false);
+      await Future<void>.delayed(Duration.zero);
+      final batch = controller.searchSelectedSources(['s2', 's3', 's4']);
+      await Future<void>.delayed(Duration.zero);
+      controller.search('新', immediate: true, includeBackups: false);
+      await Future<void>.delayed(Duration.zero);
+      await batch;
+      expect(repository.calls.containsKey('s4:旧'), isFalse);
+      repository.completions['s1:新']!.complete(
+        _page([const Video(id: 'new', sourceId: 's1', title: '新结果')], 1, 1),
+      );
+      await Future<void>.delayed(Duration.zero);
+      expect(controller.state.keyword, '新');
+      expect(controller.state.sources.keys, ['s1']);
+      expect(controller.groups.single.displayMember.title, '新结果');
+    },
+  );
+
+  test(
+    'manual equivalent sources and refresh reuse the stable aggregate card',
+    () async {
+      final repository = _EquivalentSeasonRepository();
+      final sources = [
+        for (final id in ['s1', 's2', 's3']) _src(id, id),
+      ];
+      final controller = MultiSourceSearchController(
+        repository: repository,
+        globalSource: sources.first,
+        allSources: sources,
+      );
+      addTearDown(controller.dispose);
+      controller.search('现在就出发', immediate: true, includeBackups: false);
+      await Future<void>.delayed(Duration.zero);
+      final id = controller.groups.single.groupId;
+      await controller.searchSingleSource('s2');
+      await controller.searchSingleSource('s3');
+      expect(controller.groups.length, 1);
+      expect(controller.groups.single.groupId, id);
+      expect(controller.groups.single.sourceCount, 3);
+      expect(repository.queriedSources, ['s1', 's2', 's3']);
+      expect(controller.state.sources.keys, ['s1', 's2', 's3']);
+      await controller.refresh();
+      expect(controller.groups.single.groupId, id);
+      expect(controller.groups.single.sourceCount, 3);
+      expect(repository.pagesQueried['s1:现在就出发'], [1, 1]);
+      expect(repository.pagesQueried['s2:现在就出发'], [1]);
+      controller.clear();
+      expect(controller.groups, isEmpty);
+    },
+  );
+  test(
+    'late equivalent season result cannot repopulate a cleared session',
+    () async {
+      final repository = _DelayedMultiRepository();
+      final source = _src('s1', '源1');
+      final controller = MultiSourceSearchController(
+        repository: repository,
+        globalSource: source,
+        allSources: [source],
+      );
+      addTearDown(controller.dispose);
+      controller.search('现在就出发', immediate: true, includeBackups: false);
+      await Future<void>.delayed(Duration.zero);
+      final old = repository.completions['s1:现在就出发']!;
+      controller.clear();
+      old.complete(
+        _page(
+          [
+            Video(
+              id: 'v',
+              sourceId: 's1',
+              title: '现在就出发第四季',
+              year: '2026',
+              category: '综艺',
+            ),
+          ],
+          1,
+          1,
+        ),
+      );
+      await Future<void>.delayed(Duration.zero);
+      expect(controller.groups, isEmpty);
+      expect(controller.state.sources, isEmpty);
+    },
+  );
   test('review mode searches only the requested current source', () async {
     final repository = _RecordingRepository();
     final controller = MultiSourceSearchController(
@@ -295,42 +443,282 @@ void main() {
     expect(s1.error, isNotNull);
   });
 
-  test('sources with consecutive failures are excluded from auto probing '
-      'until a manual success', () async {
-    final repository = _FlakyRepository(failuresBeforeSuccess: {'s2': 2});
-    final controller = MultiSourceSearchController(
-      repository: repository,
-      globalSource: _src('s1', '源1'),
-      allSources: [
-        _src('s1', '源1'),
-        _src('s2', '源2'),
-        _src('s3', '源3'),
-        _src('s4', '源4'),
-      ],
-    );
-    Future<void> runSearch(String keyword) async {
-      controller.search(keyword);
-      await Future<void>.delayed(const Duration(milliseconds: 620));
+  test(
+    'shared search health cooling excludes automatic requests, manual retry remains available',
+    () async {
+      final repository = _RecordingRepository();
+      final health = SourceHealthService();
+      addTearDown(health.dispose);
+      final source = _src('s2', '源2');
+      for (var i = 0; i < 2; i++) {
+        final operation = health.beginOperation(
+          source,
+          SourceCapability.search,
+        );
+        health.completeOperation(
+          operation,
+          SourceHealthOutcome.failure,
+          reason: SourceFailureReason.timeout,
+        );
+      }
+      final controller = MultiSourceSearchController(
+        repository: repository,
+        globalSource: _src('s1', '源1'),
+        allSources: [_src('s1', '源1'), source],
+        health: health,
+      );
+      addTearDown(controller.dispose);
+      controller.search('测试', immediate: true);
       await Future<void>.delayed(const Duration(milliseconds: 350));
-      await Future<void>.delayed(const Duration(milliseconds: 10));
-    }
+      expect(repository.queriedSources, ['s1']);
+      expect(controller.deferred, contains('s2'));
+      await controller.searchSingleSource('s2');
+      expect(repository.queriedSources, ['s1', 's2']);
+      expect(controller.deferred, isNot(contains('s2')));
+    },
+  );
 
-    // 两次搜索后 s2 连续失败 2 次，临时退出自动探测。
-    await runSearch('测试一');
-    await runSearch('测试二');
+  test(
+    'aggregated refresh drops manual expansion and resets page cursors',
+    () async {
+      final repository = _RecordingRepository();
+      final sources = List.generate(5, (i) => _src('s${i + 1}', '源${i + 1}'));
+      final controller = MultiSourceSearchController(
+        repository: repository,
+        globalSource: sources.first,
+        allSources: sources,
+      );
+      addTearDown(controller.dispose);
+      controller.search('测试', immediate: true);
+      await Future<void>.delayed(const Duration(milliseconds: 350));
+      await controller.searchSingleSource('s5');
+      await controller.loadMoreAggregated();
+      expect(controller.state.sources['s5']!.nextPage, 3);
+      await controller.refreshAggregated();
+      expect(controller.state.sources.keys, isNot(contains('s5')));
+      expect(
+        controller.state.sources.values.every((s) => s.nextPage == 2),
+        true,
+      );
+    },
+  );
 
-    repository.queriedSources.clear();
-    await runSearch('测试三');
-    expect(repository.queriedSources, isNot(contains('s2')));
-    expect(repository.queriedSources, containsAll(<String>['s1', 's3', 's4']));
+  test(
+    'failed page requires explicit retry and does not skip its cursor',
+    () async {
+      final repository = _PageFailureRepository();
+      final source = _src('s1', '源1');
+      final controller = MultiSourceSearchController(
+        repository: repository,
+        globalSource: source,
+        allSources: [source],
+      );
+      addTearDown(controller.dispose);
+      controller.search('测试', immediate: true);
+      await Future<void>.delayed(Duration.zero);
+      await controller.loadMoreAggregated();
+      expect(controller.state.sources['s1']!.nextPage, 2);
+      await controller.loadMoreAggregated();
+      expect(repository.pagesQueried['s1:测试'], [1, 2]);
+      await controller.retrySource('s1');
+      expect(repository.pagesQueried['s1:测试'], [1, 2, 2]);
+      expect(controller.state.sources['s1']!.nextPage, 3);
+      expect(controller.state.sources['s1']!.items.length, 2);
+    },
+  );
 
-    // 手动查询成功，清除失败计数后恢复自动探测。
-    await controller.searchSingleSource('s2');
-    expect(controller.state.sources['s2']!.error, isNull);
-    repository.queriedSources.clear();
-    await runSearch('测试四');
-    expect(repository.queriedSources, contains('s2'));
-  });
+  test(
+    'manual all-source expansion shares automatic concurrency slots',
+    () async {
+      final repository = _ConcurrentRepository();
+      final sources = List.generate(6, (i) => _src('s${i + 1}', '源${i + 1}'));
+      final controller = MultiSourceSearchController(
+        repository: repository,
+        globalSource: sources.first,
+        allSources: sources,
+      );
+      addTearDown(controller.dispose);
+      controller.search('测试', immediate: true);
+      await Future<void>.delayed(const Duration(milliseconds: 310));
+      await controller.searchAllSources();
+      expect(repository.peak, lessThanOrEqualTo(2));
+      expect(repository.queriedSources.length, 6);
+    },
+  );
+
+  test(
+    'source refresh removes old projected members and pages while preserving other groups',
+    () async {
+      final repository = _RefreshProjectionRepository();
+      final controller = MultiSourceSearchController(
+        repository: repository,
+        globalSource: _src('s1', '源1'),
+        allSources: [_src('s1', '源1'), _src('s2', '源2')],
+      );
+      addTearDown(controller.dispose);
+      controller.search('影片', immediate: true);
+      await Future<void>.delayed(const Duration(milliseconds: 350));
+      await controller.loadMore();
+      final shared = controller.groups.singleWhere(
+        (group) => group.displayMember.title == '影片A',
+      );
+      final keep = controller.groups.singleWhere(
+        (group) => group.displayMember.title == '保留影片',
+      );
+      final groupId = shared.groupId;
+      final order = shared.firstSeenOrder;
+      expect(shared.displayMemberId, 's1:a');
+      expect(
+        controller.groups.any((group) => group.displayMember.title == '旧分页'),
+        true,
+      );
+      repository.refreshed = true;
+      await controller.refresh();
+      expect(controller.groups.map((group) => group.displayMember.title), [
+        '影片A',
+        '保留影片',
+        '影片B',
+      ]);
+      expect(controller.groups.first, same(shared));
+      expect(shared.groupId, groupId);
+      expect(shared.firstSeenOrder, order);
+      expect(shared.displayMemberId, 's2:a');
+      expect(shared.members.map((video) => video.globalId), ['s2:a']);
+      expect(controller.groups[1], same(keep));
+      expect(controller.state.sources['s1']!.items.single.title, '影片B');
+      expect(controller.state.sources['s1']!.nextPage, 2);
+      expect(repository.calls['s2:影片:1'], 1);
+    },
+  );
+
+  test(
+    'automatic backups reserve one oldest eligible trial slot beside healthy sources',
+    () async {
+      SharedPreferences.setMockInitialValues({});
+      var now = DateTime(2026, 10, 28);
+      final health = SourceHealthService(clock: () => now);
+      addTearDown(health.dispose);
+      await health.ready;
+      final sources = List.generate(6, (i) => _src('s${i + 1}', '源${i + 1}'));
+      _seedTrial(health, sources[5]);
+      now = now.add(const Duration(minutes: 1));
+      _seedTrial(health, sources[4]);
+      for (final source in sources.take(4)) {
+        health.completeOperation(
+          health.beginOperation(source, SourceCapability.search),
+          SourceHealthOutcome.success,
+        );
+      }
+      now = now.add(const Duration(minutes: 20));
+      final repository = _RecordingRepository();
+      final controller = MultiSourceSearchController(
+        repository: repository,
+        globalSource: sources.first,
+        allSources: sources,
+        health: health,
+      );
+      addTearDown(controller.dispose);
+      controller.search('影片', immediate: true);
+      await Future<void>.delayed(const Duration(milliseconds: 350));
+      expect(repository.queriedSources, ['s1', 's2', 's3', 's6']);
+    },
+  );
+
+  test(
+    'automatic backups use at most one expired trial even when all backups are trials',
+    () async {
+      SharedPreferences.setMockInitialValues({});
+      var now = DateTime(2026, 10, 28);
+      final health = SourceHealthService(clock: () => now);
+      addTearDown(health.dispose);
+      await health.ready;
+      final sources = List.generate(4, (i) => _src('s${i + 1}', '源${i + 1}'));
+      for (final source in sources.skip(1).toList().reversed) {
+        _seedTrial(health, source);
+        now = now.add(const Duration(minutes: 1));
+      }
+      now = now.add(const Duration(minutes: 20));
+      final repository = _RecordingRepository();
+      final controller = MultiSourceSearchController(
+        repository: repository,
+        globalSource: sources.first,
+        allSources: sources,
+        health: health,
+      );
+      addTearDown(controller.dispose);
+      controller.search('影片', immediate: true);
+      await Future<void>.delayed(const Duration(milliseconds: 350));
+      expect(repository.queriedSources, ['s1', 's4']);
+    },
+  );
+
+  test(
+    'automatic aggregate pagination admits only the oldest trial and explicit retries use the pending page',
+    () async {
+      SharedPreferences.setMockInitialValues({});
+      var now = DateTime(2026, 10, 28);
+      final health = SourceHealthService(clock: () => now);
+      addTearDown(health.dispose);
+      await health.ready;
+      final sources = List.generate(4, (i) => _src('s${i + 1}', '源${i + 1}'));
+      final repository = _RecordingRepository();
+      final controller = MultiSourceSearchController(
+        repository: repository,
+        globalSource: sources.first,
+        allSources: sources,
+        health: health,
+      );
+      addTearDown(controller.dispose);
+      controller.search('影片', immediate: true);
+      await Future<void>.delayed(const Duration(milliseconds: 350));
+      for (final source in sources.skip(1).toList().reversed) {
+        _seedTrial(health, source);
+        now = now.add(const Duration(minutes: 1));
+      }
+      now = now.add(const Duration(minutes: 20));
+      await controller.loadMoreAggregated();
+      expect(repository.pagesQueried['s1:影片'], [1, 2]);
+      expect(repository.pagesQueried['s2:影片'], [1]);
+      expect(repository.pagesQueried['s3:影片'], [1]);
+      expect(repository.pagesQueried['s4:影片'], [1, 2]);
+      expect(controller.deferred, containsAll(['s2', 's3']));
+      await controller.retrySource('s2');
+      await controller.retrySource('s3');
+      expect(repository.pagesQueried['s2:影片'], [1, 2]);
+      expect(repository.pagesQueried['s3:影片'], [1, 2]);
+    },
+  );
+
+  test(
+    'aggregate refresh treats anchor as manual and admits only one backup trial',
+    () async {
+      SharedPreferences.setMockInitialValues({});
+      var now = DateTime(2026, 10, 28);
+      final health = SourceHealthService(clock: () => now);
+      addTearDown(health.dispose);
+      await health.ready;
+      final sources = List.generate(4, (i) => _src('s${i + 1}', '源${i + 1}'));
+      final repository = _RecordingRepository();
+      final controller = MultiSourceSearchController(
+        repository: repository,
+        globalSource: sources.first,
+        allSources: sources,
+        health: health,
+      );
+      addTearDown(controller.dispose);
+      controller.search('影片', immediate: true);
+      await Future<void>.delayed(const Duration(milliseconds: 350));
+      for (final source in sources.reversed) {
+        _seedTrial(health, source);
+        now = now.add(const Duration(minutes: 1));
+      }
+      now = now.add(const Duration(minutes: 20));
+      repository.queriedSources.clear();
+      await controller.refreshAggregated();
+      expect(repository.queriedSources, ['s1', 's4']);
+      expect(controller.deferred, containsAll(['s2', 's3']));
+    },
+  );
 
   test('formatSourceCount degrades through total, page inference, 有结果', () {
     const base = SourceSearchState(queried: true);
@@ -440,13 +828,8 @@ class _DelayedMultiRepository implements VideoRepository {
   }) => throw UnimplementedError();
 }
 
-class _FlakyRepository implements VideoRepository {
-  _FlakyRepository({required Map<String, int> failuresBeforeSuccess})
-    : _failuresLeft = Map.of(failuresBeforeSuccess);
-
-  final Map<String, int> _failuresLeft;
-  final List<String> queriedSources = [];
-
+class _PageFailureRepository extends _RecordingRepository {
+  bool failed = false;
   @override
   Future<VideoPage> fetchPage(
     VodSource source, {
@@ -454,34 +837,40 @@ class _FlakyRepository implements VideoRepository {
     int? categoryId,
     String? keyword,
   }) async {
-    queriedSources.add(source.id);
-    final left = _failuresLeft[source.id] ?? 0;
-    if (left > 0) {
-      _failuresLeft[source.id] = left - 1;
-      throw VideoDataException('${source.name}失败');
+    final result = await super.fetchPage(
+      source,
+      page: page,
+      categoryId: categoryId,
+      keyword: keyword,
+    );
+    if (page == 2 && !failed) {
+      failed = true;
+      throw TimeoutException('page failed');
     }
-    return _page(
-      [Video(id: '${source.id}-$page', title: '${source.name}-$page')],
-      page,
-      1,
-      total: 1,
+    return result;
+  }
+}
+
+class _ConcurrentRepository extends _RecordingRepository {
+  int running = 0, peak = 0;
+  @override
+  Future<VideoPage> fetchPage(
+    VodSource source, {
+    int page = 1,
+    int? categoryId,
+    String? keyword,
+  }) async {
+    running++;
+    if (running > peak) peak = running;
+    await Future<void>.delayed(const Duration(milliseconds: 350));
+    running--;
+    return super.fetchPage(
+      source,
+      page: page,
+      categoryId: categoryId,
+      keyword: keyword,
     );
   }
-
-  @override
-  Future<List<VideoCategory>> fetchCategories(VodSource source) async => [];
-  @override
-  Future<Video> fetchDetail(
-    VodSource source,
-    VideoRef ref, {
-    bool forceRefresh = false,
-  }) async => throw UnimplementedError();
-  @override
-  Future<Video> resolvePlayback(
-    VodSource source,
-    VideoRef ref, {
-    bool forceRefresh = false,
-  }) => throw UnimplementedError();
 }
 
 class _FailingRepository implements VideoRepository {
@@ -510,4 +899,81 @@ class _FailingRepository implements VideoRepository {
     VideoRef ref, {
     bool forceRefresh = false,
   }) => throw UnimplementedError();
+}
+
+void _seedTrial(SourceHealthService health, VodSource source) {
+  for (var i = 0; i < 2; i++) {
+    health.completeOperation(
+      health.beginOperation(source, SourceCapability.search),
+      SourceHealthOutcome.failure,
+      reason: SourceFailureReason.timeout,
+    );
+  }
+}
+
+class _RefreshProjectionRepository extends _RecordingRepository {
+  bool refreshed = false;
+  @override
+  Future<VideoPage> fetchPage(
+    VodSource source, {
+    int page = 1,
+    int? categoryId,
+    String? keyword,
+  }) async {
+    await super.fetchPage(
+      source,
+      page: page,
+      categoryId: categoryId,
+      keyword: keyword,
+    );
+    Video movie(String id, String title) => Video(
+      id: id,
+      sourceId: source.id,
+      title: title,
+      year: '2019',
+      category: '电影',
+    );
+    return _page(
+      source.id == 's2'
+          ? [movie('a', '影片A'), movie('keep', '保留影片')]
+          : refreshed
+          ? [movie('a', '影片B')]
+          : page == 1
+          ? [movie('a', '影片A'), movie('old', '旧影片')]
+          : [movie('page', '旧分页')],
+      page,
+      2,
+    );
+  }
+}
+
+class _EquivalentSeasonRepository extends _RecordingRepository {
+  @override
+  Future<VideoPage> fetchPage(
+    VodSource source, {
+    int page = 1,
+    int? categoryId,
+    String? keyword,
+  }) async {
+    await super.fetchPage(
+      source,
+      page: page,
+      categoryId: categoryId,
+      keyword: keyword,
+    );
+    final titles = {'s1': '现在就出发第四季', 's2': '现在就出发第4季', 's3': '现在就出发 Season 4'};
+    return _page(
+      [
+        Video(
+          id: 'v',
+          sourceId: source.id,
+          title: titles[source.id]!,
+          year: '2026',
+          category: '综艺',
+        ),
+      ],
+      page,
+      1,
+    );
+  }
 }

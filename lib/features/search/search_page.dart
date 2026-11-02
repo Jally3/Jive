@@ -10,7 +10,6 @@ import '../../data/vod_source/vod_source_preferences.dart';
 import '../../data/vod_source/vod_source_registry.dart';
 import '../../data/vod_source/vod_source_customization_provider.dart';
 import '../../data/vod_source/vod_source_presentation.dart';
-import '../../shared/source_personalization.dart';
 import '../../domain/video.dart';
 import '../../domain/vod_source.dart';
 import '../../domain/vod_source_customization.dart';
@@ -19,6 +18,11 @@ import '../../shared/video_card.dart';
 import '../detail/detail_page.dart';
 import './multi_source_search_controller.dart';
 import './search_launch_request.dart';
+import 'search_group.dart';
+import 'search_compact_bar.dart';
+import 'search_sources_sheet.dart';
+import 'search_mode_preferences.dart';
+import '../../data/vod_source/vod_source_health_service.dart';
 
 class SearchPage extends ConsumerStatefulWidget {
   /// 外部传入的焦点节点：搜索页在 IndexedStack 中预建但默认隐藏，
@@ -42,10 +46,115 @@ class _SearchPageState extends ConsumerState<SearchPage> {
   SearchLaunchRequest? _pendingLaunch;
   int _lastHandledLaunchId = 0;
   bool _reviewCurrentSource = false;
+  SearchViewMode? _normalMode;
+  SearchViewMode get _mode => _reviewCurrentSource
+      ? SearchViewMode.source
+      : (_normalMode ?? SearchViewMode.aggregated);
+  bool _toolsCollapsed = false;
+  bool? _pendingToolsCollapsed;
+  bool _headerChangeScheduled = false;
+  double _headerTravel = 0;
+  int _headerDirection = 0;
+  int? _headerGeneration;
+  final _toolsLayoutKey = GlobalKey();
+  final _aggregateScroll = ScrollController();
+  final _sourceScroll = ScrollController();
+  void _resetSearchTools() {
+    _pendingToolsCollapsed = false;
+    _headerTravel = 0;
+    _headerDirection = 0;
+    if (_toolsCollapsed && mounted) setState(() => _toolsCollapsed = false);
+  }
+
+  void _scheduleSearchTools(bool collapsed) {
+    if ((_pendingToolsCollapsed ?? _toolsCollapsed) == collapsed) return;
+    _pendingToolsCollapsed = collapsed;
+    _headerTravel = 0;
+    _headerDirection = 0;
+    if (_headerChangeScheduled) return;
+    _headerChangeScheduled = true;
+    // Scroll notifications arrive after layout; resize on the following frame.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _headerChangeScheduled = false;
+      final value = _pendingToolsCollapsed;
+      _pendingToolsCollapsed = null;
+      if (mounted && value != null && value != _toolsCollapsed) {
+        setState(() => _toolsCollapsed = value);
+      }
+    });
+  }
+
+  bool _trackSearchTools(ScrollNotification event) {
+    if (event.depth != 0 ||
+        event.metrics.axis != Axis.vertical ||
+        !TickerMode.valuesOf(context).enabled ||
+        ModalRoute.of(context)?.isCurrent != true) {
+      return false;
+    }
+    if (event.metrics.pixels <= 8 && event.metrics.pixels >= 0) {
+      _scheduleSearchTools(false);
+      _headerTravel = 0;
+      _headerDirection = 0;
+      return false;
+    }
+    if (event is ScrollStartNotification && event.dragDetails != null) {
+      _headerTravel = 0;
+      _headerDirection = 0;
+    }
+    if (event is! ScrollUpdateNotification ||
+        event.dragDetails == null ||
+        event.metrics.maxScrollExtent <= 0 ||
+        event.metrics.outOfRange) {
+      return false;
+    }
+    final delta = event.scrollDelta ?? 0;
+    if (delta == 0) return false;
+    final direction = delta > 0 ? 1 : -1;
+    if (_headerDirection != direction) {
+      _headerDirection = direction;
+      _headerTravel = 0;
+    }
+    _headerTravel += delta.abs();
+    if (direction > 0 && event.metrics.pixels > 64 && _headerTravel >= 32) {
+      final height = _toolsLayoutKey.currentContext?.size?.height;
+      if (height == null) return false;
+      final reclaimedHeight = (height - SearchCompactBar.height).clamp(
+        0.0,
+        double.infinity,
+      );
+      // Keep short lists from losing all their scroll range as the viewport
+      // grows. Measure the real toolbar, including large text/review hints.
+      if (!_toolsCollapsed &&
+          event.metrics.maxScrollExtent <= reclaimedHeight + 8) {
+        return false;
+      }
+      _scheduleSearchTools(true);
+    } else if (direction < 0 && _headerTravel >= 24) {
+      _scheduleSearchTools(false);
+    }
+    return false;
+  }
+
+  Future<void> _changeMode(SearchViewMode mode) async {
+    _resetSearchTools();
+    setState(() {
+      _reviewCurrentSource = false;
+      _normalMode = mode;
+    });
+    final saved = await ref.read(searchModePreferencesProvider).save(mode);
+    if (!saved && mounted) {
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(const SnackBar(content: Text('显示方式未保存，将仅用于本次搜索')));
+    }
+  }
 
   @override
   void initState() {
     super.initState();
+    ref.read(searchModePreferencesProvider).load().then((mode) {
+      if (mounted && _normalMode == null) setState(() => _normalMode = mode);
+    });
     // 在 listener 中同步全局切源，避免在 build 期间 notifyListeners
     // 触发 "setState() called during build"。
     _globalSourceSub = ref.listenManual(selectedVodSourceProvider, (
@@ -73,6 +182,8 @@ class _SearchPageState extends ConsumerState<SearchPage> {
     _globalSourceSub?.close();
     _searchLaunchSub?.close();
     debounce?.cancel();
+    _aggregateScroll.dispose();
+    _sourceScroll.dispose();
     input.dispose();
     controller?.dispose();
     super.dispose();
@@ -91,7 +202,12 @@ class _SearchPageState extends ConsumerState<SearchPage> {
     controller = MultiSourceSearchController(
       repository: ref.read(videoRepositoryProvider),
       globalSource: globalSource,
-      allSources: registry.searchableSources,
+      allSources: presentVodSources(
+        registry.searchableSources,
+        ref.read(vodSourceCustomizationsProvider).value ??
+            VodSourceCustomizations(),
+      ).map((item) => item.source).toList(),
+      health: ref.read(sourceHealthServiceProvider),
     )..addListener(_onChanged);
   }
 
@@ -105,10 +221,21 @@ class _SearchPageState extends ConsumerState<SearchPage> {
   }
 
   void _onChanged() {
+    final generation = controller?.state.generation;
+    if (_headerGeneration != generation) {
+      _headerGeneration = generation;
+      _resetSearchTools();
+    }
+    if (mounted) {
+      ref
+          .read(searchHealthKeywordProvider.notifier)
+          .update(controller?.state.keyword ?? '');
+    }
     if (mounted) setState(() {});
   }
 
   void _onInputChanged(String value) {
+    _resetSearchTools();
     setState(() => _reviewCurrentSource = false);
     debounce?.cancel();
     if (value.trim().isEmpty) {
@@ -121,12 +248,14 @@ class _SearchPageState extends ConsumerState<SearchPage> {
   void _submit(String value) {
     final trimmed = value.trim();
     if (trimmed.isEmpty) return;
+    _resetSearchTools();
     if (_reviewCurrentSource) setState(() => _reviewCurrentSource = false);
     unawaited(ref.read(searchHistoryProvider.notifier).add(trimmed));
     controller?.search(trimmed, immediate: true);
   }
 
   void _clear() {
+    _resetSearchTools();
     input.clear();
     controller?.clear();
     setState(() {});
@@ -139,6 +268,7 @@ class _SearchPageState extends ConsumerState<SearchPage> {
   }
 
   void _applyHistoryKeyword(String keyword) {
+    _resetSearchTools();
     _reviewCurrentSource = false;
     input
       ..text = keyword
@@ -159,6 +289,7 @@ class _SearchPageState extends ConsumerState<SearchPage> {
     input
       ..text = request.keyword
       ..selection = TextSelection.collapsed(offset: request.keyword.length);
+    _resetSearchTools();
     final review = request.mode == SearchLaunchMode.reviewCurrentSource;
     setState(() => _reviewCurrentSource = review);
     unawaited(ref.read(searchHistoryProvider.notifier).add(request.keyword));
@@ -198,6 +329,7 @@ class _SearchPageState extends ConsumerState<SearchPage> {
               if (mounted) _applyPendingLaunch();
             });
           }
+          if (_normalMode == null) return AppLoadingView(label: '正在加载搜索设置…');
           return _buildContent();
         },
       ),
@@ -232,23 +364,115 @@ class _SearchPageState extends ConsumerState<SearchPage> {
           ),
         ),
         SizedBox(height: 8),
-        if (controller!.state.keyword.isNotEmpty) _sourceLabelBar(),
-        if (_reviewCurrentSource)
-          Padding(
-            padding: EdgeInsets.only(top: 4),
-            child: Text(
-              '当前仅展示所选来源的原始标题搜索结果，可手动切换或查找更多来源。',
-              style: TextStyle(
-                color: context.appColors.secondary,
-                fontSize: 12,
-              ),
-            ),
-          ),
+        _searchTools(),
         SizedBox(height: 4),
-        Expanded(child: _body()),
+        Expanded(
+          child: NotificationListener<ScrollNotification>(
+            onNotification: _trackSearchTools,
+            child: _body(),
+          ),
+        ),
       ],
     ),
   );
+
+  Widget _searchTools() => AnimatedSize(
+    key: _toolsLayoutKey,
+    duration: const Duration(milliseconds: 200),
+    alignment: Alignment.topCenter,
+    curve: Curves.easeOutCubic,
+    child: AnimatedSwitcher(
+      duration: const Duration(milliseconds: 200),
+      // Only the current toolbar participates in layout and hit testing.
+      layoutBuilder: (current, previous) => current ?? const SizedBox.shrink(),
+      child: _toolsCollapsed && controller!.state.keyword.isNotEmpty
+          ? _compactSearchTools()
+          : Column(
+              key: const ValueKey('search-expanded-header'),
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                SegmentedButton<SearchViewMode>(
+                  showSelectedIcon: false,
+                  style: ButtonStyle(
+                    textStyle: WidgetStateProperty.resolveWith(
+                      (states) => TextStyle(
+                        fontSize: 14,
+                        fontWeight: states.contains(WidgetState.selected)
+                            ? FontWeight.w700
+                            : FontWeight.w400,
+                      ),
+                    ),
+                  ),
+                  segments: const [
+                    ButtonSegment(
+                      value: SearchViewMode.aggregated,
+                      label: Text('综合'),
+                    ),
+                    ButtonSegment(
+                      value: SearchViewMode.source,
+                      label: Text('按来源'),
+                    ),
+                  ],
+                  selected: {_mode},
+                  onSelectionChanged: (value) => _changeMode(value.single),
+                ),
+                if (controller!.state.keyword.isNotEmpty)
+                  if (_mode == SearchViewMode.source)
+                    _sourceLabelBar()
+                  else
+                    _aggregateProgress(),
+                if (_reviewCurrentSource)
+                  Padding(
+                    padding: EdgeInsets.only(top: 4),
+                    child: Text(
+                      '当前仅展示所选来源的原始标题搜索结果，可手动切换或查找更多来源。',
+                      style: TextStyle(
+                        color: context.appColors.secondary,
+                        fontSize: 12,
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+    ),
+  );
+
+  Widget _compactSearchTools() {
+    final current = controller!;
+    final state = current.state;
+    final settings =
+        ref.watch(vodSourceCustomizationsProvider).value ??
+        VodSourceCustomizations();
+    final source = ref
+        .watch(vodSourceRegistryProvider)
+        .value
+        ?.findById(state.activeSourceId);
+    final aggregated = _mode == SearchViewMode.aggregated;
+    final title = aggregated
+        ? '综合'
+        : source == null
+        ? state.activeSourceId
+        : vodSourceDisplayName(source, settings);
+    final states = aggregated
+        ? state.sources.values
+        : [if (state.sources[state.activeSourceId] case final active?) active];
+    final queried = state.sources.values
+        .where((s) => s.queried && !s.loading)
+        .length;
+    final summary = aggregated
+        ? '$title · ${current.groups.length} 部 · $queried 源'
+        : '$title · ${state.sources[state.activeSourceId]?.items.length ?? 0} 条';
+    return SearchCompactBar(
+      key: const ValueKey('search-compact-header'),
+      title: title,
+      summary: summary,
+      horizontalInset: aggregated ? 4 : 16,
+      loading: states.any((s) => s.loading),
+      problemButton: _searchProblemsButton(),
+      onExpand: _resetSearchTools,
+      onSources: _showMoreSources,
+    );
+  }
 
   Widget _sourceLabelBar() {
     final state = controller!.state;
@@ -271,7 +495,6 @@ class _SearchPageState extends ConsumerState<SearchPage> {
               item.source.id != activeId &&
               (item.pinned || state.sources[item.source.id]?.queried == true),
         )
-        .take(3)
         .map((item) => item.source.id)
         .toList();
     final labels = <Widget>[];
@@ -339,6 +562,13 @@ class _SearchPageState extends ConsumerState<SearchPage> {
     return Padding(
       padding: EdgeInsets.only(right: 6),
       child: FilterChip(
+        showCheckmark: false,
+        avatarBoxConstraints: pinned
+            ? const BoxConstraints.tightFor(width: 14, height: 14)
+            : null,
+        labelPadding: pinned
+            ? const EdgeInsetsDirectional.only(start: 4, end: 8)
+            : null,
         avatar: pinned
             ? Icon(
                 Icons.push_pin,
@@ -363,7 +593,7 @@ class _SearchPageState extends ConsumerState<SearchPage> {
     );
   }
 
-  void _showMoreSources() {
+  void _showMoreSources({bool showProblems = false}) {
     final current = controller;
     if (current == null) return;
     final registry = ref
@@ -374,24 +604,33 @@ class _SearchPageState extends ConsumerState<SearchPage> {
     showModalBottomSheet<void>(
       context: context,
       // 宽屏（电视/平板横屏）下收敛宽度居中。
+      isScrollControlled: true,
       constraints: BoxConstraints(maxWidth: 600),
-      builder: (_) => AnimatedBuilder(
+      builder: (sheetContext) => AnimatedBuilder(
         animation: current,
         builder: (_, _) {
           final state = current.state;
-          return _MoreSourcesSheet(
+          return SearchSourcesSheet(
+            key: ValueKey(state.generation),
+            initialFilter: showProblems
+                ? SearchSourcesFilter.problems
+                : SearchSourcesFilter.all,
+            deferred: current.deferred,
             sources: allSearchable,
             states: state.sources,
-            activeSourceId: state.activeSourceId,
-            onSourceTap: (sourceId) {
-              Navigator.pop(context);
-              setState(() => _reviewCurrentSource = false);
-              current.switchSource(sourceId);
-            },
-            onSearchAll: () {
-              Navigator.pop(context);
-              setState(() => _reviewCurrentSource = false);
-              _confirmSearchAll(current, allSearchable.length);
+            activeSourceId: _mode == SearchViewMode.aggregated
+                ? ''
+                : state.activeSourceId,
+            onSearchSelected: (ids) => _submitSelectedSources(
+              current,
+              sheetContext,
+              state.generation,
+              ids,
+            ),
+            onViewResults: (sourceId) {
+              Navigator.pop(sheetContext);
+              unawaited(_changeMode(SearchViewMode.source));
+              unawaited(current.switchSource(sourceId));
             },
           );
         },
@@ -399,32 +638,433 @@ class _SearchPageState extends ConsumerState<SearchPage> {
     );
   }
 
-  /// 与详情页 _detectAll 保持一致的流量确认：来源超过 6 个时先提示。
-  Future<void> _confirmSearchAll(
-    MultiSourceSearchController controller,
-    int count,
+  Future<bool> _submitSelectedSources(
+    MultiSourceSearchController current,
+    BuildContext sheetContext,
+    int generation,
+    Set<String> ids,
   ) async {
+    if (!mounted ||
+        !sheetContext.mounted ||
+        current.state.generation != generation) {
+      return false;
+    }
+    final selected = current.selectableSourceIds(ids);
+    final count = selected.length;
+    if (count == 0) return false;
     if (count > 6) {
       final ok = await showDialog<bool>(
         context: context,
         builder: (_) => AlertDialog(
-          title: Text('查找全部来源'),
-          content: Text('将向全部 $count 个来源发起请求，可能产生额外流量。'),
+          title: const Text('搜索所选来源'),
+          content: Text('将向所选 $count 个来源发起请求，可能产生额外流量。'),
           actions: [
             TextButton(
               onPressed: () => Navigator.pop(context, false),
-              child: Text('取消'),
+              child: const Text('取消'),
             ),
             FilledButton(
               onPressed: () => Navigator.pop(context, true),
-              child: Text('继续'),
+              child: const Text('继续'),
             ),
           ],
         ),
       );
-      if (ok != true) return;
+      if (ok != true) return false;
     }
-    unawaited(controller.searchAllSources());
+    if (!mounted ||
+        !sheetContext.mounted ||
+        current.state.generation != generation) {
+      return false;
+    }
+    final pending = current.selectableSourceIds(selected);
+    if (pending.isEmpty) return false;
+    Navigator.pop(sheetContext);
+    unawaited(_changeMode(SearchViewMode.aggregated));
+    unawaited(current.searchSelectedSources(pending));
+    return true;
+  }
+
+  Widget _aggregateProgress() {
+    final current = controller!;
+    final states = current.state.sources.values;
+    final queried = states.where((s) => s.queried && !s.loading).length;
+    final loading = states.where((s) => s.loading).length;
+    final problemButton = _searchProblemsButton();
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 4),
+      child: Row(
+        children: [
+          Expanded(
+            child: Wrap(
+              crossAxisAlignment: WrapCrossAlignment.center,
+              spacing: 12,
+              runSpacing: 4,
+              children: [
+                Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Flexible(child: Text('已查 $queried 个来源')),
+                    if (problemButton != null) problemButton,
+                  ],
+                ),
+                if (loading > 0)
+                  Text.rich(
+                    TextSpan(
+                      children: [
+                        const WidgetSpan(
+                          alignment: PlaceholderAlignment.middle,
+                          child: Padding(
+                            padding: EdgeInsets.only(right: 6),
+                            child: SizedBox.square(
+                              dimension: 14,
+                              child: CircularProgressIndicator(strokeWidth: 2),
+                            ),
+                          ),
+                        ),
+                        TextSpan(text: '$loading 个查询中'),
+                      ],
+                    ),
+                  ),
+              ],
+            ),
+          ),
+          const SizedBox(width: 8),
+          OutlinedButton.icon(
+            onPressed: _showMoreSources,
+            style: OutlinedButton.styleFrom(
+              minimumSize: const Size(0, 44),
+              backgroundColor: context.appColors.accent.withValues(alpha: .12),
+              foregroundColor: context.appColors.accentForeground,
+              side: BorderSide(color: context.appColors.accentForeground),
+            ),
+            icon: const Icon(Icons.expand_more),
+            label: const Text('搜索来源'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget? _searchProblemsButton() {
+    final current = controller!;
+    final states = current.state.sources.values;
+    final failed = states.where((s) => s.error != null && !s.loading).length;
+    final deferred = current.deferred.where((id) {
+      final state = current.state.sources[id];
+      return state?.loading != true && state?.error == null;
+    }).length;
+    final problemSummary = [
+      if (failed > 0) '$failed 个搜索失败',
+      if (deferred > 0) '$deferred 个已暂缓',
+    ].join('，');
+    if (problemSummary.isEmpty) return null;
+    return IconButton(
+      key: const ValueKey('search-source-problems'),
+      tooltip: '$problemSummary，点击查看',
+      onPressed: () => _showMoreSources(showProblems: true),
+      color: context.appColors.accentForeground,
+      constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
+      icon: const Icon(Icons.info_outline, size: 20),
+    );
+  }
+
+  Widget _retryFooter() {
+    final current = controller!;
+    final ids = {
+      ...current.state.sources.entries
+          .where((e) => e.value.error != null)
+          .map((e) => e.key),
+      ...current.deferred,
+    };
+    if (_mode == SearchViewMode.source) {
+      ids.removeWhere((id) => id != current.state.activeSourceId);
+    }
+    final registry = ref.watch(vodSourceRegistryProvider).value;
+    final settings =
+        ref.watch(vodSourceCustomizationsProvider).value ??
+        VodSourceCustomizations();
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        for (final id in ids)
+          TextButton(
+            onPressed: () => current.retrySource(id),
+            child: Text(
+              '${registry?.findById(id) == null ? id : vodSourceDisplayName(registry!.findById(id)!, settings)}：重试本页',
+            ),
+          ),
+        if (current.paginationNotice != null) Text(current.paginationNotice!),
+      ],
+    );
+  }
+
+  Future<void> _refreshAggregate() async {
+    _resetSearchTools();
+    if (_aggregateScroll.hasClients) _aggregateScroll.jumpTo(0);
+    await controller!.refreshAggregated();
+  }
+
+  Widget _aggregatedBody() {
+    final current = controller!;
+    final groups = current.groups;
+    final states = current.state.sources.values;
+    final loading = states.any((s) => s.loading);
+    final incomplete =
+        states.any((s) => s.error != null) || current.deferred.isNotEmpty;
+    final allFailed = states.isNotEmpty && states.every((s) => s.error != null);
+    final settings =
+        ref.watch(vodSourceCustomizationsProvider).value ??
+        VodSourceCustomizations();
+    final registry = ref.watch(vodSourceRegistryProvider).value;
+    final updates = ref.watch(unreadFollowUpdatesByGlobalIdProvider);
+    final favorites = ref.watch(favoriteControllerProvider).value ?? [];
+    return NotificationListener<ScrollNotification>(
+      onNotification: (event) {
+        if (event is ScrollUpdateNotification &&
+            event.metrics.extentAfter < 400 &&
+            TickerMode.valuesOf(context).enabled &&
+            ModalRoute.of(context)?.isCurrent == true) {
+          current.loadMoreAggregated();
+        }
+        return false;
+      },
+      child: RefreshIndicator(
+        onRefresh: _refreshAggregate,
+        child: ListView(
+          key: const PageStorageKey('aggregated-search'),
+          controller: _aggregateScroll,
+          physics: const AlwaysScrollableScrollPhysics(),
+          padding: const EdgeInsets.only(bottom: 96),
+          children: [
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 4),
+              child: Text('已展示 ${groups.length} 部影片'),
+            ),
+            if (groups.isEmpty)
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 32),
+                child: Text(
+                  loading
+                      ? '正在搜索…'
+                      : allFailed
+                      ? '当前范围请求失败，请重试'
+                      : incomplete
+                      ? '当前未找到，部分来源未完成'
+                      : '当前范围未找到，换个关键词或补查来源',
+                ),
+              ),
+            for (final group in groups)
+              Builder(
+                builder: (context) {
+                  final video = group.displayMember;
+                  final source = registry?.findById(video.sourceId);
+                  final name = source == null
+                      ? video.sourceId
+                      : vodSourceDisplayName(source, settings);
+                  final sourceNames = group.members
+                      .map((member) => member.sourceId)
+                      .toSet()
+                      .map((id) {
+                        final source = registry?.findById(id);
+                        return source == null
+                            ? id
+                            : vodSourceDisplayName(source, settings);
+                      })
+                      .join('、');
+                  final followed = group.members.any(
+                    (v) => updates.containsKey(v.globalId),
+                  );
+                  final saved = group.members.any(
+                    (v) => favorites.any((f) => f.video.globalId == v.globalId),
+                  );
+                  return Card(
+                    key: ValueKey(group.groupId),
+                    child: ListTile(
+                      minVerticalPadding: 12,
+                      leading: SizedBox(
+                        width: 56,
+                        height: 76,
+                        child: video.posterUrl.isEmpty
+                            ? const Icon(Icons.movie_outlined)
+                            : Image.network(
+                                video.posterUrl,
+                                fit: BoxFit.cover,
+                                errorBuilder: (_, _, _) =>
+                                    const Icon(Icons.movie_outlined),
+                              ),
+                      ),
+                      title: Text(video.title),
+                      subtitle: Text(
+                        [
+                          '${video.year} · ${video.category}',
+                          '已找到 ${group.sourceCount} 个来源：$sourceNames${group.members.length > group.sourceCount ? ' · 共 ${group.members.length} 个版本' : ''}',
+                          if (video.remarks.isNotEmpty)
+                            '$name：${video.remarks}',
+                          if (followed)
+                            group.members.length > 1 ? '有追更更新' : '有新增剧集',
+                          if (saved)
+                            group.members.length > 1 ? '部分版本已收藏' : '已收藏',
+                        ].join('\n'),
+                      ),
+                      isThreeLine: true,
+                      onTap: () => group.members.length == 1
+                          ? _openAvailable(video)
+                          : _showVersions(group),
+                    ),
+                  );
+                },
+              ),
+            if (loading)
+              const Padding(
+                padding: EdgeInsets.all(12),
+                child: Center(child: CircularProgressIndicator()),
+              ),
+            _retryFooter(),
+            if (allFailed)
+              TextButton(
+                onPressed: _refreshAggregate,
+                child: const Text('重试当前范围'),
+              ),
+            if (groups.isEmpty && !loading)
+              TextButton(
+                onPressed: _showMoreSources,
+                child: const Text('补查来源'),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  void _openAvailable(Video video) {
+    final source = ref
+        .read(vodSourceRegistryProvider)
+        .value
+        ?.findById(video.sourceId);
+    if (source != null && source.enabled && source.search) _open(video);
+  }
+
+  void _showVersions(SearchGroup group) {
+    final current = controller!;
+    final generation = current.state.generation;
+    final settings =
+        ref.read(vodSourceCustomizationsProvider).value ??
+        VodSourceCustomizations();
+    final order = presentVodSources(
+      ref.read(vodSourceRegistryProvider).value?.searchableSources ?? [],
+      settings,
+    ).map((s) => s.source.id).toList();
+    final members = group.members.toList()
+      ..sort((a, b) {
+        final compare = order
+            .indexOf(a.sourceId)
+            .compareTo(order.indexOf(b.sourceId));
+        return compare != 0 ? compare : a.globalId.compareTo(b.globalId);
+      });
+    var closing = false;
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      constraints: const BoxConstraints(maxWidth: 600),
+      builder: (sheetContext) => Consumer(
+        builder: (context, ref, _) {
+          final registry = ref.watch(vodSourceRegistryProvider).value;
+          final settings =
+              ref.watch(vodSourceCustomizationsProvider).value ??
+              VodSourceCustomizations();
+          return AnimatedBuilder(
+            animation: current,
+            builder: (context, _) {
+              final known = members.map((video) => video.globalId).toSet();
+              members.addAll(
+                group.members.where((video) => known.add(video.globalId)),
+              );
+              if (generation != current.state.generation && !closing) {
+                closing = true;
+                WidgetsBinding.instance.addPostFrameCallback((_) {
+                  if (sheetContext.mounted) {
+                    final route = ModalRoute.of(sheetContext);
+                    if (route != null) {
+                      Navigator.of(sheetContext).removeRoute(route);
+                    }
+                  }
+                });
+              }
+              return SafeArea(
+                child: ConstrainedBox(
+                  constraints: BoxConstraints(
+                    maxHeight: MediaQuery.sizeOf(context).height * .8,
+                  ),
+                  child: ListView(
+                    shrinkWrap: true,
+                    children: [
+                      ListTile(
+                        title: const Text('选择来源 / 版本'),
+                        trailing: IconButton(
+                          tooltip: '关闭',
+                          icon: const Icon(Icons.close),
+                          onPressed: () => Navigator.pop(sheetContext),
+                        ),
+                      ),
+                      for (final video in members)
+                        Builder(
+                          builder: (context) {
+                            final source = registry?.findById(video.sourceId);
+                            final available =
+                                source?.enabled == true &&
+                                source?.search == true;
+                            final selected =
+                                video.globalId == group.displayMemberId;
+                            return ListTile(
+                              key: ValueKey(video.globalId),
+                              selected: selected,
+                              selectedColor: context.appColors.text,
+                              selectedTileColor: context.appColors.accent
+                                  .withValues(alpha: .08),
+                              enabled: available,
+                              titleTextStyle: TextStyle(
+                                fontSize: 16,
+                                fontWeight: selected
+                                    ? FontWeight.w600
+                                    : FontWeight.w400,
+                                color: available
+                                    ? context.appColors.text
+                                    : context.appColors.tertiary,
+                              ),
+                              subtitleTextStyle: TextStyle(
+                                fontSize: 14,
+                                height: 1.45,
+                                color: available
+                                    ? context.appColors.secondary
+                                    : context.appColors.tertiary,
+                              ),
+                              title: Text(
+                                source == null
+                                    ? '${video.sourceId}（不可用）'
+                                    : vodSourceDisplayName(source, settings),
+                              ),
+                              subtitle: Text(
+                                '${video.title} · ${video.year} · ${video.category}\n${video.remarks}',
+                              ),
+                              onTap: available
+                                  ? () {
+                                      Navigator.pop(sheetContext);
+                                      _openAvailable(video);
+                                    }
+                                  : null,
+                            );
+                          },
+                        ),
+                    ],
+                  ),
+                ),
+              );
+            },
+          );
+        },
+      ),
+    );
   }
 
   Widget _body() {
@@ -433,6 +1073,7 @@ class _SearchPageState extends ConsumerState<SearchPage> {
     if (state.keyword.isEmpty) {
       return _SearchIdleView(onSelect: _applyHistoryKeyword);
     }
+    if (_mode == SearchViewMode.aggregated) return _aggregatedBody();
     final activeState = state.sources[state.activeSourceId];
     if (activeState == null ||
         (activeState.items.isEmpty && activeState.loading)) {
@@ -449,12 +1090,20 @@ class _SearchPageState extends ConsumerState<SearchPage> {
     }
     return NotificationListener<ScrollNotification>(
       onNotification: (event) {
-        if (event.metrics.extentAfter < 400) controller!.loadMore();
+        if (event is ScrollUpdateNotification &&
+            event.metrics.extentAfter < 400 &&
+            TickerMode.valuesOf(context).enabled &&
+            ModalRoute.of(context)?.isCurrent == true) {
+          controller!.loadMore();
+        }
         return false;
       },
       child: RefreshIndicator(
         onRefresh: controller!.refresh,
         child: VideoGrid(
+          key: const PageStorageKey('source-search'),
+          controller: _sourceScroll,
+          footer: _retryFooter(),
           videos: activeState.items,
           onTap: _open,
           overlayBuilder: (video) {
@@ -514,126 +1163,6 @@ class _SearchIdleView extends ConsumerWidget {
           ],
         ),
       ],
-    );
-  }
-}
-
-class _MoreSourcesSheet extends ConsumerWidget {
-  const _MoreSourcesSheet({
-    required this.sources,
-    required this.states,
-    required this.activeSourceId,
-    required this.onSourceTap,
-    required this.onSearchAll,
-  });
-
-  final List<VodSource> sources;
-  final Map<String, SourceSearchState> states;
-  final String activeSourceId;
-  final ValueChanged<String> onSourceTap;
-  final VoidCallback onSearchAll;
-
-  @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final settings =
-        ref.watch(vodSourceCustomizationsProvider).value ??
-        VodSourceCustomizations();
-    final ordered = presentVodSources(sources, settings);
-    return SafeArea(
-      child: Padding(
-        padding: EdgeInsets.symmetric(vertical: 8),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Padding(
-              padding: EdgeInsets.fromLTRB(20, 12, 20, 8),
-              child: Row(
-                children: [
-                  Text(
-                    '全部来源',
-                    style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700),
-                  ),
-                  Spacer(),
-                  TextButton.icon(
-                    onPressed: onSearchAll,
-                    icon: Icon(Icons.search, size: 18),
-                    label: Text('查找全部来源'),
-                  ),
-                ],
-              ),
-            ),
-            Divider(height: 1),
-            Flexible(
-              child: ListView.builder(
-                shrinkWrap: true,
-                itemCount: ordered.length,
-                itemBuilder: (_, index) {
-                  final item = ordered[index];
-                  final source = item.source;
-                  final s = states[source.id];
-                  final isActive = source.id == activeSourceId;
-                  String status;
-                  if (s == null || !s.queried) {
-                    status = '未搜索';
-                  } else if (s.error != null) {
-                    status = '请求失败';
-                  } else if (s.total != null) {
-                    status = '${s.total} 条';
-                  } else if (s.items.isEmpty) {
-                    status = '0 条';
-                  } else if (s.hasMore) {
-                    status = '${s.items.length}+ 条';
-                  } else {
-                    status = '有结果';
-                  }
-                  return ListTile(
-                    leading: Icon(
-                      isActive ? Icons.check_circle : Icons.source_outlined,
-                      color: isActive
-                          ? context.appColors.accentForeground
-                          : context.appColors.tertiary,
-                    ),
-                    title: Row(
-                      children: [
-                        Expanded(
-                          child: SourceNameText(
-                            source: source,
-                            maxLines: 2,
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                        ),
-                        if (item.pinned)
-                          Icon(
-                            Icons.push_pin,
-                            size: 16,
-                            color: context.appColors.accentForeground,
-                            semanticLabel: '已置顶',
-                          ),
-                      ],
-                    ),
-                    subtitle: Text(
-                      status,
-                      style: TextStyle(
-                        fontSize: 13,
-                        color: s?.error != null
-                            ? context.appColors.error
-                            : context.appColors.secondary,
-                      ),
-                    ),
-                    trailing: s?.loading == true
-                        ? SizedBox.square(
-                            dimension: 20,
-                            child: CircularProgressIndicator(strokeWidth: 2),
-                          )
-                        : null,
-                    onTap: () => onSourceTap(source.id),
-                  );
-                },
-              ),
-            ),
-          ],
-        ),
-      ),
     );
   }
 }

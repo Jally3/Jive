@@ -630,7 +630,7 @@ void main() {
     await tester.enterText(find.byType(TextField), '不存在');
     await tester.pump(const Duration(milliseconds: 601));
     await tester.pump();
-    expect(find.text('没有找到结果，换个关键词或来源试试'), findsOneWidget);
+    expect(find.text('当前范围未找到，换个关键词或补查来源'), findsOneWidget);
   });
 
   testWidgets('home uses two-level category navigation', (tester) async {
