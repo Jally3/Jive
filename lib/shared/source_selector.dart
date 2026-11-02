@@ -8,11 +8,13 @@ import '../data/vod_source/vod_source_preferences.dart';
 import '../data/vod_source/vod_source_registry.dart';
 import '../data/vod_source/vod_source_presentation.dart';
 import '../data/vod_source/vod_source_health_provider.dart';
+import '../data/vod_source/vod_source_health_service.dart';
 import '../domain/vod_source.dart';
 import '../domain/vod_source_customization.dart';
 import 'app_states.dart';
 import 'app_toast.dart';
 import 'source_personalization.dart';
+import 'source_health_dialog.dart';
 
 class SourceSelectorSheet extends StatelessWidget {
   const SourceSelectorSheet({super.key, this.selectedId});
@@ -385,21 +387,7 @@ class _SourcePanelState extends ConsumerState<SourcePanel> {
               item: item,
               selected: item.source.id == currentId,
               managing: _managing,
-              status: _managing
-                  ? SourceHealthIndicator(
-                      health: ref
-                          .watch(vodSourceHealthProvider)
-                          .value
-                          ?.results[item.source.id],
-                      checking:
-                          ref
-                              .watch(vodSourceHealthProvider)
-                              .value
-                              ?.checking
-                              .contains(item.source.id) ??
-                          false,
-                    )
-                  : null,
+              status: _managing ? _HealthSummary(source: item.source) : null,
               onCheck:
                   ref
                           .watch(vodSourceHealthProvider)
@@ -446,29 +434,28 @@ class _SourcePanelState extends ConsumerState<SourcePanel> {
         children: [
           Expanded(
             child: Text(
-              '管理中 · 点击图钉置顶',
+              '管理中 · 点击图钉置顶${ref.watch(vodSourceHealthProvider).value?.unsaved == true ? ' · 本次结果未保存' : ''}',
               style: TextStyle(
                 fontSize: 12,
                 color: context.appColors.secondary,
               ),
             ),
           ),
+          if (checking)
+            TextButton(
+              onPressed: () => ref
+                  .read(vodSourceHealthProvider.notifier)
+                  .cancelPendingChecks(),
+              child: const Text('取消排队'),
+            ),
           TextButton.icon(
             style: TextButton.styleFrom(minimumSize: const Size(44, 44)),
             onPressed: checking || sources.isEmpty
                 ? null
-                : () async {
-                    try {
-                      await ref
-                          .read(vodSourceHealthProvider.notifier)
-                          .checkAll(sources);
-                    } catch (_) {
-                      if (mounted) showAppToast(context, '检测记录保存失败，请重试');
-                    }
-                  },
+                : () => _checkSources(sources),
             icon: const Icon(Icons.network_check, size: 18),
             label: Text(
-              checking ? '检测中…' : '检测全部',
+              checking ? '检测列表中…' : '检测全部列表',
               style: const TextStyle(fontSize: 13),
             ),
           ),
@@ -477,11 +464,14 @@ class _SourcePanelState extends ConsumerState<SourcePanel> {
     );
   }
 
-  Future<void> _check(VodSource source) async {
+  Future<void> _check(VodSource source) =>
+      showSourceHealthDialog(context, source: source, autoStart: true);
+
+  Future<void> _checkSources(List<VodSource> sources) async {
     try {
-      await ref.read(vodSourceHealthProvider.notifier).check(source);
+      await ref.read(vodSourceHealthProvider.notifier).checkAll(sources);
     } catch (_) {
-      if (mounted) showAppToast(context, '检测记录保存失败，请重试');
+      if (mounted) showAppToast(context, '列表检测未完成，请重试');
     }
   }
 
@@ -584,4 +574,74 @@ class SourceIndicatorButton extends ConsumerWidget {
       ),
     );
   }
+}
+
+class _HealthSummary extends ConsumerWidget {
+  const _HealthSummary({required this.source});
+  final VodSource source;
+  String _label(SourceCapabilityHealth state) => switch (state.status) {
+    SourceHealthStatus.healthy => '搜索正常',
+    SourceHealthStatus.degraded => '搜索近期失败',
+    SourceHealthStatus.cooling => '搜索暂缓至 ${_time(state.cooldownUntil!)}',
+    SourceHealthStatus.trial => '搜索待尝试',
+    SourceHealthStatus.unknown => '搜索尚未验证',
+  };
+  static String _time(DateTime value) =>
+      '${value.hour.toString().padLeft(2, '0')}:${value.minute.toString().padLeft(2, '0')}';
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final service = ref.watch(sourceHealthServiceProvider);
+    final checks = ref.watch(vodSourceHealthProvider).value;
+    final checking = checks?.checking.contains(source.id) ?? false;
+    return ListenableBuilder(
+      listenable: service,
+      builder: (context, _) {
+        final listHealth = service.stateFor(source, SourceCapability.list);
+        final sample = listHealth.lastResult;
+        // Clearing shared evidence must also hide the compatibility projection.
+        final manualResult = listHealth.samples.isEmpty
+            ? null
+            : checks?.results[source.id];
+        // Shared records survive restarts; an older legacy check must not hide
+        // newer list evidence collected by the repository or another screen.
+        final result =
+            sample == null ||
+                (manualResult != null &&
+                    !manualResult.checkedAt.isBefore(sample.finishedAt))
+            ? manualResult
+            : SourceHealth(
+                ok: sample.outcome == SourceHealthOutcome.success,
+                latencyMs: sample.latencyMs,
+                checkedAt: sample.finishedAt,
+                message: sample.reason?.name,
+                legacy: sample.legacy,
+              );
+        return InkWell(
+          onTap: () => _details(context, ref, service),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              if (checking || result != null) ...[
+                SourceHealthIndicator(health: result, checking: checking),
+                const SizedBox(height: 2),
+              ],
+              Text(
+                _label(service.stateFor(source, SourceCapability.search)),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(fontSize: 12, height: 16 / 12),
+              ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+
+  Future<void> _details(
+    BuildContext context,
+    WidgetRef ref,
+    SourceHealthService service,
+  ) => showSourceHealthDialog(context, source: source);
 }

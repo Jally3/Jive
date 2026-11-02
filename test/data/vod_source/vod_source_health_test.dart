@@ -5,6 +5,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:jive/data/video_repository.dart';
 import 'package:jive/data/vod_source/vod_source_health_provider.dart';
+import 'package:jive/data/vod_source/vod_source_health_service.dart';
 import 'package:jive/domain/video.dart';
 import 'package:jive/domain/vod_source.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -49,9 +50,51 @@ class _Repository implements VideoRepository {
 void main() {
   setUp(() => SharedPreferences.setMockInitialValues({}));
 
+  test(
+    'batch checks share a two-request queue and cancelling pending creates no samples',
+    () async {
+      final repository = _Repository();
+      final container = ProviderContainer(
+        overrides: [videoRepositoryProvider.overrideWithValue(repository)],
+      );
+      addTearDown(container.dispose);
+      await container.read(vodSourceHealthProvider.future);
+      final notifier = container.read(vodSourceHealthProvider.notifier);
+      final sources = List.generate(
+        5,
+        (i) => VodSource(
+          id: 'source-$i',
+          name: 'Source $i',
+          baseUri: _source.baseUri,
+          adapterType: _source.adapterType,
+        ),
+      );
+      final batch = notifier.checkAll(sources);
+      await Future<void>.delayed(Duration.zero);
+      expect(repository.calls, 2);
+      notifier.cancelPendingChecks();
+      repository.pending.complete(
+        const VideoPage(items: [], page: 1, pageCount: 1),
+      );
+      await batch;
+      expect(repository.calls, 2);
+      expect(
+        container.read(vodSourceHealthProvider).requireValue.checking,
+        isEmpty,
+      );
+      expect(
+        container
+            .read(sourceHealthServiceProvider)
+            .stateFor(sources.last, SourceCapability.list)
+            .samples,
+        isEmpty,
+      );
+    },
+  );
+
   for (final throwsOnWrite in [false, true]) {
     test(
-      'health write failure keeps the old result and permits retry (throws=$throwsOnWrite)',
+      'health write failure retains new in-memory result and permits retry (throws=$throwsOnWrite)',
       () async {
         SharedPreferences.setMockInitialValues({
           'source_health_a':
@@ -76,11 +119,14 @@ void main() {
         addTearDown(container.dispose);
         await container.read(vodSourceHealthProvider.future);
         final notifier = container.read(vodSourceHealthProvider.notifier);
-        await expectLater(notifier.check(_source), throwsStateError);
+        await notifier.check(_source);
         final failed = container.read(vodSourceHealthProvider).requireValue;
         expect(failed.checking, isEmpty);
-        expect(failed.results['a']!.latencyMs, 120);
-        expect(failed.results['a']!.checkedAt, DateTime(2026, 10, 17, 12));
+        expect(failed.unsaved, true);
+        expect(
+          failed.results['a']!.checkedAt,
+          isNot(DateTime(2026, 10, 17, 12)),
+        );
         prefs.fail = false;
         await notifier.check(_source);
         expect(
@@ -142,9 +188,14 @@ void main() {
       final state = container.read(vodSourceHealthProvider).requireValue;
       expect(state.checking, isEmpty);
       expect(state.results['a']!.ok, isFalse);
-      expect(state.results['a']!.message, contains('unreachable'));
+      expect(state.results['a']!.message, 'unknown');
       final prefs = await SharedPreferences.getInstance();
-      expect(jsonDecode(prefs.getString('source_health_a')!)['ok'], false);
+      expect(
+        jsonDecode(
+          prefs.getString(SourceHealthService.storageKey)!,
+        )['schemaVersion'],
+        1,
+      );
       expect(prefs.getString('selected_vod_source_id'), isNull);
     },
   );

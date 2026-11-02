@@ -177,16 +177,22 @@ void main() {
 
   test('401 becomes a geo/signature error', () async {
     final adapter = OlevodAdapter(
-      MockClient((request) async => http.Response('unauthorized', 401)),
+      MockClient(
+        (request) async =>
+            http.Response('unauthorized', 401, headers: {'retry-after': '60'}),
+      ),
     );
     await expectLater(
       adapter.fetchPage(_source),
       throwsA(
-        isA<VideoDataException>().having(
-          (error) => error.message,
-          'message',
-          contains('海外 IP'),
-        ),
+        isA<VideoDataException>()
+            .having((error) => error.message, 'message', contains('海外 IP'))
+            .having((error) => error.statusCode, 'statusCode', 401)
+            .having(
+              (error) => error.retryAfter,
+              'retryAfter',
+              const Duration(seconds: 60),
+            ),
       ),
     );
   });

@@ -304,7 +304,7 @@ class SourceCustomizationMenu extends ConsumerWidget {
                     Icons.vertical_align_bottom,
                   ),
                   ('edit', '编辑', Icons.edit_outlined),
-                  if (onCheck != null) ('check', '检测', Icons.network_check),
+                  if (onCheck != null) ('check', '检测来源', Icons.network_check),
                   ('reset', '恢复此源设置', Icons.restore),
                 ])
                   ListTile(
@@ -343,7 +343,7 @@ class SourceHealthIndicator extends StatelessWidget {
         ? ''
         : '${time.month}-${time.day} ${two(time.hour)}:${two(time.minute)}';
     final description = checking
-        ? '正在检测来源可用性'
+        ? '正在检测列表接口'
         : result == null
         ? '尚未检测'
         : result.ok
@@ -368,12 +368,12 @@ class SourceHealthIndicator extends StatelessWidget {
             Flexible(
               child: Text(
                 checking
-                    ? '检测中'
+                    ? '列表检测中'
                     : result == null
                     ? '尚未检测'
                     : result.ok
-                    ? '${result.latencyMs} ms'
-                    : '检测失败',
+                    ? '列表可用 · ${result.latencyMs} ms'
+                    : '列表检测失败',
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: TextStyle(

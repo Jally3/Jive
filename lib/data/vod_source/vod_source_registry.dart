@@ -1,5 +1,6 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:http/http.dart' as http;
+import '../network/diagnostic_http_client.dart';
 import '../../domain/vod_source.dart';
 import './adapters/age_adapter.dart';
 import './adapters/mac_cms_v10_adapter.dart';
@@ -62,7 +63,7 @@ final vodSourceRegistryProvider = FutureProvider<VodSourceRegistry>((
   ref,
 ) async {
   final sources = await ref.watch(vodSourceConfigProvider.future);
-  final client = http.Client();
+  final client = createDiagnosticClient('vod');
   ref.onDispose(client.close);
   return VodSourceRegistry.excludingUnregistered(
     sources,

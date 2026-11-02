@@ -294,10 +294,10 @@ class OlevodAdapter implements VodSourceAdapter, CancellableVodSourceAdapter {
               ),
             ).timeout(const Duration(seconds: 15));
       if (response.statusCode == 401 || response.statusCode == 403) {
-        throw const VideoDataException('该来源需要海外 IP，或签名校验失败');
+        throw VideoDataException.http(response, message: '该来源需要海外 IP，或签名校验失败');
       }
       if (response.statusCode != 200) {
-        throw VideoDataException('服务器响应异常（${response.statusCode}）');
+        throw VideoDataException.http(response);
       }
       final decoded = jsonDecode(utf8.decode(response.bodyBytes));
       if (decoded is! Map<String, dynamic>) {
@@ -314,6 +314,8 @@ class OlevodAdapter implements VodSourceAdapter, CancellableVodSourceAdapter {
       rethrow;
     } on FormatException {
       throw const VideoDataException('该来源需要海外 IP，当前网络无法访问');
+    } on http.RequestAbortedException {
+      rethrow;
     } on http.ClientException {
       throw const VideoDataException('网络连接失败，请稍后重试');
     } catch (_) {

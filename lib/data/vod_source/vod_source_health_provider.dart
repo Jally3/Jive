@@ -1,10 +1,11 @@
 import 'dart:convert';
+import 'dart:async';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../domain/vod_source.dart';
 import '../video_repository.dart';
+import 'vod_source_health_service.dart';
 
 const _healthKeyPrefix = 'source_health_';
 
@@ -14,6 +15,7 @@ class SourceHealth {
     required this.latencyMs,
     required this.checkedAt,
     this.message,
+    this.legacy = false,
   });
 
   factory SourceHealth.fromJson(Map<String, dynamic> json) => SourceHealth(
@@ -22,6 +24,7 @@ class SourceHealth {
     checkedAt:
         DateTime.tryParse('${json['checkedAt'] ?? ''}') ??
         DateTime.fromMillisecondsSinceEpoch(0),
+    legacy: true,
     message: json['message'] is String ? json['message'] as String : null,
   );
 
@@ -29,6 +32,7 @@ class SourceHealth {
   final int latencyMs;
   final DateTime checkedAt;
   final String? message;
+  final bool legacy;
 
   Map<String, dynamic> toJson() => {
     'ok': ok,
@@ -42,10 +46,12 @@ class SourceHealthState {
   SourceHealthState({
     Map<String, SourceHealth> results = const {},
     Set<String> checking = const {},
+    this.unsaved = false,
   }) : results = Map.unmodifiable(results),
        checking = Set.unmodifiable(checking);
   final Map<String, SourceHealth> results;
   final Set<String> checking;
+  final bool unsaved;
 }
 
 final vodSourceHealthProvider =
@@ -53,18 +59,25 @@ final vodSourceHealthProvider =
       VodSourceHealthNotifier.new,
     );
 
-final vodSourceHealthPreferencesProvider = FutureProvider<SharedPreferences>(
-  (ref) => SharedPreferences.getInstance(),
-);
+final vodSourceHealthPreferencesProvider = sourceHealthPreferencesProvider;
 
-/// Shared by page and sheet; reading historical results never probes a source.
+/// Historical list checks remain compatible; decisions belong to the service.
 class VodSourceHealthNotifier extends AsyncNotifier<SourceHealthState> {
+  final _queue = <_QueuedCheck>[];
+  final _pending = <String, Future<void>>{};
+  int _active = 0;
+
   @override
   Future<SourceHealthState> build() async {
+    final service = ref.read(sourceHealthServiceProvider);
     final prefs = await ref.watch(vodSourceHealthPreferencesProvider.future);
+    await service.ready;
     final results = <String, SourceHealth>{};
     for (final key in prefs.getKeys()) {
-      if (!key.startsWith(_healthKeyPrefix)) continue;
+      if (!key.startsWith(_healthKeyPrefix) ||
+          key == SourceHealthService.storageKey) {
+        continue;
+      }
       try {
         final raw = prefs.getString(key);
         if (raw == null) continue;
@@ -72,64 +85,129 @@ class VodSourceHealthNotifier extends AsyncNotifier<SourceHealthState> {
           jsonDecode(raw) as Map<String, dynamic>,
         );
       } catch (_) {
-        // One damaged record must not hide healthy neighbors.
+        /* Damaged legacy records are independent. */
       }
     }
-    return SourceHealthState(results: results);
+    void update() {
+      if (!ref.mounted || !state.hasValue) return;
+      state = AsyncData(
+        SourceHealthState(
+          results: state.requireValue.results,
+          checking: state.requireValue.checking,
+          unsaved: service.unsaved,
+        ),
+      );
+    }
+
+    service.addListener(update);
+    ref.onDispose(() {
+      service.removeListener(update);
+      cancelPendingChecks();
+    });
+    return SourceHealthState(results: results, unsaved: service.unsaved);
   }
 
   Future<void> check(VodSource source) async {
     await future;
-    if (!ref.mounted || state.requireValue.checking.contains(source.id)) return;
-    final current = state.requireValue;
+    if (!ref.mounted) return;
+    final pending = _pending[source.id];
+    if (pending != null) return pending;
+    final task = _QueuedCheck(source);
+    _queue.add(task);
+    _pending[source.id] = task.done.future;
     state = AsyncData(
       SourceHealthState(
-        results: current.results,
-        checking: {...current.checking, source.id},
+        results: state.requireValue.results,
+        checking: {...state.requireValue.checking, source.id},
+        unsaved: state.requireValue.unsaved,
       ),
     );
+    _drain();
+    return task.done.future;
+  }
+
+  void _drain() {
+    while (_active < 2 && _queue.isNotEmpty && ref.mounted) {
+      final task = _queue.removeAt(0);
+      _active++;
+      unawaited(_run(task));
+    }
+  }
+
+  Future<void> _run(_QueuedCheck task) async {
+    final source = task.source;
+    final service = ref.read(sourceHealthServiceProvider);
     final repository = ref.read(videoRepositoryProvider);
     final stopwatch = Stopwatch()..start();
-    SourceHealth health;
+    var ok = false;
+    SourceFailureReason? reason;
     try {
-      await repository.fetchPage(source).timeout(const Duration(seconds: 8));
-      health = SourceHealth(
-        ok: true,
-        latencyMs: stopwatch.elapsedMilliseconds,
-        checkedAt: DateTime.now(),
-      );
-    } catch (error) {
-      health = SourceHealth(
-        ok: false,
-        latencyMs: stopwatch.elapsedMilliseconds,
-        checkedAt: DateTime.now(),
-        message: '$error',
-      );
-    }
-    var persisted = false;
-    try {
-      final prefs = await ref.read(vodSourceHealthPreferencesProvider.future);
-      final saved = await prefs.setString(
-        '$_healthKeyPrefix${source.id}',
-        jsonEncode(health.toJson()),
-      );
-      if (!saved) throw StateError('Health persistence failed');
-      persisted = true;
-    } finally {
-      if (ref.mounted) {
-        final latest = state.requireValue;
-        state = AsyncData(
-          SourceHealthState(
-            results: persisted
-                ? {...latest.results, source.id: health}
-                : latest.results,
-            checking: {...latest.checking}..remove(source.id),
-          ),
+      if (repository is HealthAwareVideoRepository) {
+        await (repository as HealthAwareVideoRepository).fetchPageWithHealth(
+          source,
+          timeout: const Duration(seconds: 8),
+        );
+      } else {
+        await service.observe(
+          source,
+          SourceCapability.list,
+          () => repository.fetchPage(source),
+          timeout: const Duration(seconds: 8),
         );
       }
+      ok = true;
+    } catch (error) {
+      reason = SourceHealthService.classifyError(error);
+    }
+    await service.flush();
+    if (ref.mounted) {
+      final latest = state.requireValue;
+      state = AsyncData(
+        SourceHealthState(
+          results: {
+            ...latest.results,
+            source.id: SourceHealth(
+              ok: ok,
+              latencyMs: stopwatch.elapsedMilliseconds,
+              checkedAt: DateTime.now(),
+              message: reason?.name,
+            ),
+          },
+          checking: {...latest.checking}..remove(source.id),
+          unsaved: service.unsaved,
+        ),
+      );
+    }
+    _pending.remove(source.id);
+    _active--;
+    task.done.complete();
+    _drain();
+  }
+
+  /// Active requests settle normally; tasks not started produce no sample.
+  void cancelPendingChecks() {
+    for (final task in _queue) {
+      _pending.remove(task.source.id);
+      task.done.complete();
+    }
+    _queue.clear();
+    if (ref.mounted && state.hasValue) {
+      state = AsyncData(
+        SourceHealthState(
+          results: state.requireValue.results,
+          checking: _pending.keys.toSet(),
+          unsaved: state.requireValue.unsaved,
+        ),
+      );
     }
   }
 
   Future<void> checkAll(Iterable<VodSource> sources) =>
       Future.wait(sources.map(check));
+}
+
+class _QueuedCheck {
+  _QueuedCheck(this.source);
+  final VodSource source;
+  final done = Completer<void>();
 }

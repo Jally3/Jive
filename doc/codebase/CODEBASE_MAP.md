@@ -30,6 +30,7 @@ lib/shared/
 ├── playback_loading_view.dart         # 起播等待视图：首次延迟文字、固定文案区域避免闪动；短屏大字体适配、无障碍播报及详情局部遮罩
 ├── screen_awake_controller.dart        # 屏幕常亮请求协调：播放器与下载页共享持有、前后台同步及平台开关串行化
 ├── source_selector.dart               # 共享来源面板与选源弹层：选择/管理原地切换、分组筛选/定位、健康检测及不可用设置清理
+├── source_health_dialog.dart          # 单源一键检测进度与历史明细、并排检测/关闭操作、更多菜单清除记录
 ├── source_personalization.dart        # 来源个人展示：名称解析、选择/管理行、快捷置顶、置底/编辑/恢复菜单及检测状态
 ├── skip_settings.dart                 # 同行收起的片头/片尾状态按钮与锚点下拉菜单：详情页和非全屏播放器共用
 ├── video_card.dart                    # 视频海报卡片 VideoCard：封面、标题、meta、TMDB 排名/评分徽标、观看进度条、TV 焦点描边
@@ -96,7 +97,9 @@ lib/data/vod_source/
 ├── vod_source_preferences.dart        # 全局当前源 selectedVodSourceProvider：持久化选择、白名单与 HTTPS 校验
 ├── vod_source_customization_store.dart # 本机来源个人设置存储：独立版本化 JSON、损坏记录/未来版本容错及保存失败反馈
 ├── vod_source_customization_provider.dart # 来源个人设置异步状态：初始化、串行编辑/置顶/置底/恢复及失败保留原值
-├── vod_source_health_provider.dart    # 页面/弹层共享健康状态：历史记录加载、单源检测去重、超时/失败记录及持久化
+├── vod_source_health_service.dart     # 分能力健康事件、连接/网络会话隔离、冷却与试探租约、样本去重/迁移/持久化
+├── source_diagnostic.dart             # 单源选片/搜索/详情/媒体入口检测、分阶段取消与超时、有界 HTTP 探测（不冒充实播）
+├── vod_source_health_provider.dart    # 健康管理 Provider：共享服务兼容视图、检测队列去重/取消与失败未保存提示
 ├── vod_source_presentation.dart       # 组合原源与个人显示信息：置顶/普通/置底统一排序及个人内容标签筛选
 └── adapters/
     ├── mac_cms_v10_adapter.dart       # MacCMS v10：详情保留播放线路，列表不保留线路，播放投影复用解析结果
@@ -168,6 +171,7 @@ lib/data/cache/
 ```text
 lib/data/network/
 ├── connectivity_provider.dart          # 共享网络状态：首次/恢复前台读取、防旧快照覆盖新事件；最后一个消费者退出后释放监听
+├── diagnostic_http_client.dart         # JIVE_PLAYBACK_TRACE 可选网络/播放器诊断：域名、状态码、耗时、流错误与已知异常特征；不记录完整 URL/请求头/正文
 └── json_http_client.dart               # Jive 自有 API 传输：JSON 缓冲请求及可取消的原始流响应
 ```
 
@@ -303,7 +307,7 @@ test/
 │   ├── vod_source/                    #   源配置/注册表/Adapter、个人排序偏好及共享健康检测去重/失败持久化；详情缓存覆盖到期/LRU/容量淘汰
 │   ├── content/                       #   分类导航、黑名单、过滤开关
 │   ├── device/                        #   设备时钟、电量、前后台与平台快照生命周期
-│   ├── network/                       #   网络监听共享/释放、恢复前台和迟到快照隔离
+│   ├── network/                       #   网络监听生命周期；HTTP 诊断脱敏、重定向、取消、流错误与日志故障隔离
 │   ├── playback/                      #   会话、代理、HLS 解析、广告过滤、嗅探、预取
 │   ├── cache/                         #   缓存管理器/索引/IO/TTL/ContentKey 等
 │   ├── download/                      #   预取器、任务管理器、磁盘空间

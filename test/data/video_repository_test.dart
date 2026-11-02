@@ -7,6 +7,7 @@ import 'package:jive/data/vod_source/adapters/mac_cms_v10_adapter.dart';
 import 'package:jive/data/video_repository.dart';
 import 'package:jive/data/vod_source/video_detail_cache.dart';
 import 'package:jive/data/vod_source/vod_source_adapter.dart';
+import 'package:jive/data/vod_source/vod_source_health_service.dart';
 import 'package:jive/domain/video.dart';
 import 'package:jive/domain/vod_source.dart';
 
@@ -20,6 +21,286 @@ final _testSource = VodSource(
 VideoRef _ref(String id) => VideoRef(sourceId: 'storm', sourceVideoId: id);
 
 void main() {
+  test(
+    'repository disposal is idempotent and preserves an injected shared health service',
+    () {
+      final service = SourceHealthService();
+      final repository = VideoRepositoryImpl(healthService: service);
+      repository.dispose();
+      expect(repository.dispose, returnsNormally);
+      void listener() {}
+      expect(() => service.addListener(listener), returnsNormally);
+      service.removeListener(listener);
+      service.dispose();
+    },
+  );
+  test(
+    'network search samples settle once, empty results succeed, and 429 honors Retry-After',
+    () async {
+      final service = SourceHealthService();
+      var status = 429;
+      final adapter = MacCmsV10Adapter(
+        MockClient(
+          (_) async => status == 429
+              ? http.Response('', 429, headers: {'retry-after': '3600'})
+              : http.Response('{"code":1,"list":[]}', 200),
+        ),
+      );
+      final repository = VideoRepositoryImpl(
+        adapterResolver: (_) => adapter,
+        healthService: service,
+      );
+      addTearDown(repository.dispose);
+      await expectLater(
+        repository.fetchPage(_testSource, keyword: 'anything'),
+        throwsA(isA<VideoDataException>()),
+      );
+      final cooling = service.stateFor(_testSource, SourceCapability.search);
+      expect(cooling.status, SourceHealthStatus.cooling);
+      expect(
+        cooling.cooldownUntil!.difference(DateTime.now()).inMinutes,
+        greaterThanOrEqualTo(59),
+      );
+      status = 200;
+      await repository.fetchPage(_testSource, keyword: 'anything');
+      expect(
+        service.stateFor(_testSource, SourceCapability.search).status,
+        SourceHealthStatus.healthy,
+      );
+      expect(
+        service.stateFor(_testSource, SourceCapability.search).samples,
+        hasLength(2),
+      );
+      expect(
+        service.stateFor(_testSource, SourceCapability.list).status,
+        SourceHealthStatus.unknown,
+      );
+    },
+  );
+
+  test(
+    'identical network searches share one request and one health sample',
+    () async {
+      final response = Completer<http.Response>();
+      var calls = 0;
+      final service = SourceHealthService();
+      final adapter = MacCmsV10Adapter(
+        MockClient((_) {
+          calls++;
+          return response.future;
+        }),
+      );
+      final repository = VideoRepositoryImpl(
+        adapterResolver: (_) => adapter,
+        healthService: service,
+      );
+      addTearDown(repository.dispose);
+      final first = repository.fetchPage(_testSource, keyword: 'same');
+      final second = repository.fetchPage(_testSource, keyword: 'same');
+      await Future<void>.delayed(Duration.zero);
+      expect(calls, 1);
+      response.complete(http.Response('{"code":1,"list":[]}', 200));
+      await Future.wait([first, second]);
+      expect(
+        service.stateFor(_testSource, SourceCapability.search).samples,
+        hasLength(1),
+      );
+    },
+  );
+
+  test(
+    'cancelling a shared subscriber preserves others; cancelling all settles neutral once',
+    () async {
+      final service = SourceHealthService();
+      var response = Completer<http.Response>();
+      final adapter = MacCmsV10Adapter(MockClient((_) => response.future));
+      final repository = VideoRepositoryImpl(
+        adapterResolver: (_) => adapter,
+        healthService: service,
+      );
+      addTearDown(repository.dispose);
+      final abortA = Completer<void>();
+      final abortB = Completer<void>();
+      final a = repository.fetchPageWithHealth(
+        _testSource,
+        keyword: 'same',
+        abortTrigger: abortA.future,
+      );
+      final b = repository.fetchPageWithHealth(
+        _testSource,
+        keyword: 'same',
+        abortTrigger: abortB.future,
+      );
+      abortA.complete();
+      await expectLater(a, throwsA(isA<http.RequestAbortedException>()));
+      response.complete(http.Response('{"code":1,"list":[]}', 200));
+      await b;
+      expect(
+        service
+            .stateFor(_testSource, SourceCapability.search)
+            .samples
+            .single
+            .outcome,
+        SourceHealthOutcome.success,
+      );
+      response = Completer<http.Response>();
+      final abortAll = Completer<void>();
+      final all = repository.fetchPageWithHealth(
+        _testSource,
+        keyword: 'other',
+        abortTrigger: abortAll.future,
+      );
+      abortAll.complete();
+      await expectLater(all, throwsA(isA<http.RequestAbortedException>()));
+      await Future<void>.delayed(Duration.zero);
+      expect(
+        service.stateFor(_testSource, SourceCapability.search).samples,
+        hasLength(2),
+      );
+      expect(
+        service
+            .stateFor(_testSource, SourceCapability.search)
+            .samples
+            .last
+            .outcome,
+        SourceHealthOutcome.neutral,
+      );
+      response.complete(http.Response('{"code":1,"list":[]}', 200));
+      await Future<void>.delayed(Duration.zero);
+      expect(
+        service.stateFor(_testSource, SourceCapability.search).samples,
+        hasLength(2),
+      );
+    },
+  );
+
+  test(
+    'reusable network resolution records once while cache projections add no network sample',
+    () async {
+      final service = SourceHealthService();
+      final response = Completer<http.Response>();
+      final adapter = MacCmsV10Adapter(MockClient((_) => response.future));
+      final repository = VideoRepositoryImpl(
+        adapterResolver: (_) => adapter,
+        healthService: service,
+      );
+      addTearDown(repository.dispose);
+      final detail = repository.fetchDetail(_testSource, _ref('9'));
+      final first = repository.resolvePlayback(_testSource, _ref('9'));
+      final duplicate = repository.resolvePlayback(_testSource, _ref('9'));
+      response.complete(
+        http.Response(
+          jsonEncode({
+            'code': 1,
+            'list': [
+              {
+                'vod_id': 9,
+                'vod_name': 'Video',
+                'vod_play_from': 'm3u8',
+                'vod_play_url': r'1$https://cdn.example.com/1.m3u8',
+              },
+            ],
+          }),
+          200,
+        ),
+      );
+      await Future.wait([detail, first, duplicate]);
+      expect(
+        service.stateFor(_testSource, SourceCapability.resolve).samples,
+        hasLength(1),
+      );
+      expect(
+        service
+            .stateFor(_testSource, SourceCapability.resolve)
+            .lastResult!
+            .outcome,
+        SourceHealthOutcome.success,
+      );
+      await repository.resolvePlayback(_testSource, _ref('9'));
+      expect(
+        service.stateFor(_testSource, SourceCapability.resolve).samples,
+        hasLength(1),
+      );
+    },
+  );
+
+  test(
+    'reusable network resolution failure records once; cached resource projection does not repeat evidence',
+    () async {
+      final service = SourceHealthService();
+      var calls = 0;
+      final adapter = MacCmsV10Adapter(
+        MockClient((_) async {
+          calls++;
+          return http.Response(
+            '{"code":1,"list":[{"vod_id":9,"vod_name":"Video"}]}',
+            200,
+          );
+        }),
+      );
+      final repository = VideoRepositoryImpl(
+        adapterResolver: (_) => adapter,
+        healthService: service,
+      );
+      addTearDown(repository.dispose);
+      await expectLater(
+        repository.resolvePlayback(_testSource, _ref('9')),
+        throwsA(isA<VideoDataException>()),
+      );
+      var samples = service
+          .stateFor(_testSource, SourceCapability.resolve)
+          .samples;
+      expect(samples, hasLength(1));
+      expect(samples.single.outcome, SourceHealthOutcome.failure);
+      expect(samples.single.reason, SourceFailureReason.resource);
+      await expectLater(
+        repository.resolvePlayback(_testSource, _ref('9')),
+        throwsA(isA<VideoDataException>()),
+      );
+      samples = service.stateFor(_testSource, SourceCapability.resolve).samples;
+      expect(samples, hasLength(1));
+      expect(calls, 1);
+      expect(
+        service.stateFor(_testSource, SourceCapability.search).status,
+        SourceHealthStatus.unknown,
+      );
+    },
+  );
+
+  test(
+    'shared reusable detail network error settles resolve failure once',
+    () async {
+      final service = SourceHealthService();
+      final pending = Completer<http.Response>();
+      final adapter = MacCmsV10Adapter(MockClient((_) => pending.future));
+      final repository = VideoRepositoryImpl(
+        adapterResolver: (_) => adapter,
+        healthService: service,
+      );
+      addTearDown(repository.dispose);
+      final first = repository.resolvePlayback(_testSource, _ref('9'));
+      final duplicate = repository.resolvePlayback(_testSource, _ref('9'));
+      final firstFailure = expectLater(
+        first,
+        throwsA(isA<VideoDataException>()),
+      );
+      final duplicateFailure = expectLater(
+        duplicate,
+        throwsA(isA<VideoDataException>()),
+      );
+      pending.complete(http.Response('', 503));
+      await Future.wait([firstFailure, duplicateFailure]);
+      final state = service.stateFor(_testSource, SourceCapability.resolve);
+      expect(state.samples, hasLength(1));
+      expect(state.lastResult!.reason, SourceFailureReason.server);
+      expect(state.status, SourceHealthStatus.degraded);
+      expect(
+        service.stateFor(_testSource, SourceCapability.search).status,
+        SourceHealthStatus.unknown,
+      );
+    },
+  );
+
   test('parses paged videos and sends category parameters', () async {
     late Uri requestUri;
     final adapter = MacCmsV10Adapter(

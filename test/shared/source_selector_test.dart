@@ -4,6 +4,9 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:jive/data/vod_source/vod_source_registry.dart';
+import 'package:jive/data/video_repository.dart';
+import 'package:jive/data/vod_source/vod_source_health_service.dart';
+import 'package:jive/domain/video.dart';
 import 'package:jive/data/vod_source/vod_source_customization_store.dart';
 import 'package:jive/data/vod_source/vod_source_customization_provider.dart';
 import 'package:jive/domain/vod_source_customization.dart';
@@ -28,9 +31,15 @@ Future<void> _pumpSheet(
   String? selectedId,
   double textScale = 1,
   VodSourceCustomizationStore? store,
+  VideoRepository? repository,
+  SourceHealthService? healthService,
 }) async {
   final container = ProviderContainer(
     overrides: [
+      if (repository != null)
+        videoRepositoryProvider.overrideWithValue(repository),
+      if (healthService != null)
+        sourceHealthServiceProvider.overrideWithValue(healthService),
       if (store != null)
         vodSourceCustomizationStoreProvider.overrideWithValue(store),
       vodSourceRegistryProvider.overrideWith(
@@ -119,8 +128,120 @@ class _SlowStore extends VodSourceCustomizationStore {
   Future<void> save(VodSourceCustomizations value) => completion.future;
 }
 
+class _CheckRepository implements VideoRepository {
+  final pending = <String, Completer<VideoPage>>{};
+  @override
+  Future<VideoPage> fetchPage(
+    VodSource source, {
+    int page = 1,
+    int? categoryId,
+    String? keyword,
+  }) => pending.putIfAbsent(source.id, Completer<VideoPage>.new).future;
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
 void main() {
   setUp(() => SharedPreferences.setMockInitialValues({}));
+
+  testWidgets(
+    'single source menu opens an automatic diagnostic and can close back to its inline result',
+    (tester) async {
+      final repository = _CheckRepository();
+      await _pumpSheet(tester, sources: _sources(1), repository: repository);
+      await _openSourceMenu(tester, 's0');
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('检测来源'));
+      await tester.pump(const Duration(milliseconds: 350));
+      await tester.pump();
+      expect(find.text('来源健康记录'), findsOneWidget);
+      expect(find.text('取消检测'), findsOneWidget);
+      repository.pending['s0']!.complete(
+        const VideoPage(items: [], page: 1, pageCount: 1),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('关闭'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('列表可用'), findsOneWidget);
+      expect(find.textContaining('源0：列表检测成功'), findsNothing);
+      expect(find.text('搜索尚未验证'), findsOneWidget);
+      await tester.pump(const Duration(seconds: 3));
+      expect(find.textContaining('列表可用'), findsOneWidget);
+    },
+  );
+
+  testWidgets('batch check reports each result without a duplicate header', (
+    tester,
+  ) async {
+    final repository = _CheckRepository();
+    await _pumpSheet(tester, sources: _sources(2), repository: repository);
+    await _enterManagement(tester);
+    await tester.tap(find.text('检测全部列表'));
+    await tester.pump();
+    await tester.pump();
+    repository.pending['s0']!.complete(
+      const VideoPage(items: [], page: 1, pageCount: 1),
+    );
+    repository.pending['s1']!.completeError(TimeoutException('timeout'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('列表检测完成：'), findsNothing);
+    expect(find.textContaining('列表可用'), findsOneWidget);
+    expect(find.text('列表检测失败'), findsOneWidget);
+    expect(find.text('搜索尚未验证'), findsNWidgets(2));
+  });
+
+  testWidgets('latest shared list result replaces an older legacy indicator', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({
+      'source_health_s0':
+          '{"ok":true,"latencyMs":12,"checkedAt":"2026-10-17T12:00:00"}',
+    });
+    final service = SourceHealthService(
+      preferences: SharedPreferences.getInstance,
+    );
+    addTearDown(service.dispose);
+    await service.ready;
+    final source = _sources(1).single;
+    try {
+      await service.observe(
+        source,
+        SourceCapability.list,
+        () => Future<VideoPage>.error(TimeoutException('timeout')),
+      );
+    } on TimeoutException {
+      // The actual UI must prefer the newer failure over the old successful check.
+    }
+    await _pumpSheet(tester, sources: [source], healthService: service);
+    await _enterManagement(tester);
+    expect(find.text('列表检测失败'), findsOneWidget);
+    expect(find.textContaining('列表可用'), findsNothing);
+  });
+
+  testWidgets(
+    'clearing health does not redisplay an old compatibility result',
+    (tester) async {
+      SharedPreferences.setMockInitialValues({
+        'source_health_s0':
+            '{"ok":true,"latencyMs":12,"checkedAt":"2026-10-28T12:00:00"}',
+      });
+      await _pumpSheet(tester, sources: _sources(1));
+      await _enterManagement(tester);
+      expect(find.textContaining('列表可用'), findsOneWidget);
+      await tester.tap(find.text('搜索尚未验证'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('更多操作'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('清除健康记录'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('清除'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('关闭'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('列表可用'), findsNothing);
+    },
+  );
 
   testWidgets('management stays in the selector and cannot switch sources', (
     tester,

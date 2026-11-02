@@ -337,14 +337,14 @@ void main() {
     await tester.pump(const Duration(milliseconds: 300));
     expect(find.text('资源站'), findsOneWidget);
     expect(find.text('高清站'), findsOneWidget);
-    expect(find.text('尚未检测'), findsNWidgets(2));
-    await tester.tap(find.text('检测全部'));
+    expect(find.text('搜索尚未验证'), findsNWidgets(2));
+    await tester.tap(find.text('检测全部列表'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 500));
-    expect(find.byTooltip(RegExp('上次检测：成功')), findsNWidgets(2));
+    expect(find.text('搜索尚未验证'), findsNWidgets(2));
     final prefs = await SharedPreferences.getInstance();
-    expect(prefs.getString('source_health_storm'), contains('"ok":true'));
-    expect(prefs.getString('source_health_alt'), contains('"ok":true'));
+    expect(prefs.getString('source_health_v1'), contains('storm|'));
+    expect(prefs.getString('source_health_v1'), contains('alt|'));
   });
 
   testWidgets(
@@ -369,19 +369,25 @@ void main() {
           .getSemantics(find.byKey(const ValueKey('managed-source-alt')))
           .getSemanticsData();
       semantics.dispose();
-      expect('尚未检测'.allMatches(rowSemantics.label), hasLength(1));
+      expect('搜索尚未验证'.allMatches(rowSemantics.label), hasLength(1));
       expect(rowSemantics.tooltip, isEmpty);
-      expect(find.text('检测'), findsNothing);
+      expect(find.text('检测来源'), findsNothing);
       await tester.tap(find.byKey(const ValueKey('source-menu-alt')));
       await tester.pumpAndSettle();
-      await tester.tap(find.text('检测'));
+      await tester.tap(find.text('检测来源'));
       await tester.pumpAndSettle();
       final prefs = await SharedPreferences.getInstance();
-      expect(prefs.getString('source_health_alt'), contains('"ok":true'));
+      expect(prefs.getString('source_health_v1'), contains('alt|'));
       expect(prefs.getString('source_health_storm'), isNull);
       expect(container.read(selectedVodSourceProvider).value!.id, originalId);
-      expect(find.text('尚未检测'), findsOneWidget);
-      expect(find.byTooltip(RegExp('上次检测：成功')), findsOneWidget);
+      expect(find.text('来源健康记录'), findsOneWidget);
+      expect(find.byType(TextField), findsNothing);
+      await tester.tap(find.text('历史记录'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('列表接口：成功'), findsOneWidget);
+      await tester.tap(find.text('关闭'));
+      await tester.pumpAndSettle();
+      expect(container.read(selectedVodSourceProvider).value!.id, originalId);
     },
   );
 
@@ -539,11 +545,11 @@ void main() {
         expect(tester.takeException(), isNull);
         await tester.tap(find.byKey(const ValueKey('source-menu-storm')));
         await tester.pumpAndSettle();
-        expect(find.text('检测').hitTestable(), findsOneWidget);
+        expect(find.text('检测来源').hitTestable(), findsOneWidget);
         expect(find.text('编辑').hitTestable(), findsOneWidget);
-        await tester.tap(find.text('检测'));
+        await tester.tap(find.text('检测来源'));
         await tester.pumpAndSettle();
-        expect(find.byTooltip(RegExp('上次检测：成功')), findsOneWidget);
+        expect(find.text('来源健康记录'), findsOneWidget);
         expect(tester.takeException(), isNull);
       },
     );

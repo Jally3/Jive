@@ -416,7 +416,7 @@ class AgeAdapter
               ),
             ).timeout(const Duration(seconds: 12));
       if (response.statusCode != 200) {
-        throw VideoDataException('服务器响应异常（${response.statusCode}）');
+        throw VideoDataException.http(response);
       }
       final decoded = jsonDecode(utf8.decode(response.bodyBytes));
       if (decoded is! Map<String, dynamic>) {
@@ -436,6 +436,8 @@ class AgeAdapter
       rethrow;
     } on FormatException {
       throw const VideoDataException('视频数据解析失败');
+    } on http.RequestAbortedException {
+      rethrow;
     } on http.ClientException {
       throw const VideoDataException('网络连接失败，请稍后重试');
     } catch (_) {

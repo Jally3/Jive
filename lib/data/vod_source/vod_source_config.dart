@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 import '../../domain/vod_source.dart';
+import '../network/diagnostic_http_client.dart';
 
 class VodSourceConfig {
   static const _remoteUrl = 'https://hey-rickytse.com/data/vod_sources.json';
@@ -43,7 +44,7 @@ class VodSourceConfig {
   }
 
   Future<List<VodSource>?> _loadRemote(http.Client? injected) async {
-    final client = injected ?? http.Client();
+    final client = injected ?? createDiagnosticClient('sourceConfig');
     try {
       final response = await client
           .get(Uri.parse(_remoteUrl))
