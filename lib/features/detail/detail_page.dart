@@ -496,12 +496,12 @@ class _VideoDetailPageState extends ConsumerState<VideoDetailPage> {
       SizedBox(height: 24),
       _actionRow(v),
       SizedBox(height: 28),
-      SkipSettingsBlock(videoGlobalId: v.globalId),
-      SizedBox(height: 28),
       _sourceSection(),
       SizedBox(height: 28),
       _desc(v),
-      SizedBox(height: 28),
+      SizedBox(height: 20),
+      SkipSettingsBlock(videoGlobalId: v.globalId),
+      SizedBox(height: 16),
       _eps(v),
     ],
   );
@@ -737,7 +737,6 @@ class _VideoDetailPageState extends ConsumerState<VideoDetailPage> {
     selected: selected,
     reversed: reversed,
     expandedGroups: _expandedEpsGroups,
-    layout: _layout,
     onToggleReversed: () => _toggleReversed(v),
     onToggleGroup: _toggleEpsGroup,
     onEpisodeTap: (idx) {

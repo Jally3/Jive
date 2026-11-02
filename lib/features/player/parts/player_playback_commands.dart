@@ -7,6 +7,7 @@ mixin PlayerPlaybackCommands on PlayerStateBase {
   Future<void> _loadSkipPolicy() async {
     final videoId = _video.globalId;
     try {
+      await ref.read(autoPlayNextProvider.future);
       if (!mounted || _video.globalId != videoId) return;
       final policy = await ref.read(skipPolicyProvider(videoId).future);
       if (mounted && _video.globalId == videoId) _skipPolicy = policy;
@@ -14,36 +15,9 @@ mixin PlayerPlaybackCommands on PlayerStateBase {
   }
 
   @override
-  void _maybeSkipIntro() {
-    final current = controller;
-    if (current == null ||
-        !current.value.isInitialized ||
-        _introSkipped ||
-        failed ||
-        isSeeking ||
-        seekCommitting.value) {
-      return;
-    }
-    final position = skipIntroDecisionPosition(
-      resumePosition: _introDecisionPosition,
-      playerPosition: current.value.position,
-    );
-    if (!shouldSkipIntro(
-      introSeconds: _skipPolicy.introSeconds,
-      position: position,
-      duration: current.value.duration,
-    )) {
-      if (_skipPolicy.introEnabled) _introSkipped = true;
-      return;
-    }
-    _introSkipped = true;
-    _seekToAbsolute(Duration(seconds: _skipPolicy.introSeconds));
-  }
-
-  @override
   void _skipOutro() {
     final nextEpisode = _adjacentEpisode(1);
-    if (nextEpisode != null) {
+    if (nextEpisode != null && (ref.read(autoPlayNextProvider).value ?? true)) {
       unawaited(_switchEpisode(nextEpisode));
       return;
     }
@@ -54,13 +28,21 @@ mixin PlayerPlaybackCommands on PlayerStateBase {
       playerDuration: current.value.duration,
       observedDuration: _observedDuration,
     );
-    _seekToAbsolute(clock);
+    _playbackDesired = false;
+    _seekToAbsolute(clock, automatic: true);
   }
 
   @override
   Future<void> _togglePlayback() async {
     final current = controller;
     if (current == null || playbackToggleInFlight) return;
+    _userPlaybackRevision++;
+    if (_outroSecondsLeft != null || _outroAwaitingDecision) {
+      _cancelOutro();
+      _playbackDesired = false;
+      await current.pause();
+      return;
+    }
     if (!current.value.isPlaying) {
       await _resumePlayback(current);
       return;

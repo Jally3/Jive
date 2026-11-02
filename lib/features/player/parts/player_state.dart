@@ -31,7 +31,7 @@ abstract class PlayerStateBase extends ConsumerState<PlayerPage>
   void _seekUpdate(Duration target);
   Future<void> _seekEnd(Duration target);
   Future<void> _seekCancel();
-  void _seekToAbsolute(Duration target);
+  void _seekToAbsolute(Duration target, {bool automatic = false});
   Duration _clampSeekTarget(Duration target, Duration duration);
   void _resetSeekState();
   void _notePlaybackDuration(Duration playerDuration);
@@ -46,7 +46,6 @@ abstract class PlayerStateBase extends ConsumerState<PlayerPage>
   Future<void> _togglePlayback();
   Future<void> _resumePlayback([VideoPlayerController? target]);
   void _skipOutro();
-  void _maybeSkipIntro();
   void _queueVolumeChange(double value);
   Future<void> _queuePlaybackSpeedChange(
     VideoPlayerController current,
@@ -54,9 +53,16 @@ abstract class PlayerStateBase extends ConsumerState<PlayerPage>
     required bool updateBaseSpeed,
   });
 
+  void _invalidateSkipActions();
   Future<void> _beginPlaybackHealth();
   void _observePlaybackHealth(VideoPlayerValue value);
   void _finishPlaybackHealth({bool failed = false});
+  bool _skipFitsDuration(Duration duration);
+  void _manualSkipSeek(Duration target);
+  void _showIntroUndo(Duration position);
+  Future<void> _beginOutroCountdown();
+  void _cancelOutro();
+  void _suspendSkipForBackground();
 
   // ── 屏幕手势（player_gestures.dart）─────────────────────────────
   void _stopSpeedBoost(VideoPlayerController? current);
@@ -190,8 +196,27 @@ abstract class PlayerStateBase extends ConsumerState<PlayerPage>
   double _healthPlayedSeconds = 0;
   bool _healthWasPlaying = false;
 
+  Timer? _settingNoticeTimer;
+  SkipPolicyEdit? _settingUndoEdit;
+  Timer? _skipNoticeTimer;
+  Timer? _outroTimer;
+  Duration? _introUndoPosition;
+  String? _skipNotice;
+  int? _outroSecondsLeft;
+  bool _outroAwaitingDecision = false;
+  bool _outroWasPlaying = true;
+  int _skipActionRevision = 0;
+  int _userPlaybackRevision = 0;
+  bool _automaticSkipSeek = false;
+  bool _seekStartedAutomatically = false;
+  final Set<String> _introSuppressed = {};
+  final Set<String> _outroSuppressed = {};
+
+  String get _currentSkipIdentity =>
+      '${_video.globalId}|${_selection?.playbackLineIdentity}|'
+      '${_selection?.episodeIdentity ?? episode.identity}';
+
   SkipPolicy _skipPolicy = const SkipPolicy();
   bool _introSkipped = false;
   bool _outroSkipped = false;
-  Duration _introDecisionPosition = Duration.zero;
 }

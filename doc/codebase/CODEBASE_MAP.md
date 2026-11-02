@@ -20,9 +20,10 @@ lib/
 ```text
 lib/shared/
 ├── app_states.dart                    # 通用状态视图：AppLoadingView / AppEmptyView / AppErrorView
-├── app_anchored_menu.dart             # 圆角锚点下拉菜单：按钮居中定位、安全区避让、下滑淡入动画和统一菜单项
+├── app_anchored_menu.dart             # 圆角锚点下拉菜单：默认居中/可选靠边、期望高度与安全区避让、下滑淡入动画和统一菜单项
 ├── app_update_dialog.dart             # Android 新版本弹窗：更新说明、稍后和外部下载跳转
 ├── app_toast.dart                     # 全局居中 toast：挂 root Overlay，2 秒自消，同时只显示一条
+├── episode_grid.dart                  # 两页共享自然宽度选集胶囊：Wrap 自然左对齐、8dp 固定间距、保留主题样式与选择回调
 ├── double_back_exit_scope.dart        # Android 根页面返回拦截：2 秒内连续返回两次才退出应用
 ├── is_tv.dart                         # isTvProvider：经 jive/device 通道判断是否 Android TV（iOS/失败恒 false）
 ├── playback_scrubber.dart             # 播放进度滑杆：缓冲区间合并绘制、可拖动预览 seek
@@ -32,7 +33,7 @@ lib/shared/
 ├── source_selector.dart               # 共享来源面板与选源弹层：选择/管理原地切换、分组筛选/定位、健康检测及不可用设置清理
 ├── source_health_dialog.dart          # 单源一键检测进度与历史明细、并排检测/关闭操作、更多菜单清除记录
 ├── source_personalization.dart        # 来源个人展示：名称解析、选择/管理行、快捷置顶、置底/编辑/恢复菜单及检测状态
-├── skip_settings.dart                 # 同行收起的片头/片尾状态按钮与锚点下拉菜单：详情页和非全屏播放器共用
+├── skip_settings.dart                 # 响应式剧集工具栏、动态宽度预设菜单、独立自定义输入、当前位置标记、八秒设置撤销与连播开关
 ├── video_card.dart                    # 视频海报卡片 VideoCard：封面、标题、meta、TMDB 排名/评分徽标、观看进度条、TV 焦点描边
 ├── video_grid.dart                    # 自适应视频网格 VideoGrid：两列/四列 sliver 布局、动态卡片比例
 └── format_utils.dart                  # 字节/速度/时长轻量格式化：详情页与下载管理页共用
@@ -53,10 +54,10 @@ lib/domain/
 ├── video_search_target.dart           # 跨源搜索目标：脱离 VideoRef 统一承载标题/别名/年份/媒体类型/季数
 ├── vod_source.dart                    # VOD 源模型 VodSource：JSON 解析、HTTPS 与启用状态校验
 ├── vod_source_customization.dart      # 来源个人设置：显示名/标签/备注、互斥的置顶与置底序列及版本化 JSON 容错
-├── source_switch_failure.dart         # 结构化缺集/集号歧义原因，避免按错误文案判定无资源
-├── player_exit_result.dart            # 播放器退出结果：已提交的实际影片来源与当前剧集，供详情页同步
 ├── library.dart                       # 统一内容库记录 FavoriteRecord：收藏/追更状态、剧集版本、未读更新与兼容解析
 ├── watch_record.dart                  # 观看历史 WatchRecord：进度、完播标记、时间线/manifest 版本指纹
+├── source_switch_failure.dart         # 结构化缺集/集号歧义原因，避免按错误文案判定无资源
+├── player_exit_result.dart            # 播放器退出结果：已提交的实际影片来源与当前剧集，供详情页同步
 ├── playback_progress.dart             # 播放进度值对象 PlaybackProgress：归一化、完播阈值、续播位置
 ├── playback_selection.dart            # 一次播放的完整定位 PlaybackSelection：源/视频/线路/剧集身份 + 播放地址
 ├── playback_source.dart               # 播放地址 PlaybackSource 与格式枚举 PlaybackFormat（HLS/MP4/DASH）
@@ -99,9 +100,9 @@ lib/data/vod_source/
 ├── vod_source_preferences.dart        # 全局当前源 selectedVodSourceProvider：持久化选择、白名单与 HTTPS 校验
 ├── vod_source_customization_store.dart # 本机来源个人设置存储：独立版本化 JSON、损坏记录/未来版本容错及保存失败反馈
 ├── vod_source_customization_provider.dart # 来源个人设置异步状态：初始化、串行编辑/置顶/置底/恢复及失败保留原值
+├── vod_source_health_provider.dart    # 健康管理 Provider：共享服务兼容视图、检测队列去重/取消与失败未保存提示
 ├── vod_source_health_service.dart     # 分能力健康事件、连接/网络会话隔离、冷却与试探租约、样本去重/迁移/持久化
 ├── source_diagnostic.dart             # 单源选片/搜索/详情/媒体入口检测、分阶段取消与超时、有界 HTTP 探测（不冒充实播）
-├── vod_source_health_provider.dart    # 健康管理 Provider：共享服务兼容视图、检测队列去重/取消与失败未保存提示
 ├── vod_source_presentation.dart       # 组合原源与个人显示信息：置顶/普通/置底统一排序及个人内容标签筛选
 └── adapters/
     ├── mac_cms_v10_adapter.dart       # MacCMS v10：详情保留播放线路，列表不保留线路，播放投影复用解析结果
@@ -145,7 +146,8 @@ lib/data/playback/
 ├── ad_filter.dart                     # 广告分片识别与剔除 AdFilter（adfilter-v3：夹心中插 + 节奏侏儒 + AdFilterReport）；TimelineMapping 负责源时间轴 ↔ 过滤后时间轴换算
 ├── content_type_sniffer.dart          # 播放格式嗅探：HEAD content-type 优先、魔数回退，带 TTL 缓存
 ├── prefetch_policy.dart               # 预取策略：Wi-Fi/蜂窝预取窗口时长，prefetchModeProvider 开关持久化
-├── skip_policy.dart                   # 按影片缓存跳过片头/片尾时长（默认关闭；30/60/90/自定义）
+├── skip_policy.dart                   # 单影片跳过策略、全局 JSON 事务、字段版本撤销、时长校验与失败回滚
+├── autoplay_preferences.dart          # 自动连播本机偏好（默认开启），串行保存成功后发布并对失败回滚
 └── trace/                             # JIVE_PLAYBACK_TRACE 开关控制的启动计时与 JSON 汇总；包含 HLS 网络/解析/过滤/缓存子阶段及父阶段关系
 ```
 
@@ -242,14 +244,14 @@ lib/features/
 │   └── search_launch_request.dart      # 跨页面搜索请求与内存健康重试关键词：起始来源、当前源审阅模式、不落盘上下文
 ├── detail/
 │   ├── detail_page.dart               # 详情页壳 VideoDetailPage：详情加载/播放、追更收藏装配、下载创建与响应式动作行
-│   ├── detail_layout.dart             # 详情页宽屏布局指标 DetailPageLayout：断点、封面宽度、剧集网格列数
+│   ├── detail_layout.dart             # 详情页宽屏布局指标 DetailPageLayout：断点、封面宽度、内容与主按钮宽度上限
 │   ├── detail_source_controller.dart  # 详情页切源协调器：单击匹配/校验、最后意图优先、三源并发检测与逐源进度
 │   ├── detail_more_sources_sheet.dart # 「全部来源」底栏：逐行状态、检测后非资源结果实时置底、触摸/滚动/切源延后与可见行锚点
 │   ├── detail_source_order.dart       # 局部来源排序：当前源顶部、正常源个人顺序、非资源结果按确认顺序追加
 │   └── widgets/
 │       ├── detail_download_sheet.dart   # 选择下载剧集弹层：剧集勾选、既有任务状态展示与确认下载
 │       ├── detail_source_section.dart   # 播放来源区块：当前源/置顶源与有限手动入口，单击切源及局部切换状态
-│       ├── detail_episodes_section.dart # 剧集区块：排序切换、百集分组折叠、Wrap 胶囊/平板等宽网格
+│       ├── detail_episodes_section.dart # 剧集区块：排序切换、百集分组折叠、共享自然宽胶囊与显示/原始索引映射
 │       └── detail_relationship_button.dart # 追更/收藏按钮：锚点菜单（追更/收藏/取消）与 favoriteController 持久化
 ├── player/
 │   ├── player_page.dart               # 播放器主页壳 PlayerPage：页面参数、生命周期装配与 UI 组装；状态基类与职责 mixin 见下方 part 文件
@@ -261,11 +263,11 @@ lib/features/
 │   ├── parts/player_playback_commands.dart  # 播放命令 mixin：播放/暂停/静音/倍速、当前集下载、片头片尾跳过策略执行
 │   ├── parts/player_gestures.dart           # 屏幕手势 mixin：横滑快进、纵滑亮度/音量、双侧长按 2 倍速（含缓冲回退重试）
 │   ├── parts/player_seek.dart               # 拖动快进状态机 mixin：seek 开始/预览/提交/取消、绝对位置跳转与时长记忆
+│   ├── parts/player_skip_actions.dart       # 当前点标记、独立设置/片头撤销、五秒片尾事务、后台恢复与会话回看屏蔽
 │   ├── parts/player_source_health.dart      # 在线起播/推进观察与播放故障采集，隔离离线缓存和搜索健康
 │   ├── parts/player_source_switch.dart      # 在线失败手动换源事务：同集准备/起播确认、取消恢复、来源策略订阅与进度锚点
 │   ├── source_switch_episode.dart           # 跨源同集匹配三态（找到/缺失/不明确）与五秒回退，禁止按源内 ID/位置匹配
 │   ├── playback_seek_clock.dart       # 拖动/seek 稳定时钟：记住可播时长、冻结尺子、判断 native 落点是否被断点吸附
-│   ├── detail_source_order.dart       # 局部来源排序：当前源顶部、正常源个人顺序、非资源结果按确认顺序追加
 │   └── widgets/
 │       ├── player_controls_bar.dart       # 底部控制条：进度、播放/暂停、上下集、下载、倍速、选集、全屏
 │       ├── player_top_bar.dart            # 沉浸式顶栏：返回、标题、设备状态；屏幕安全区 + 8px 留白，窄屏/大字体双行布局
@@ -275,7 +277,7 @@ lib/features/
 │       ├── player_indicators.dart         # 指示器：缓冲菊花等播放中状态
 │       ├── player_error_view.dart         # 播放失败视图：在线「切换来源」主操作与当前源刷新重试，离线隐藏联网换源
 │       ├── playback_status_indicator.dart # 播放链路状态圆点：颜色区分边下边播/缓存/代理/直连，长按看详情
-│       └── player_info_panel.dart         # 竖屏播放器下方信息面板：跳过片头/片尾、简介与分组选集
+│       └── player_info_panel.dart         # 竖屏播放器下方信息面板：跳过片头/片尾、简介与共享胶囊分组选集
 ├── profile/
 │   └── profile_page.dart              # 「我的」页：追更与收藏/历史双 tab，更新置顶/已读；下载快捷入口含状态进度动画
 ├── watch_history/
@@ -284,7 +286,6 @@ lib/features/
 │   └── cache_management_page.dart     # 缓存管理页：用量统计、配额展示、单条删除与清空确认
 ├── download/
 │   ├── download_management_page.dart  # 下载管理页壳：编辑/批量状态、分组展开与筛选、蜂窝继续确认、离线播放入口及常亮请求
-│   ├── detail_source_order.dart       # 局部来源排序：当前源顶部、正常源个人顺序、非资源结果按确认顺序追加
 │   └── widgets/
 │       ├── download_task_card.dart      # 视频分组卡片与单任务卡片：进度、离线观看进度状态文案、主操作按钮
 │       └── download_summary_header.dart # 顶部汇总卡片：当前速度/已下载统计与全部暂停/继续快捷操作
@@ -326,5 +327,5 @@ test/
 │   ├── download/                      #   预取器、任务管理器、磁盘空间
 │   └── *.dart                         #   三个仓储的测试在 data/ 根部
 ├── features/                          # 页面与控制器测试，目录与 features/ 同名对应
-└── shared/                            # 共享组件测试（toast、进度滑杆、选源弹层）；playback_loading_controller_test.dart 覆盖会话隔离/自动释放；playback_loading_view_test.dart 覆盖局部刷新/布局稳定/大字体/退出清理
+└── shared/                            # 共享组件测试（toast、进度滑杆、选源弹层、选集网格边界/字号/窄屏/长名称）；playback_loading_controller_test.dart 覆盖会话隔离/自动释放；playback_loading_view_test.dart 覆盖局部刷新/布局稳定/大字体/退出清理
 ```

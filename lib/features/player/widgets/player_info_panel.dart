@@ -6,6 +6,8 @@ import '../../../app/theme.dart';
 import '../../../domain/playback_selection.dart';
 import '../../../domain/video.dart';
 import '../../../shared/skip_settings.dart';
+import '../../../shared/episode_grid.dart';
+import '../../../data/playback/skip_policy.dart';
 
 /// 竖屏（非全屏）状态下播放器下方的信息面板：整部简介 + 选集列表。
 class PlayerInfoPanel extends StatefulWidget {
@@ -14,11 +16,17 @@ class PlayerInfoPanel extends StatefulWidget {
     required this.video,
     required this.current,
     required this.onEpisodeTap,
+    this.duration,
+    this.onMarkCurrentPosition,
+    this.onSkipSaved,
   });
 
   final Video video;
   final Episode current;
   final ValueChanged<Episode> onEpisodeTap;
+  final Duration? duration;
+  final ValueChanged<SkipPolicyEdit>? onSkipSaved;
+  final Future<void> Function(bool)? onMarkCurrentPosition;
 
   @override
   State<PlayerInfoPanel> createState() => _PlayerInfoPanelState();
@@ -63,8 +71,6 @@ class _PlayerInfoPanelState extends State<PlayerInfoPanel> {
     return ListView(
       padding: const EdgeInsets.fromLTRB(16, 12, 16, 32),
       children: [
-        SkipSettingsBlock(videoGlobalId: video.globalId),
-        const SizedBox(height: 20),
         Text(
           '简介',
           style: TextStyle(
@@ -89,6 +95,13 @@ class _PlayerInfoPanelState extends State<PlayerInfoPanel> {
             ),
           ),
         const SizedBox(height: 16),
+        SkipSettingsBlock(
+          videoGlobalId: video.globalId,
+          duration: widget.duration,
+          onMarkCurrentPosition: widget.onMarkCurrentPosition,
+          onSaved: widget.onSkipSaved,
+        ),
+        const SizedBox(height: 16),
         Text(
           '选集（${video.episodes.length}）',
           style: TextStyle(
@@ -99,7 +112,7 @@ class _PlayerInfoPanelState extends State<PlayerInfoPanel> {
         ),
         const SizedBox(height: 12),
         if (video.episodes.length <= _epsGroupSize)
-          _epsWrap(video.episodes, 0, video.episodes.length)
+          _episodeGrid(video.episodes, 0, video.episodes.length)
         else
           _epsGroups(video.episodes),
       ],
@@ -116,7 +129,7 @@ class _PlayerInfoPanelState extends State<PlayerInfoPanel> {
           if (_expandedEpsGroups.contains(g))
             Padding(
               padding: const EdgeInsets.only(bottom: 8),
-              child: _epsWrap(
+              child: _episodeGrid(
                 episodes,
                 g * _epsGroupSize,
                 math.min((g + 1) * _epsGroupSize, total),
@@ -165,25 +178,11 @@ class _PlayerInfoPanelState extends State<PlayerInfoPanel> {
     );
   }
 
-  Widget _epsWrap(List<Episode> episodes, int start, int end) {
-    final colors = context.appColors;
-    final selectedIndex = _currentIndex;
-    return Wrap(
-      spacing: 8,
-      runSpacing: 8,
-      children: [
-        for (var idx = start; idx < end; idx++)
-          ChoiceChip(
-            label: Text(episodes[idx].name),
-            selected: idx == selectedIndex,
-            selectedColor: colors.accent,
-            labelStyle: TextStyle(
-              color: idx == selectedIndex ? colors.onAccent : colors.secondary,
-            ),
-            showCheckmark: false,
-            onSelected: (_) => widget.onEpisodeTap(episodes[idx]),
-          ),
-      ],
+  Widget _episodeGrid(List<Episode> episodes, int start, int end) {
+    return EpisodeGrid(
+      episodes: episodes.sublist(start, end),
+      selectedIndex: _currentIndex - start,
+      onEpisodeTap: (index) => widget.onEpisodeTap(episodes[start + index]),
     );
   }
 }

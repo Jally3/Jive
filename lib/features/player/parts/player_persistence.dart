@@ -78,6 +78,7 @@ mixin PlayerProgressPersistence on PlayerStateBase {
         state == AppLifecycleState.detached) {
       _sourceController?.cancelSwitch();
       _cancelSourceAttempt(true);
+      _suspendSkipForBackground();
       _isAppForeground = false;
       final generation = ++_lifecycleGeneration;
       final current = controller;

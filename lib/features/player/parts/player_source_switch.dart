@@ -39,7 +39,10 @@ mixin PlayerSourceSwitch on PlayerStateBase {
       final policy = next.value;
       if (!mounted || policy == null || policy == _skipPolicy) return;
       setState(() => _skipPolicy = policy);
-      _maybeSkipIntro();
+      if (previous?.value == null) return;
+      _cancelOutro();
+      _introSkipped = true;
+      _introSuppressed.add(_currentSkipIdentity);
     });
   }
 

@@ -4,11 +4,10 @@ import 'package:flutter/material.dart';
 
 import '../app/theme.dart';
 
-/// Shows a reusable, rounded menu anchored to the center of [anchorContext].
+/// Shows a reusable, rounded menu next to [anchorContext].
 ///
-/// The menu prefers the space below the control, slides down as it appears,
-/// and is clamped to the screen safe area when perfect centering would
-/// overflow an edge.
+/// Alignment defaults to centering. The menu prefers the space below the
+/// control when [preferredHeight] fits, and is clamped to the screen safe area.
 Future<T?> showAppAnchoredMenu<T>({
   required BuildContext anchorContext,
   required WidgetBuilder builder,
@@ -16,6 +15,9 @@ Future<T?> showAppAnchoredMenu<T>({
   bool matchAnchorWidth = false,
   double? maxWidth,
   double gap = 8,
+  double preferredHeight = 180,
+  AlignmentGeometry alignment = Alignment.center,
+  Color? backgroundColor,
 }) {
   final anchorBox = anchorContext.findRenderObject() as RenderBox?;
   final navigator = Navigator.of(anchorContext);
@@ -37,7 +39,9 @@ Future<T?> showAppAnchoredMenu<T>({
       ? requestedWidth
       : math.min(requestedWidth, maxWidth);
   final menuWidth = math.min(cappedWidth, safeRight - safeLeft);
-  final idealLeft = anchorRect.center.dx - menuWidth / 2;
+  final horizontal = alignment.resolve(Directionality.of(anchorContext)).x;
+  final idealLeft =
+      anchorRect.left + (anchorRect.width - menuWidth) * (horizontal + 1) / 2;
   final left = idealLeft.clamp(safeLeft, safeRight - menuWidth).toDouble();
   final below =
       overlaySize.height -
@@ -47,7 +51,7 @@ Future<T?> showAppAnchoredMenu<T>({
       anchorRect.bottom -
       gap;
   final above = anchorRect.top - media.padding.top - edgeGap - gap;
-  final placeBelow = below >= 180 || below >= above;
+  final placeBelow = below >= preferredHeight || below >= above;
   final maxHeight = math.max(120.0, placeBelow ? below : above);
 
   return showGeneralDialog<T>(
@@ -79,7 +83,7 @@ Future<T?> showAppAnchoredMenu<T>({
               constraints: BoxConstraints(maxHeight: maxHeight),
               child: Material(
                 key: const ValueKey('app-anchored-menu-surface'),
-                color: menuContext.appColors.elevated,
+                color: backgroundColor ?? menuContext.appColors.elevated,
                 elevation: 10,
                 shadowColor: Colors.black.withValues(alpha: 0.22),
                 clipBehavior: Clip.antiAlias,

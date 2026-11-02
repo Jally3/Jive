@@ -42,6 +42,7 @@ import 'package:jive/features/player/widgets/player_controls_bar.dart';
 import 'package:jive/features/player/widgets/player_indicators.dart';
 import 'package:jive/features/player/widgets/player_gesture_layer.dart';
 import 'package:jive/shared/is_tv.dart';
+import 'package:jive/shared/episode_grid.dart';
 import 'package:jive/shared/playback_loading_view.dart';
 import 'package:jive/shared/playback_scrubber.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -1138,6 +1139,7 @@ void main() {
       expect(find.text('简介'), findsOneWidget);
       expect(find.text('这是一部测试剧集的简介。'), findsOneWidget);
       expect(find.text('选集（3）'), findsOneWidget);
+      expect(find.byType(EpisodeGrid), findsOneWidget);
       expect(find.byKey(const ValueKey('skip-intro-button')), findsOneWidget);
       expect(find.byKey(const ValueKey('skip-outro-button')), findsOneWidget);
       expect(find.widgetWithText(ChoiceChip, '第1集'), findsOneWidget);
@@ -1178,10 +1180,10 @@ void main() {
       await tester.pump();
 
       final heading = tester.widget<Text>(find.text('简介'));
-      final skipButton = tester.widget<OutlinedButton>(
+      final skipButton = tester.widget<ButtonStyleButton>(
         find.descendant(
           of: find.byKey(const ValueKey('skip-intro-button')),
-          matching: find.byType(OutlinedButton),
+          matching: find.bySubtype<ButtonStyleButton>(),
         ),
       );
       final unselected = tester.widget<ChoiceChip>(
@@ -1242,6 +1244,7 @@ void main() {
           ),
         ),
       );
+      Episode? tapped;
       await tester.pumpWidget(
         ProviderScope(
           child: MaterialApp(
@@ -1249,7 +1252,7 @@ void main() {
               body: PlayerInfoPanel(
                 video: video,
                 current: video.episodes[119],
-                onEpisodeTap: (_) {},
+                onEpisodeTap: (episode) => tapped = episode,
               ),
             ),
           ),
@@ -1265,6 +1268,11 @@ void main() {
       expect(find.text('第1集'), findsNothing);
       expect(find.text('第101集'), findsOneWidget);
 
+      final current = find.widgetWithText(ChoiceChip, '第120集');
+      await tester.ensureVisible(current);
+      await tester.tap(current);
+      expect(tapped, same(video.episodes[119]));
+      await tester.ensureVisible(find.text('第 1–100 集'));
       await tester.tap(find.text('第 1–100 集'));
       await tester.pump();
       expect(find.text('第1集'), findsOneWidget);
@@ -3328,6 +3336,51 @@ void main() {
   );
 
   testWidgets(
+    'dragging from the main content into the outro permits watching it',
+    (tester) async {
+      SharedPreferences.setMockInitialValues({
+        skipPolicyStoreKey:
+            '{"test-source:1":{"introSeconds":0,"outroSeconds":60}}',
+      });
+      final video = _playableVideo('https://old.example.com/1.mp4');
+      await _pumpPlayerPage(
+        tester,
+        video: video,
+        repository: _FakeVideoRepository(video),
+      );
+      await _pumpUntil(
+        tester,
+        () => find.byKey(const ValueKey('fake-video-0')).evaluate().isNotEmpty,
+      );
+      videoPlatform.positions[videoPlatform.lastPlayerId] = const Duration(
+        minutes: 5,
+      );
+      await tester.pump(const Duration(milliseconds: 600));
+      final scrubber = tester.widget<PlaybackScrubber>(
+        find.byType(PlaybackScrubber).first,
+      );
+      scrubber.onSeekStart(const Duration(minutes: 5));
+      scrubber.onSeekUpdate(const Duration(minutes: 9, seconds: 10));
+      scrubber.onSeekEnd(const Duration(minutes: 9, seconds: 10));
+      await tester.pump();
+      await _pumpUntil(
+        tester,
+        () => !tester
+            .widget<PlayerGestureIndicator>(
+              find.byType(PlayerGestureIndicator).first,
+            )
+            .seekCommitting
+            .value,
+      );
+      await tester.pump(const Duration(milliseconds: 600));
+      await tester.pump();
+      expect(find.byKey(const ValueKey('player-outro-pending')), findsNothing);
+      expect(videoPlatform.playing[videoPlatform.lastPlayerId], isTrue);
+      await _unmountPlayerPage(tester);
+    },
+  );
+
+  testWidgets(
     'failed initialization records playback failure without affecting search',
     (tester) async {
       videoPlatform.initializationPlan = [_InitializationResult.failure];
@@ -3382,6 +3435,152 @@ void main() {
     await _unmountPlayerPage(tester);
   });
 
+  for (final initialization in [
+    _InitializationResult.failure,
+    _InitializationResult.pending,
+  ]) {
+    testWidgets(
+      'setting undo remains visible during ${initialization.name} playback',
+      (tester) async {
+        tester.view.devicePixelRatio = 1;
+        tester.view.physicalSize = const Size(390, 844);
+        addTearDown(tester.view.resetDevicePixelRatio);
+        addTearDown(tester.view.resetPhysicalSize);
+        videoPlatform.initializationPlan = [initialization];
+        final video = _playableVideo('https://old.example.com/1.mp4');
+        await _pumpPlayerPage(
+          tester,
+          video: video,
+          repository: _FakeVideoRepository(video),
+        );
+        if (initialization == _InitializationResult.failure) {
+          await _pumpUntil(
+            tester,
+            () => find.text('重新获取并重试').evaluate().isNotEmpty,
+          );
+        } else {
+          await _pumpUntil(tester, () => videoPlatform.dataSources.isNotEmpty);
+        }
+        await tester.tap(find.byKey(const ValueKey('skip-intro-button')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('30 秒'));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 300));
+        expect(find.byKey(const ValueKey('player-skip-undo')), findsOneWidget);
+        await tester.tap(find.byKey(const ValueKey('player-skip-undo')));
+        await tester.pump();
+        expect((await SkipPolicyStore.load(video.globalId)).introSeconds, 0);
+        await _unmountPlayerPage(tester);
+        if (initialization == _InitializationResult.pending) {
+          videoPlatform.emitInitialized(videoPlatform.lastPlayerId);
+        }
+        await tester.pump();
+      },
+    );
+  }
+
+  testWidgets('disabled autoplay ends without changing episodes', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({'auto_play_next': false});
+    final video = _playableSeries('https://old.example.com');
+    await _pumpPlayerPage(
+      tester,
+      video: video,
+      repository: _FakeVideoRepository(video),
+    );
+    await _pumpUntil(
+      tester,
+      () => find.byKey(const ValueKey('fake-video-0')).evaluate().isNotEmpty,
+    );
+    videoPlatform.emitCompleted(videoPlatform.lastPlayerId);
+    await tester.pump(const Duration(seconds: 1));
+    await tester.pump();
+    expect(videoPlatform.dataSources, hasLength(1));
+    expect(videoPlatform.playing[videoPlatform.lastPlayerId], isFalse);
+    await _unmountPlayerPage(tester);
+  });
+
+  testWidgets(
+    'mark current intro saves without seeking and exposes independent undo',
+    (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(390, 844);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(tester.view.resetPhysicalSize);
+      final video = _playableVideo('https://old.example.com/1.mp4');
+      await _pumpPlayerPage(
+        tester,
+        video: video,
+        repository: _FakeVideoRepository(video),
+      );
+      await _pumpUntil(
+        tester,
+        () => find.byKey(const ValueKey('fake-video-0')).evaluate().isNotEmpty,
+      );
+      videoPlatform.positions[videoPlatform.lastPlayerId] = const Duration(
+        seconds: 92,
+      );
+      await tester.pump(const Duration(milliseconds: 600));
+      await tester.tap(find.byKey(const ValueKey('skip-intro-button')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('标记当前位置'));
+      await tester.pumpAndSettle();
+      expect(find.text('设置片头结束'), findsOneWidget);
+      await tester.tap(find.text('保存'));
+      await tester.pumpAndSettle();
+      expect((await SkipPolicyStore.load(video.globalId)).introSeconds, 92);
+      expect(videoPlatform.seekPositions, isEmpty);
+      expect(find.byKey(const ValueKey('player-skip-undo')), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('player-skip-undo')));
+      await tester.pumpAndSettle();
+      expect((await SkipPolicyStore.load(video.globalId)).introSeconds, 0);
+      await _unmountPlayerPage(tester);
+    },
+  );
+
+  testWidgets('marking current outro saves without starting a countdown', (
+    tester,
+  ) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(390, 844);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPhysicalSize);
+    final video = _playableSeries('https://old.example.com');
+    await _pumpPlayerPage(
+      tester,
+      video: video,
+      repository: _FakeVideoRepository(video),
+    );
+    await _pumpUntil(
+      tester,
+      () => find.byKey(const ValueKey('fake-video-0')).evaluate().isNotEmpty,
+    );
+    final id = videoPlatform.lastPlayerId;
+    videoPlatform.positions[id] = const Duration(minutes: 9, seconds: 10);
+    await tester.pump(const Duration(milliseconds: 600));
+    await tester.tap(find.byKey(const ValueKey('skip-outro-button')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('标记当前位置'));
+    await tester.pumpAndSettle();
+    expect(find.text('设置片尾开始'), findsOneWidget);
+    await tester.tap(find.text('保存'));
+    await tester.pumpAndSettle();
+    expect((await SkipPolicyStore.load(video.globalId)).outroSeconds, 50);
+    await tester.pump(const Duration(milliseconds: 600));
+    await tester.pump();
+    expect(find.byKey(const ValueKey('player-outro-pending')), findsNothing);
+    await tester.pump(const Duration(seconds: 6));
+    expect(videoPlatform.dataSources, hasLength(1));
+    expect(videoPlatform.playing[id], isTrue);
+    expect(videoPlatform.seekPositions, isEmpty);
+    expect(
+      videoPlatform.positions[id],
+      const Duration(minutes: 9, seconds: 10),
+    );
+    await _unmountPlayerPage(tester);
+  });
+
   testWidgets('exiting landscape fullscreen on phone locks portrait', (
     tester,
   ) async {
@@ -3418,6 +3617,116 @@ void main() {
     expect(orientations.last, ['DeviceOrientation.portraitUp']);
     expect(find.byKey(const ValueKey('fake-video-0')), findsOneWidget);
     expect(find.byType(PlayerInfoPanel), findsOneWidget);
+    await _unmountPlayerPage(tester);
+  });
+
+  testWidgets('intro undo restores position and respects a later pause', (
+    tester,
+  ) async {
+    final video = _playableVideo('https://old.example.com/1.mp4');
+    SharedPreferences.setMockInitialValues({
+      skipPolicyStoreKey:
+          '{"test-source:1":{"introSeconds":90,"outroSeconds":0}}',
+    });
+    await _pumpPlayerPage(
+      tester,
+      video: video,
+      repository: _FakeVideoRepository(video),
+    );
+    await _pumpUntil(tester, () => find.text('已跳过片头').evaluate().isNotEmpty);
+    final id = videoPlatform.lastPlayerId;
+    expect(videoPlatform.positions[id], const Duration(seconds: 90));
+    await tester.tap(find.byTooltip('暂停').hitTestable());
+    await tester.pump();
+    await tester.tap(find.byKey(const ValueKey('player-skip-undo')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 600));
+    expect(videoPlatform.positions[id], Duration.zero);
+    expect(videoPlatform.playing[id], isFalse);
+    await _unmountPlayerPage(tester);
+  });
+
+  testWidgets(
+    'outro waits five seconds and can be cancelled without switching',
+    (tester) async {
+      final video = _playableSeries('https://old.example.com');
+      SharedPreferences.setMockInitialValues({
+        skipPolicyStoreKey:
+            '{"test-source:1":{"introSeconds":0,"outroSeconds":60}}',
+      });
+      await _pumpPlayerPage(
+        tester,
+        video: video,
+        repository: _FakeVideoRepository(video),
+      );
+      await _pumpUntil(
+        tester,
+        () => find.byKey(const ValueKey('fake-video-0')).evaluate().isNotEmpty,
+      );
+      final id = videoPlatform.lastPlayerId;
+      videoPlatform.positions[id] = const Duration(minutes: 9, seconds: 10);
+      await tester.pump(const Duration(milliseconds: 600));
+      await tester.pump();
+      expect(
+        find.byKey(const ValueKey('player-outro-pending')),
+        findsOneWidget,
+      );
+      expect(videoPlatform.playing[id], isFalse);
+      await tester.pump(const Duration(seconds: 4));
+      expect(videoPlatform.dataSources, hasLength(1));
+      await tester.tap(find.byKey(const ValueKey('player-skip-undo')));
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 6));
+      expect(videoPlatform.dataSources, hasLength(1));
+      expect(videoPlatform.playing[id], isTrue);
+      expect(find.byKey(const ValueKey('player-outro-pending')), findsNothing);
+      await _unmountPlayerPage(tester);
+    },
+  );
+
+  testWidgets('outro countdown advances once and background cancels it', (
+    tester,
+  ) async {
+    final video = _playableSeries('https://old.example.com');
+    SharedPreferences.setMockInitialValues({
+      skipPolicyStoreKey:
+          '{"test-source:1":{"introSeconds":0,"outroSeconds":60}}',
+    });
+    await _pumpPlayerPage(
+      tester,
+      video: video,
+      repository: _FakeVideoRepository(video),
+    );
+    await _pumpUntil(
+      tester,
+      () => find.byKey(const ValueKey('fake-video-0')).evaluate().isNotEmpty,
+    );
+    videoPlatform.positions[videoPlatform.lastPlayerId] = const Duration(
+      minutes: 9,
+      seconds: 10,
+    );
+    await tester.pump(const Duration(milliseconds: 600));
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 5));
+    await _pumpUntil(tester, () => videoPlatform.dataSources.length == 2);
+    await _pumpUntil(
+      tester,
+      () => find.byKey(const ValueKey('fake-video-1')).evaluate().isNotEmpty,
+    );
+    expect(videoPlatform.dataSources.last.uri, endsWith('/2.mp4'));
+    videoPlatform.positions[videoPlatform.lastPlayerId] = const Duration(
+      minutes: 9,
+      seconds: 10,
+    );
+    await tester.pump(const Duration(milliseconds: 600));
+    await tester.pump();
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+    await tester.pump(const Duration(seconds: 8));
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pump();
+    expect(videoPlatform.dataSources, hasLength(2));
+    expect(videoPlatform.playing[videoPlatform.lastPlayerId], isFalse);
+    expect(find.text('继续跳过'), findsOneWidget);
     await _unmountPlayerPage(tester);
   });
 

@@ -2,12 +2,12 @@ import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import '../../../app/theme.dart';
+import '../../../shared/episode_grid.dart';
 import '../../../domain/video.dart';
 import '../../../shared/app_states.dart';
-import '../detail_layout.dart';
 
 /// 详情页「剧集」区块：排序切换、超过 100 集时按组折叠、
-/// 手机用 Wrap 胶囊、平板用等宽网格（由 [DetailPageLayout] 决定）。
+/// 两端对齐的共享等宽胶囊网格，列数按实际可用宽度和字号调整。
 /// 纯展示组件；选中集/分组展开状态由详情页持有，经回调上抛。
 class DetailEpisodesSection extends StatelessWidget {
   const DetailEpisodesSection({
@@ -16,7 +16,6 @@ class DetailEpisodesSection extends StatelessWidget {
     required this.selected,
     required this.reversed,
     required this.expandedGroups,
-    required this.layout,
     required this.onToggleReversed,
     required this.onToggleGroup,
     required this.onEpisodeTap,
@@ -29,7 +28,6 @@ class DetailEpisodesSection extends StatelessWidget {
   final int selected;
   final bool reversed;
   final Set<int> expandedGroups;
-  final DetailPageLayout layout;
   final VoidCallback onToggleReversed;
   final void Function(int group) onToggleGroup;
   final void Function(int index) onEpisodeTap;
@@ -69,7 +67,7 @@ class DetailEpisodesSection extends StatelessWidget {
             child: AppEmptyView(message: '暂时没有可用剧集'),
           )
         else if (video.episodes.length <= groupSize)
-          _epsWrap(context, video, 0, video.episodes.length)
+          _episodeGrid(video, 0, video.episodes.length)
         else
           _epsGroups(context, video),
       ],
@@ -87,8 +85,7 @@ class DetailEpisodesSection extends StatelessWidget {
           if (expandedGroups.contains(g))
             Padding(
               padding: EdgeInsets.only(bottom: 8),
-              child: _epsWrap(
-                context,
+              child: _episodeGrid(
                 video,
                 g * groupSize,
                 math.min((g + 1) * groupSize, total),
@@ -135,80 +132,19 @@ class DetailEpisodesSection extends StatelessWidget {
     );
   }
 
-  /// 渲染显示顺序区间 [start, end) 内的剧集按钮。
-  Widget _epsWrap(BuildContext context, Video video, int start, int end) {
-    final total = video.episodes.length;
-    final items = [
-      for (var i = 0; i < end - start; i++)
-        _episodeChip(
-          context,
-          video,
-          reversed ? total - 1 - (start + i) : start + i,
-        ),
-    ];
-    if (!layout.useEpisodeGrid) {
-      return Wrap(spacing: 8, runSpacing: 8, children: items);
-    }
-    return GridView.count(
-      crossAxisCount: layout.episodeColumns,
-      shrinkWrap: true,
-      physics: NeverScrollableScrollPhysics(),
-      mainAxisSpacing: 8,
-      crossAxisSpacing: 8,
-      childAspectRatio: layout.episodeAspectRatio,
-      children: items,
-    );
-  }
-
-  Widget _episodeChip(BuildContext context, Video video, int idx) {
-    final episode = video.episodes[idx];
-    final isSelected = selected == idx;
-    if (!layout.useEpisodeGrid) {
-      return ChoiceChip(
-        label: Text(episode.name),
-        selected: isSelected,
-        selectedColor: context.appColors.accent,
-        labelStyle: TextStyle(
-          color: isSelected
-              ? context.appColors.onAccent
-              : context.appColors.secondary,
-        ),
-        showCheckmark: false,
-        onSelected: (_) => onEpisodeTap(idx),
-      );
-    }
-    return Material(
-      color: Colors.transparent,
-      child: InkWell(
-        customBorder: StadiumBorder(),
-        onTap: () => onEpisodeTap(idx),
-        child: Ink(
-          decoration: ShapeDecoration(
-            color: isSelected
-                ? context.appColors.accent
-                : context.appColors.elevated.withValues(alpha: 0.6),
-            shape: StadiumBorder(
-              side: isSelected
-                  ? BorderSide.none
-                  : BorderSide(color: context.appColors.divider),
-            ),
-          ),
-          child: Center(
-            child: Text(
-              episode.name,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(
-                color: isSelected
-                    ? context.appColors.onAccent
-                    : context.appColors.secondary,
-                fontSize: 15,
-                fontWeight: isSelected ? FontWeight.w600 : FontWeight.normal,
-              ),
-            ),
-          ),
-        ),
-      ),
+  /// 渲染显示顺序区间 [start, end)，点击时映射回原始剧集索引。
+  Widget _episodeGrid(Video video, int start, int end) {
+    int originalIndex(int index) =>
+        reversed ? video.episodes.length - 1 - (start + index) : start + index;
+    final displaySelected = reversed
+        ? video.episodes.length - 1 - selected
+        : selected;
+    return EpisodeGrid(
+      episodes: [
+        for (var i = 0; i < end - start; i++) video.episodes[originalIndex(i)],
+      ],
+      selectedIndex: displaySelected - start,
+      onEpisodeTap: (index) => onEpisodeTap(originalIndex(index)),
     );
   }
 }

@@ -9,6 +9,7 @@ import '../../data/download/download_screen_awake_preferences.dart';
 import '../../data/playback/prefetch_policy.dart';
 import '../../data/playback/trace/playback_trace_config.dart';
 import '../../data/theme_mode_preferences.dart';
+import '../../shared/skip_settings.dart';
 import '../cache/cache_management_page.dart';
 import 'playback_trace/playback_trace_viewer_page.dart';
 
@@ -66,9 +67,10 @@ Future<void> _selectThemeMode(
                 ThemeMode.dark => Icons.dark_mode_outlined,
               }),
               title: Text(_themeModeLabel(mode)),
-              trailing: mode == current
-                  ? Icon(Icons.check, color: context.appColors.accentForeground)
-                  : null,
+              selected: mode == current,
+              selectedTileColor: context.appColors.accent.withValues(
+                alpha: .12,
+              ),
               onTap: () => Navigator.pop(sheetContext, mode),
             ),
         ],
@@ -97,12 +99,10 @@ Future<void> _selectTtl(
             for (final option in CacheTtlOption.values)
               ListTile(
                 title: Text(_ttlLabel(option)),
-                trailing: option == current
-                    ? Icon(
-                        Icons.check,
-                        color: context.appColors.accentForeground,
-                      )
-                    : null,
+                selected: option == current,
+                selectedTileColor: context.appColors.accent.withValues(
+                  alpha: .12,
+                ),
                 onTap: () => Navigator.pop(sheetContext, option),
               ),
           ],
@@ -185,6 +185,8 @@ class _MoreSettingsPageState extends ConsumerState<MoreSettingsPage> {
         _SettingsSection(
           title: '播放',
           children: [
+            const AutoPlayNextSwitch(),
+            Divider(height: 1, color: context.appColors.divider),
             Consumer(
               builder: (context, ref, _) {
                 final mode = ref.watch(prefetchModeProvider).value;

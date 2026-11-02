@@ -3,6 +3,43 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:jive/shared/app_anchored_menu.dart';
 
 void main() {
+  testWidgets(
+    'menu moves above when the requested content does not fit below',
+    (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(402, 600);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(tester.view.resetPhysicalSize);
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: Align(
+              alignment: const Alignment(0, .25),
+              child: Builder(
+                builder: (context) => TextButton(
+                  key: const ValueKey('short-bottom-anchor'),
+                  onPressed: () => showAppAnchoredMenu<void>(
+                    anchorContext: context,
+                    width: 140,
+                    preferredHeight: 228,
+                    builder: (_) => const SizedBox(height: 228),
+                  ),
+                  child: const Text('打开'),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      final anchor = find.byKey(const ValueKey('short-bottom-anchor'));
+      await tester.tap(anchor);
+      await tester.pumpAndSettle();
+      final menu = find.byKey(const ValueKey('app-anchored-menu-surface'));
+      expect(tester.getRect(menu).bottom, lessThan(tester.getRect(anchor).top));
+      expect(tester.getSize(menu).height, 228);
+    },
+  );
+
   testWidgets('menu is rounded, centered on its anchor and slides downward', (
     tester,
   ) async {

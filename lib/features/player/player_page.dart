@@ -22,6 +22,8 @@ import '../../data/playback/playback_session.dart';
 import '../../data/playback/playback_url_resolver.dart';
 import '../../data/playback/prefetch_policy.dart';
 import '../../data/playback/skip_policy.dart';
+import '../../data/playback/autoplay_preferences.dart';
+import '../../shared/skip_settings.dart';
 import '../../data/playback/trace/playback_startup_trace.dart';
 import '../../data/playback/playback_startup_watchdog.dart';
 import '../../data/playback/trace/playback_trace_stage.dart';
@@ -73,6 +75,7 @@ part 'parts/player_episodes.dart';
 part 'parts/player_playback_commands.dart';
 part 'parts/player_gestures.dart';
 part 'parts/player_seek.dart';
+part 'parts/player_skip_actions.dart';
 part 'parts/player_source_health.dart';
 part 'parts/player_source_switch.dart';
 
@@ -109,6 +112,7 @@ class _PlayerPageState extends PlayerStateBase
         PlayerPlaybackCommands,
         PlayerScreenGestures,
         PlayerSeekCoordinator,
+        PlayerSkipActions,
         PlayerSourceHealth,
         PlayerSourceSwitch {
   @override
@@ -178,6 +182,8 @@ class _PlayerPageState extends PlayerStateBase
     _cancelSourceAttempt(false);
     _sourceController?.dispose();
     _skipPolicySubscription?.close();
+    _settingNoticeTimer?.cancel();
+    _invalidateSkipActions();
     _startupTrace?.cancel();
     setupGeneration++;
     _startupWatchdog?.cancel();
@@ -315,6 +321,11 @@ class _PlayerPageState extends PlayerStateBase
                                 unawaited(_switchEpisode(e));
                               }
                             },
+                            duration: controller?.value.duration,
+                            onSkipSaved: _showSettingUndo,
+                            onMarkCurrentPosition: !initializing && !failed
+                                ? _markCurrentSkipPosition
+                                : null,
                           ),
                         ),
                       ),
@@ -396,6 +407,7 @@ class _PlayerPageState extends PlayerStateBase
             fullScreen: fullScreen,
             title: '${_activeVideo.title} · ${episode.name}',
             onShowControls: _showControls,
+            onSkipSettings: _showSkipSettings,
             isTv: _isTv,
             onBack: fullScreen
                 ? _toggleFullScreen
@@ -423,6 +435,7 @@ class _PlayerPageState extends PlayerStateBase
               ),
             ),
           ),
+        _skipActionOverlay(),
         if (!showStandaloneBack && !_isTv)
           PlayerScreenLockButton(
             locked: _screenLocked,
@@ -434,7 +447,10 @@ class _PlayerPageState extends PlayerStateBase
   }
 
   /// 竖屏时的播放器区域：加载/出错只在 16:9 区域内展示，下方信息面板保持不变。
-  Widget _portraitPlayer() {
+  Widget _portraitPlayer() =>
+      Stack(children: [_portraitPlayerBody(), _skipActionOverlay()]);
+
+  Widget _portraitPlayerBody() {
     if (failed) {
       return AspectRatio(
         aspectRatio: 16 / 9,

@@ -214,6 +214,7 @@ class PlayerControlsBar extends StatelessWidget {
                                     !seekCommitting.value,
                                 committing: seekCommitting.value,
                                 showTime: false,
+                                trackVerticalOffset: 10,
                                 onSeekStart: onSeekStart,
                                 onSeekUpdate: onSeekUpdate,
                                 onSeekEnd: onSeekEnd,
@@ -243,13 +244,29 @@ class PlayerControlsBar extends StatelessWidget {
                                         ? '重新播放'
                                         : '播放',
                                     iconSize: 30,
-                                    icon: Icon(
-                                      buffering
-                                          ? Icons.hourglass_top
-                                          : controller.value.isPlaying
-                                          ? Icons.pause
-                                          : Icons.play_arrow,
-                                    ),
+                                    icon: buffering
+                                        ? const SizedBox.square(
+                                            dimension: 30,
+                                            child: Center(
+                                              child: SizedBox.square(
+                                                dimension: 20,
+                                                child:
+                                                    CircularProgressIndicator(
+                                                      strokeWidth: 2,
+                                                      strokeCap:
+                                                          StrokeCap.round,
+                                                      color: Colors.white,
+                                                      backgroundColor:
+                                                          Colors.white12,
+                                                    ),
+                                              ),
+                                            ),
+                                          )
+                                        : Icon(
+                                            controller.value.isPlaying
+                                                ? Icons.pause
+                                                : Icons.play_arrow,
+                                          ),
                                   ),
                                   if (showEpisodeNav)
                                     IconButton(

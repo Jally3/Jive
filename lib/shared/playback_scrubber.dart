@@ -85,6 +85,7 @@ class PlaybackScrubber extends StatefulWidget {
     required this.onSeekCancel,
     this.committing = false,
     this.showTime = true,
+    this.trackVerticalOffset = 0,
   });
 
   final Duration position, duration;
@@ -92,6 +93,9 @@ class PlaybackScrubber extends StatefulWidget {
   final bool enabled;
   final bool committing;
   final bool showTime;
+
+  /// Moves the track, thumb and preview together without changing the hit area.
+  final double trackVerticalOffset;
   final ValueChanged<Duration> onSeekStart, onSeekUpdate, onSeekEnd;
   final VoidCallback onSeekCancel;
 
@@ -249,111 +253,118 @@ class _PlaybackScrubberState extends State<PlaybackScrubber> {
                     : null,
                 child: SizedBox(
                   height: _hitHeight,
-                  child: Stack(
-                    clipBehavior: Clip.none,
-                    children: [
-                      if (_dragging)
-                        Positioned(
-                          key: const ValueKey('seek-time-bubble'),
-                          left: bubbleLeft,
-                          top: -42,
-                          width: _bubbleWidth,
-                          child: DecoratedBox(
-                            decoration: BoxDecoration(
-                              color: Colors.black87,
-                              borderRadius: BorderRadius.circular(10),
-                            ),
-                            child: Padding(
-                              padding: const EdgeInsets.symmetric(vertical: 8),
-                              child: Text(
-                                formatPlaybackTime(displayPosition),
-                                textAlign: TextAlign.center,
-                                style: const TextStyle(
-                                  color: Colors.white,
-                                  fontSize: 16,
-                                  fontWeight: FontWeight.w700,
-                                ),
+                  child: Transform.translate(
+                    offset: Offset(0, widget.trackVerticalOffset),
+                    child: Stack(
+                      clipBehavior: Clip.none,
+                      children: [
+                        if (_dragging)
+                          Positioned(
+                            key: const ValueKey('seek-time-bubble'),
+                            left: bubbleLeft,
+                            top: -42,
+                            width: _bubbleWidth,
+                            child: DecoratedBox(
+                              decoration: BoxDecoration(
+                                color: Colors.black87,
+                                borderRadius: BorderRadius.circular(10),
                               ),
-                            ),
-                          ),
-                        ),
-                      Align(
-                        alignment: Alignment.center,
-                        child: AnimatedContainer(
-                          key: const ValueKey('playback-track'),
-                          duration: const Duration(milliseconds: 120),
-                          height: active ? 6 : 4,
-                          clipBehavior: Clip.antiAlias,
-                          decoration: BoxDecoration(
-                            color: Colors.white24,
-                            borderRadius: BorderRadius.circular(3),
-                          ),
-                          child: Stack(
-                            fit: StackFit.expand,
-                            children: [
-                              for (var i = 0; i < bufferedLayout.length; i++)
-                                if (bufferedLayout[i].right >
-                                    bufferedLayout[i].left)
-                                  Positioned(
-                                    key: ValueKey('buffered-range-$i'),
-                                    left: bufferedLayout[i].left,
-                                    width:
-                                        bufferedLayout[i].right -
-                                        bufferedLayout[i].left,
-                                    top: 0,
-                                    bottom: 0,
-                                    child: const ColoredBox(
-                                      color: Colors.white54,
-                                    ),
+                              child: Padding(
+                                padding: const EdgeInsets.symmetric(
+                                  vertical: 8,
+                                ),
+                                child: Text(
+                                  formatPlaybackTime(displayPosition),
+                                  textAlign: TextAlign.center,
+                                  style: const TextStyle(
+                                    color: Colors.white,
+                                    fontSize: 16,
+                                    fontWeight: FontWeight.w700,
                                   ),
-                              Positioned(
-                                left: 0,
-                                width: width * played,
-                                top: 0,
-                                bottom: 0,
-                                child: const ColoredBox(
-                                  color: AppColors.accent,
                                 ),
                               ),
-                            ],
+                            ),
+                          ),
+                        Align(
+                          alignment: Alignment.center,
+                          child: AnimatedContainer(
+                            key: const ValueKey('playback-track'),
+                            duration: const Duration(milliseconds: 120),
+                            height: active ? 6 : 4,
+                            clipBehavior: Clip.antiAlias,
+                            decoration: BoxDecoration(
+                              color: Colors.white24,
+                              borderRadius: BorderRadius.circular(3),
+                            ),
+                            child: Stack(
+                              fit: StackFit.expand,
+                              children: [
+                                for (var i = 0; i < bufferedLayout.length; i++)
+                                  if (bufferedLayout[i].right >
+                                      bufferedLayout[i].left)
+                                    Positioned(
+                                      key: ValueKey('buffered-range-$i'),
+                                      left: bufferedLayout[i].left,
+                                      width:
+                                          bufferedLayout[i].right -
+                                          bufferedLayout[i].left,
+                                      top: 0,
+                                      bottom: 0,
+                                      child: const ColoredBox(
+                                        color: Colors.white54,
+                                      ),
+                                    ),
+                                Positioned(
+                                  left: 0,
+                                  width: width * played,
+                                  top: 0,
+                                  bottom: 0,
+                                  child: const ColoredBox(
+                                    color: AppColors.accent,
+                                  ),
+                                ),
+                              ],
+                            ),
                           ),
                         ),
-                      ),
-                      Align(
-                        alignment: Alignment(played * 2 - 1, 0),
-                        child: AnimatedContainer(
-                          key: const ValueKey('playback-thumb'),
-                          duration: const Duration(milliseconds: 120),
-                          width:
-                              2 * (active ? _activeThumbRadius : _thumbRadius),
-                          height:
-                              2 * (active ? _activeThumbRadius : _thumbRadius),
-                          decoration: BoxDecoration(
-                            shape: BoxShape.circle,
-                            color: widget.enabled
-                                ? AppColors.accent
-                                : Colors.grey,
-                            boxShadow: active
-                                ? const [
-                                    BoxShadow(
-                                      color: Colors.black45,
-                                      blurRadius: 4,
+                        Align(
+                          alignment: Alignment(played * 2 - 1, 0),
+                          child: AnimatedContainer(
+                            key: const ValueKey('playback-thumb'),
+                            duration: const Duration(milliseconds: 120),
+                            width:
+                                2 *
+                                (active ? _activeThumbRadius : _thumbRadius),
+                            height:
+                                2 *
+                                (active ? _activeThumbRadius : _thumbRadius),
+                            decoration: BoxDecoration(
+                              shape: BoxShape.circle,
+                              color: widget.enabled
+                                  ? AppColors.accent
+                                  : Colors.grey,
+                              boxShadow: active
+                                  ? const [
+                                      BoxShadow(
+                                        color: Colors.black45,
+                                        blurRadius: 4,
+                                      ),
+                                    ]
+                                  : null,
+                            ),
+                            child: widget.committing
+                                ? const Padding(
+                                    padding: EdgeInsets.all(3),
+                                    child: CircularProgressIndicator(
+                                      strokeWidth: 2,
+                                      color: Colors.white,
                                     ),
-                                  ]
+                                  )
                                 : null,
                           ),
-                          child: widget.committing
-                              ? const Padding(
-                                  padding: EdgeInsets.all(3),
-                                  child: CircularProgressIndicator(
-                                    strokeWidth: 2,
-                                    color: Colors.white,
-                                  ),
-                                )
-                              : null,
                         ),
-                      ),
-                    ],
+                      ],
+                    ),
                   ),
                 ),
               );

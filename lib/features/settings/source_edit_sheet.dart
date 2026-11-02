@@ -116,6 +116,7 @@ class _SourceEditSheetState extends ConsumerState<SourceEditSheet> {
               children: [
                 for (final tag in VodContentTag.values)
                   FilterChip(
+                    showCheckmark: false,
                     label: Text(
                       tag.label,
                       style: TextStyle(

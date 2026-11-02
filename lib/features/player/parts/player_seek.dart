@@ -6,7 +6,7 @@ part of '../player_page.dart';
 mixin PlayerSeekCoordinator on PlayerStateBase {
   /// 以过滤时间轴的绝对位置跳转（片头/片尾跳过共用入口）。
   @override
-  void _seekToAbsolute(Duration target) {
+  void _seekToAbsolute(Duration target, {bool automatic = false}) {
     final current = controller;
     if (current == null ||
         !current.value.isInitialized ||
@@ -23,12 +23,16 @@ mixin PlayerSeekCoordinator on PlayerStateBase {
     );
     final clamped = _clampSeekTarget(target, clock);
     _showControls();
+    _automaticSkipSeek = automatic;
     _seekStart(clamped);
+    _automaticSkipSeek = false;
     unawaited(_seekEnd(clamped));
   }
 
   @override
   void _seekStart(Duration target) {
+    _seekStartedAutomatically = _automaticSkipSeek;
+    _manualSkipSeek(target);
     controlsTimer?.cancel();
     final current = controller;
     if (current == null || isSeeking || seekCommitting.value) return;
@@ -69,6 +73,7 @@ mixin PlayerSeekCoordinator on PlayerStateBase {
       previewPosition.value ?? target,
       clock,
     );
+    if (!_seekStartedAutomatically) _manualSkipSeek(finalTarget);
     isSeeking = false;
     previewPosition.value = finalTarget;
     seekCommitting.value = true;

@@ -35,9 +35,9 @@ mixin PlayerSessionLifecycle on PlayerStateBase {
     _screenLocked = false;
     _lockButtonVisible = true;
     _observedDuration = Duration.zero;
-    _introSkipped = false;
-    _outroSkipped = false;
-    _introDecisionPosition = Duration.zero;
+    _invalidateSkipActions();
+    _introSkipped = _introSuppressed.contains(_currentSkipIdentity);
+    _outroSkipped = _outroSuppressed.contains(_currentSkipIdentity);
     _resetSeekState();
     final generation = ++setupGeneration;
     _setLoadingPhase(PlaybackLoadingPhase.preparingVideo, generation);
@@ -499,14 +499,18 @@ mixin PlayerSessionLifecycle on PlayerStateBase {
       target = Duration.zero;
       if (mounted) showAppToast(context, '目标视频时长不足，已从头播放');
     }
-    _introDecisionPosition = target;
-    if (shouldSkipIntro(
-      introSeconds: _skipPolicy.introSeconds,
-      position: target,
-      duration: next.value.duration,
-    )) {
+    final beforeIntro = target;
+    var didSkipIntro = false;
+    if (!_introSkipped &&
+        _skipFitsDuration(next.value.duration) &&
+        shouldSkipIntro(
+          introSeconds: _skipPolicy.introSeconds,
+          position: target,
+          duration: next.value.duration,
+        )) {
       target = Duration(seconds: _skipPolicy.introSeconds);
       _introSkipped = true;
+      didSkipIntro = true;
     } else if (_skipPolicy.introEnabled) {
       // 续播已过片头窗口：钉死本集不再补跳，避免策略晚到时 position 仍为 0。
       _introSkipped = true;
@@ -580,6 +584,9 @@ mixin PlayerSessionLifecycle on PlayerStateBase {
     setState(() => initializing = false);
     if (playbackStatus.mode == PlaybackMode.cachePlayback) {
       _finishPlaybackHealth();
+    }
+    if (didSkipIntro && seekLandedNear(next.value.position, target)) {
+      _showIntroUndo(beforeIntro);
     }
     startupTrace?.complete();
     if (fullScreen) unawaited(_syncFullScreenOrientation());
@@ -692,6 +699,7 @@ mixin PlayerSessionLifecycle on PlayerStateBase {
   ({VideoPlayerController? controller, PlaybackSession? session})
   _detachPlayback() {
     _finishPlaybackHealth();
+    _invalidateSkipActions();
     saveTimer?.cancel();
     saveTimer = null;
     final current = controller;
@@ -785,6 +793,7 @@ mixin PlayerSessionLifecycle on PlayerStateBase {
     if (value.hasError && !failed) {
       _logPlaybackError('playbackInterrupted', value.errorDescription ?? '');
       _finishPlaybackHealth(failed: true);
+      _invalidateSkipActions();
       _stopSpeedBoost(current);
       saveTimer?.cancel();
       saveTimer = null;
@@ -809,6 +818,7 @@ mixin PlayerSessionLifecycle on PlayerStateBase {
         value.isPlaying &&
         !_outroSkipped &&
         _isAppForeground &&
+        _skipFitsDuration(value.duration) &&
         shouldSkipOutro(
           outroSeconds: _skipPolicy.outroSeconds,
           position: value.position,
@@ -817,7 +827,7 @@ mixin PlayerSessionLifecycle on PlayerStateBase {
       _outroSkipped = true;
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!mounted || !identical(controller, current)) return;
-        _skipOutro();
+        unawaited(_beginOutroCountdown());
       });
       return;
     }
@@ -825,13 +835,16 @@ mixin PlayerSessionLifecycle on PlayerStateBase {
       _completionHandled = true;
       _stopSpeedBoost(current);
       final nextEpisode = _adjacentEpisode(1);
-      if (_isAppForeground && nextEpisode != null) {
+      if (_isAppForeground &&
+          nextEpisode != null &&
+          (ref.read(autoPlayNextProvider).value ?? true)) {
         // video_player 在 completed 事件里会同步通知 listener；
         // 不能在这里直接 dispose 当前 controller，否则会和内部
         // pause/event subscription 互相等待。
         WidgetsBinding.instance.addPostFrameCallback((_) {
           if (!mounted || !identical(controller, current)) return;
-          if (!_isAppForeground) {
+          if (!_isAppForeground ||
+              !(ref.read(autoPlayNextProvider).value ?? true)) {
             _playbackDesired = false;
             unawaited(_save());
             unawaited(_syncWakelock());

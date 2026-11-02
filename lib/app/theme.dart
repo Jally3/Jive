@@ -237,7 +237,7 @@ ThemeData _buildTheme(AppPalette colors, Brightness brightness) {
       shape: const StadiumBorder(),
       labelStyle: TextStyle(color: colors.secondary, fontSize: 13),
       secondaryLabelStyle: TextStyle(color: colors.onAccent, fontSize: 13),
-      checkmarkColor: colors.onAccent,
+      showCheckmark: false,
       padding: const EdgeInsets.symmetric(horizontal: 4),
       color: WidgetStateProperty.resolveWith((states) {
         if (states.contains(WidgetState.selected)) {

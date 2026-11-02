@@ -45,6 +45,7 @@ class PlayerTopBar extends StatelessWidget {
     required this.onBack,
     required this.onShowControls,
     this.isTv = false,
+    this.onSkipSettings,
   });
 
   final bool visible;
@@ -53,6 +54,7 @@ class PlayerTopBar extends StatelessWidget {
   final VoidCallback onBack;
   final VoidCallback onShowControls;
   final bool isTv;
+  final VoidCallback? onSkipSettings;
 
   @override
   Widget build(BuildContext context) {
@@ -114,6 +116,15 @@ class PlayerTopBar extends StatelessWidget {
                                   style: _titleStyle,
                                 ),
                               ),
+                              if (onSkipSettings != null)
+                                IconButton(
+                                  tooltip: '跳过设置',
+                                  onPressed: onSkipSettings,
+                                  icon: const Icon(
+                                    Icons.more_vert,
+                                    color: Colors.white,
+                                  ),
+                                ),
                               if (!twoRows) ...[
                                 const SizedBox(width: 12),
                                 status,

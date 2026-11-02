@@ -25,6 +25,7 @@ doc/flows/
 ├── USER_FLOWS.md             # ② 面向用户的流程：浏览/搜索/详情换源/续播/追更/设置
 ├── PLAYBACK_PIPELINE.md      # ③ 播放全链路：点击到出画面的十步流水线
 ├── PLAYBACK_STARTUP_OPTIMIZATION_PLAN.md # 点击到首帧的计时边界、瓶颈与待实施优化
+├── SOURCE_SEARCH_SKIP_IMPLEMENTATION.md # 来源健康、聚合搜索及跳过体验实施摘要
 ├── CACHE_DOWNLOAD_FLOWS.md   # ④ 缓存体系与下载任务生命周期
 └── PROTOTYPES.md             # ⑤ 全部页面 ASCII 原型图（线框 + 区块注解）
 ```
@@ -45,3 +46,4 @@ doc/flows/
 - 「从点击到首帧还能如何提速」→ [PLAYBACK_STARTUP_OPTIMIZATION_PLAN.md](PLAYBACK_STARTUP_OPTIMIZATION_PLAN.md)
 - 「边下边播和离线下载是什么关系」→ [CACHE_DOWNLOAD_FLOWS.md](CACHE_DOWNLOAD_FLOWS.md) 第 1 节
 - 「某页面有哪些区块和交互」→ [PROTOTYPES.md](PROTOTYPES.md) 对应小节
+- 「来源健康、聚合搜索和跳过撤销的实现与待验收项」→ [实施摘要](SOURCE_SEARCH_SKIP_IMPLEMENTATION.md)

@@ -1,6 +1,5 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -27,6 +26,7 @@ import 'package:jive/features/detail/detail_more_sources_sheet.dart';
 import 'package:jive/features/detail/widgets/detail_source_section.dart';
 import 'package:jive/features/player/player_page.dart';
 import 'package:jive/shared/is_tv.dart';
+import 'package:jive/shared/episode_grid.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 // ignore: depend_on_referenced_packages
 import 'package:video_player_platform_interface/video_player_platform_interface.dart';
@@ -546,27 +546,8 @@ void main() {
     await tester.ensureVisible(find.byKey(const ValueKey('skip-intro-button')));
     await tester.tap(find.byKey(const ValueKey('skip-intro-button')));
     await tester.pumpAndSettle();
-    final menuSurface = find.byKey(const ValueKey('app-anchored-menu-surface'));
-    final menuTitle = find.text('跳过片头');
-    final firstRadio = find.descendant(
-      of: find.byKey(const ValueKey('skip-intro-0')),
-      matching: find.byType(Radio<int>),
-    );
-    expect(
-      tester.getSize(menuSurface).width,
-      math.min(
-        tester.getSize(find.byKey(const ValueKey('skip-intro-button'))).width,
-        280,
-      ),
-    );
-    expect(
-      tester.getTopLeft(menuTitle).dy - tester.getTopLeft(menuSurface).dy,
-      lessThanOrEqualTo(18),
-    );
-    expect(
-      tester.getTopLeft(firstRadio).dx,
-      closeTo(tester.getTopLeft(menuTitle).dx, 0.1),
-    );
+    expect(find.text('跳过片头'), findsNothing);
+    expect(find.byKey(const ValueKey('skip-intro-0')), findsOneWidget);
     await tester.tap(find.byKey(const ValueKey('skip-intro-90')));
     await tester.pumpAndSettle();
     expect(find.text('90秒'), findsOneWidget);
@@ -847,9 +828,7 @@ void main() {
     await _scrollDetailToBottom(tester);
 
     List<String> episodeNames() {
-      final container = find.byType(GridView).evaluate().isNotEmpty
-          ? find.byType(GridView)
-          : find.byType(Wrap);
+      final container = find.byType(EpisodeGrid);
       return tester
           .widgetList<Text>(
             find.descendant(of: container, matching: find.byType(Text)),
@@ -1108,27 +1087,21 @@ void main() {
       expect(layout.isTablet, isFalse);
       expect(layout.posterWidth, 120);
       expect(layout.actionRowMaxWidth, double.infinity);
-      expect(layout.useEpisodeGrid, isFalse);
       expect(layout.descMaxLines, 4);
     });
 
-    test(
-      'iPad 11 portrait uses larger poster, capped actions and episode grid',
-      () {
-        final layout = DetailPageLayout.resolve(
-          viewportWidth: 834,
-          shortestSide: 834,
-        );
-        expect(layout.isTablet, isTrue);
-        expect(layout.posterWidth, 168);
-        expect(layout.actionRowMaxWidth, 560);
-        expect(layout.contentWidth, 834);
-        expect(layout.useEpisodeGrid, isTrue);
-        expect(layout.episodeColumns, inInclusiveRange(5, 8));
-        expect(layout.descMaxLines, 8);
-        expect(layout.titleSize, 28);
-      },
-    );
+    test('iPad 11 portrait uses larger poster and capped actions', () {
+      final layout = DetailPageLayout.resolve(
+        viewportWidth: 834,
+        shortestSide: 834,
+      );
+      expect(layout.isTablet, isTrue);
+      expect(layout.posterWidth, 168);
+      expect(layout.actionRowMaxWidth, 560);
+      expect(layout.contentWidth, 834);
+      expect(layout.descMaxLines, 8);
+      expect(layout.titleSize, 28);
+    });
 
     test('iPad landscape caps content width at 960', () {
       final layout = DetailPageLayout.resolve(
@@ -1136,7 +1109,6 @@ void main() {
         shortestSide: 834,
       );
       expect(layout.contentWidth, 960);
-      expect(layout.episodeColumns, 7);
     });
 
     testWidgets('iPad page caps the play button and enlarges the poster', (
@@ -1159,7 +1131,7 @@ void main() {
       );
       final play = tester.getSize(find.bySubtype<FilledButton>());
       expect(play.width, lessThan(400));
-      expect(find.byType(GridView), findsOneWidget);
+      expect(find.byType(EpisodeGrid), findsOneWidget);
     });
   });
 }

@@ -19,7 +19,7 @@ ChipThemeData categoryChipTheme(BuildContext context) => ChipThemeData(
     fontSize: 14,
     fontWeight: FontWeight.w600,
   ),
-  checkmarkColor: context.appColors.onAccent,
+  showCheckmark: false,
   padding: EdgeInsets.symmetric(horizontal: 16, vertical: 8),
   // 选中态是 accent 实心底，focusColor 洗上去不可见，聚焦时加深区分。
   // 触摸点击不会持有焦点（仅方向键/键盘），手机端无变化。

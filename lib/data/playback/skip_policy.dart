@@ -104,11 +104,55 @@ bool shouldSkipOutro({
   return remaining <= outro && remaining > const Duration(seconds: 2);
 }
 
-/// 使用 SharedPreferences 持久化“影片 ID -> 跳过策略”的轻量存储。
+/// A persisted single-field edit. Undo only applies while this revision is current.
+class SkipPolicyEdit {
+  const SkipPolicyEdit._(
+    this.videoGlobalId,
+    this.isIntro,
+    this.previousSeconds,
+    this.seconds,
+    this._revision,
+  );
+  final String videoGlobalId;
+  final bool isIntro;
+  final int previousSeconds;
+  final int seconds;
+  final int _revision;
+}
+
+/// Unknown durations may be edited numerically; a known clip must retain content.
+bool skipPolicyFitsDuration(SkipPolicy policy, Duration duration) =>
+    duration > Duration.zero &&
+    Duration(seconds: policy.introSeconds + policy.outroSeconds) <
+        duration - const Duration(seconds: 2);
+
+final skipPreferencesProvider = Provider<Future<SharedPreferences>>(
+  (ref) => SharedPreferences.getInstance(),
+);
+
+/// All whole-table operations share this queue, including different videos.
 abstract final class SkipPolicyStore {
-  /// 读取完整策略表；损坏或不兼容的 JSON 按空表处理。
-  static Future<Map<String, dynamic>> _loadMap() async {
-    final prefs = await SharedPreferences.getInstance();
+  static Future<void>? _tail;
+  static final Map<String, int> _revisions = {};
+  static int _revision = 0;
+  static String _fieldKey(String id, bool intro) => '$id:${intro ? 'i' : 'o'}';
+
+  static Future<T> _transaction<T>(Future<T> Function() action) {
+    final result = _tail == null ? action() : _tail!.then((_) => action());
+    late final Future<void> tail;
+    void done() {
+      if (identical(_tail, tail)) _tail = null;
+    }
+
+    tail = result.then<void>(
+      (_) => done(),
+      onError: (Object _, StackTrace _) => done(),
+    );
+    _tail = tail;
+    return result;
+  }
+
+  static Map<String, dynamic> _loadMap(SharedPreferences prefs) {
     final raw = prefs.getString(skipPolicyStoreKey);
     if (raw == null || raw.isEmpty) return {};
     try {
@@ -119,33 +163,124 @@ abstract final class SkipPolicyStore {
     }
   }
 
-  /// 读取 [videoGlobalId] 对应的策略；空 ID 或无记录时返回关闭状态。
-  static Future<SkipPolicy> load(String videoGlobalId) async {
+  static Future<SkipPolicy> load(
+    String videoGlobalId, {
+    SharedPreferences? preferences,
+  }) => _transaction(() async {
     if (videoGlobalId.isEmpty) return const SkipPolicy();
-    final map = await _loadMap();
-    return SkipPolicy.fromJson(map[videoGlobalId]);
-  }
+    final prefs = preferences ?? await SharedPreferences.getInstance();
+    return SkipPolicy.fromJson(_loadMap(prefs)[videoGlobalId]);
+  });
 
-  /// 保存一部影片的 [policy]，关闭状态会直接删除该影片记录。
-  ///
-  /// 条目超过 [skipPolicyMaxEntries] 时按 Map 插入顺序淘汰最旧记录。
-  static Future<void> save(String videoGlobalId, SkipPolicy policy) async {
-    if (videoGlobalId.isEmpty) return;
-    final map = await _loadMap();
-    map.remove(videoGlobalId);
+  static Future<void> _persist(
+    SharedPreferences prefs,
+    Map<String, dynamic> map,
+    String id,
+    SkipPolicy policy,
+  ) async {
+    map.remove(id);
+    final evicted = <String>[];
     if (!policy.isOff) {
-      map[videoGlobalId] = policy.toJson();
+      map[id] = policy.toJson();
       while (map.length > skipPolicyMaxEntries) {
-        map.remove(map.keys.first);
+        final oldest = map.keys.first;
+        map.remove(oldest);
+        evicted.add(oldest);
       }
     }
-    final prefs = await SharedPreferences.getInstance();
-    if (map.isEmpty) {
-      await prefs.remove(skipPolicyStoreKey);
-    } else {
-      await prefs.setString(skipPolicyStoreKey, jsonEncode(map));
+    // An explicit empty JSON table also gives failed writes the same semantics.
+    try {
+      if (!await prefs.setString(skipPolicyStoreKey, jsonEncode(map))) {
+        throw StateError('保存失败，请重试');
+      }
+    } catch (_) {
+      // Legacy SharedPreferences mutates its cache even when disk writes fail.
+      await prefs.reload();
+      rethrow;
+    }
+    for (final removed in evicted) {
+      _revisions[_fieldKey(removed, true)] = ++_revision;
+      _revisions[_fieldKey(removed, false)] = ++_revision;
     }
   }
+
+  static Future<void> save(
+    String videoGlobalId,
+    SkipPolicy policy, {
+    SharedPreferences? preferences,
+  }) => _transaction(() async {
+    if (videoGlobalId.isEmpty) return;
+    _validateSeconds(policy.introSeconds);
+    _validateSeconds(policy.outroSeconds);
+    final prefs = preferences ?? await SharedPreferences.getInstance();
+    await _persist(prefs, _loadMap(prefs), videoGlobalId, policy);
+    _revisions[_fieldKey(videoGlobalId, true)] = ++_revision;
+    _revisions[_fieldKey(videoGlobalId, false)] = ++_revision;
+  });
+
+  static void _validateSeconds(int seconds) {
+    if (seconds < 0 || seconds > skipDurationMax) {
+      throw ArgumentError('请输入 $skipDurationMin–$skipDurationMax 秒');
+    }
+  }
+
+  static Future<(SkipPolicy, SkipPolicyEdit)> update(
+    String id,
+    bool intro,
+    int seconds, {
+    Duration? duration,
+    SharedPreferences? preferences,
+  }) => _transaction(() async {
+    _validateSeconds(seconds);
+    if (id.isEmpty) throw ArgumentError('影片标识不能为空');
+    final prefs = preferences ?? await SharedPreferences.getInstance();
+    final map = _loadMap(prefs);
+    final old = SkipPolicy.fromJson(map[id]);
+    final next = SkipPolicy(
+      introSeconds: intro ? seconds : old.introSeconds,
+      outroSeconds: intro ? old.outroSeconds : seconds,
+    );
+    if (seconds > 0 &&
+        duration != null &&
+        !next.isOff &&
+        !skipPolicyFitsDuration(next, duration)) {
+      throw ArgumentError('片头与片尾时长冲突，请至少保留 2 秒正片');
+    }
+    await _persist(prefs, map, id, next);
+    final revision = ++_revision;
+    _revisions[_fieldKey(id, intro)] = revision;
+    return (
+      next,
+      SkipPolicyEdit._(
+        id,
+        intro,
+        intro ? old.introSeconds : old.outroSeconds,
+        seconds,
+        revision,
+      ),
+    );
+  });
+
+  static Future<SkipPolicy?> undo(
+    SkipPolicyEdit edit, {
+    SharedPreferences? preferences,
+  }) => _transaction(() async {
+    final key = _fieldKey(edit.videoGlobalId, edit.isIntro);
+    if (_revisions[key] != edit._revision) return null;
+    final prefs = preferences ?? await SharedPreferences.getInstance();
+    final map = _loadMap(prefs);
+    final old = SkipPolicy.fromJson(map[edit.videoGlobalId]);
+    if ((edit.isIntro ? old.introSeconds : old.outroSeconds) != edit.seconds) {
+      return null;
+    }
+    final next = SkipPolicy(
+      introSeconds: edit.isIntro ? edit.previousSeconds : old.introSeconds,
+      outroSeconds: edit.isIntro ? old.outroSeconds : edit.previousSeconds,
+    );
+    await _persist(prefs, map, edit.videoGlobalId, next);
+    _revisions[key] = ++_revision;
+    return next;
+  });
 }
 
 final skipPolicyProvider =
@@ -153,35 +288,47 @@ final skipPolicyProvider =
       SkipPolicyNotifier.new,
     );
 
-/// 面向界面的单影片跳过策略状态控制器。
 class SkipPolicyNotifier extends AsyncNotifier<SkipPolicy> {
-  /// [videoGlobalId] 是跨来源稳定的影片标识，用作持久化键。
   SkipPolicyNotifier(this.videoGlobalId);
-
   final String videoGlobalId;
 
   @override
-  Future<SkipPolicy> build() => SkipPolicyStore.load(videoGlobalId);
-
-  /// 只更新片头秒数，保留当前片尾设置。
-  Future<void> setIntroSeconds(int seconds) => _save(
-    SkipPolicy(
-      introSeconds: clampSkipSeconds(seconds),
-      outroSeconds: (state.value ?? const SkipPolicy()).outroSeconds,
-    ),
+  Future<SkipPolicy> build() async => SkipPolicyStore.load(
+    videoGlobalId,
+    preferences: await ref.watch(skipPreferencesProvider),
   );
 
-  /// 只更新片尾秒数，保留当前片头设置。
-  Future<void> setOutroSeconds(int seconds) => _save(
-    SkipPolicy(
-      introSeconds: (state.value ?? const SkipPolicy()).introSeconds,
-      outroSeconds: clampSkipSeconds(seconds),
-    ),
-  );
+  Future<SkipPolicyEdit> setIntroSeconds(int seconds, {Duration? duration}) =>
+      _save(true, seconds, duration);
 
-  /// 先乐观更新状态，再异步写入本地存储。
-  Future<void> _save(SkipPolicy policy) async {
-    state = AsyncData(policy);
-    await SkipPolicyStore.save(videoGlobalId, policy);
+  Future<SkipPolicyEdit> setOutroSeconds(int seconds, {Duration? duration}) =>
+      _save(false, seconds, duration);
+
+  Future<SkipPolicyEdit> _save(
+    bool intro,
+    int seconds,
+    Duration? duration,
+  ) async {
+    await future;
+    final result = await SkipPolicyStore.update(
+      videoGlobalId,
+      intro,
+      seconds,
+      duration: duration,
+      preferences: await ref.read(skipPreferencesProvider),
+    );
+    if (ref.mounted) state = AsyncData(result.$1);
+    return result.$2;
+  }
+
+  Future<bool> undo(SkipPolicyEdit edit) async {
+    if (edit.videoGlobalId != videoGlobalId) return false;
+    final policy = await SkipPolicyStore.undo(
+      edit,
+      preferences: await ref.read(skipPreferencesProvider),
+    );
+    if (policy == null) return false;
+    if (ref.mounted) state = AsyncData(policy);
+    return true;
   }
 }

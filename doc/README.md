@@ -17,6 +17,7 @@ doc/
 ├── hot-update/
 │   └── APK_UPDATE_REMINDER_REQUIREMENTS.md   # Android APK 新版本弹窗与外部下载需求
 ├── detail/
+│   ├── EPISODE_GRID_PLAN.md               # 两页共享选集胶囊、行对齐与验证记录
 │   ├── REALTIME_UNAVAILABLE_SOURCE_ORDER.md # 确认非资源结果实时置底、交互保护与滚动锚点
 │   └── SOURCE_SWITCH_IMPLEMENTATION.md       # 单击切源、三源并发与稳定来源弹窗
 ├── design/
@@ -24,7 +25,9 @@ doc/
 ├── player/
 │   ├── PLAYER_GESTURES_AND_ORIENTATION_REQUIREMENTS.md # 双侧长按二倍速与横屏自动翻转需求
 │   ├── PLAYER_GESTURES_AND_ORIENTATION_IMPLEMENTATION.md # 实施计划、验证与待真机验收记录
-│   └── FAILURE_SOURCE_SWITCH_PLAN.md        # 同集换源、起播确认与返回同步
+│   ├── SKIP_SEGMENTS_USABILITY_REQUIREMENTS.md # 当前位置标记、跳过撤销与自动连播开关需求
+│   ├── FAILURE_SOURCE_SWITCH_PLAN.md        # 在线失败时同集换源、起播后提交与详情同步
+│   └── PLAYBACK_PREFERENCES_LAYOUT_PROPOSAL.md # 详情顺序、剧集工具栏与自适应菜单实施
 ├── search/
 │   ├── SEARCH_MULTI_SELECT_PLAN.md            # 来源多选补查、统一提交与跨搜索代次隔离
 │   ├── SEARCH_COLLAPSIBLE_HEADER_PLAN.md      # 搜索工具栏随滚动收起为单行摘要的交互与验证
@@ -38,6 +41,7 @@ doc/
 │   ├── USER_FLOWS.md                         # 浏览/搜索/详情换源/续播/追更/设置流程
 │   ├── PLAYBACK_PIPELINE.md                  # 播放全链路十步流水线与降级路径
 │   ├── PLAYBACK_STARTUP_OPTIMIZATION_PLAN.md # 点击到首帧的全链路复核与待实施优化
+│   ├── SOURCE_SEARCH_SKIP_IMPLEMENTATION.md # 三项改造设计约束、历史验证与待验收项
 │   ├── CACHE_DOWNLOAD_FLOWS.md               # 缓存体系与下载任务生命周期
 │   └── PROTOTYPES.md                         # 全部页面 ASCII 原型图（线框+注解）
 ├── native-android/
@@ -71,8 +75,7 @@ doc/
 │   ├── VOD_SOURCE_PERSONALIZATION_DISCOVERY.md # JTBD、机会方案树、方案比较与验证实验
 │   ├── VOD_SOURCE_PERSONALIZATION_DESIGN.md  # 原地管理态、置顶/置底、本机编辑与选源筛选方案
 │   ├── VOD_SOURCE_PERSONALIZATION_IMPLEMENTATION.md # P0 实施与验证记录
-│   ├── ONE_TAP_SOURCE_DIAGNOSTIC_PLAN.md    # 单源搜索、详情及媒体入口分阶段检测
-│   └── SOURCE_HEALTH_UNIFICATION_REQUIREMENTS.md # 分能力健康状态与自动退避需求
+│   └── SOURCE_HEALTH_UNIFICATION_REQUIREMENTS.md # 分能力健康记录、真实请求采集与自动备用退避需求
 └── archive/
     ├── mvp/                                  # 第一版需求与排期
     ├── cache/                                # 缓存与下载
@@ -98,6 +101,8 @@ doc/
 | [`design/DESIGN_SYSTEM.md`](design/DESIGN_SYSTEM.md) | 持续生效 | 「夜幕影院」深色主题设计规范（颜色/字号/组件 Token），UI 改动须遵守 |
 | [`player/PLAYER_GESTURES_AND_ORIENTATION_REQUIREMENTS.md`](player/PLAYER_GESTURES_AND_ORIENTATION_REQUIREMENTS.md) | 核心代码已实现，待真机验收 | 左右侧长按临时 2×、横屏 180° 自动翻转、旋转锁策略及交叉场景验收 |
 | [`player/PLAYER_GESTURES_AND_ORIENTATION_IMPLEMENTATION.md`](player/PLAYER_GESTURES_AND_ORIENTATION_IMPLEMENTATION.md) | 实施与验证记录 | 速度队列、转向拖动清理、自动化回归与既有测试问题 |
+| [`player/SKIP_SEGMENTS_USABILITY_REQUIREMENTS.md`](player/SKIP_SEGMENTS_USABILITY_REQUIREMENTS.md) | 核心代码与自动化验证完成，待真机验收 | P1：当前位置标记片头/片尾、设置撤销、自动片头撤销、片尾执行前取消窗口与自动连播开关 |
+| [`player/PLAYBACK_PREFERENCES_LAYOUT_PROPOSAL.md`](player/PLAYBACK_PREFERENCES_LAYOUT_PROPOSAL.md) | 已实现并经 iOS 模拟器验证 | 用户指定的来源/简介/工具栏/剧集顺序、分隔线、状态对齐及动态菜单 |
 | [`search/AGGREGATED_SEARCH_REQUIREMENTS.md`](search/AGGREGATED_SEARCH_REQUIREMENTS.md) | 核心代码与自动化验证完成，待真机验收 | P1：综合/按来源双模式、保守影片身份聚合、来源选择、流式结果与分页/刷新预算 |
 | [`search/SEARCH_IDENTITY_NORMALIZATION_REQUIREMENTS.md`](search/SEARCH_IDENTITY_NORMALIZATION_REQUIREMENTS.md) | 已实施，自动化及 iOS 模拟器验证完成 | 第四季/第4季等价表达、版本隔离、原文保留与验收样例；年份缺失关联另行评估 |
 | [`search/SEARCH_IDENTITY_NORMALIZATION_VALIDATION.md`](search/SEARCH_IDENTITY_NORMALIZATION_VALIDATION.md) | 实施与验证记录 | 身份算法决策、回归入口、真实来源快照及待真机验收项 |
@@ -106,6 +111,7 @@ doc/
 | [`flows/USER_FLOWS.md`](flows/USER_FLOWS.md) | 持续生效 | 内容浏览、搜索、详情换源、续播、收藏追更、设置的用户流程与状态分支 |
 | [`flows/PLAYBACK_PIPELINE.md`](flows/PLAYBACK_PIPELINE.md) | 持续生效 | 播放全链路十步流水线、播放模式五态与降级回退路径 |
 | [`flows/PLAYBACK_STARTUP_OPTIMIZATION_PLAN.md`](flows/PLAYBACK_STARTUP_OPTIMIZATION_PLAN.md) | 待实施 | 点击到首帧计时、请求复用、前台网络优先及原生/代理对照实验 |
+| [`flows/SOURCE_SEARCH_SKIP_IMPLEMENTATION.md`](flows/SOURCE_SEARCH_SKIP_IMPLEMENTATION.md) | 自动化与 iOS 模拟器验证完成，待真机验收 | 来源健康、综合搜索、片段撤销的实现与独立审阅记录、基线问题及真机待验收项 |
 | [`flows/CACHE_DOWNLOAD_FLOWS.md`](flows/CACHE_DOWNLOAD_FLOWS.md) | 持续生效 | 缓存配额/磁盘布局/TTL 与下载任务生命周期、网络策略 |
 | [`flows/PROTOTYPES.md`](flows/PROTOTYPES.md) | 持续生效 | 全部页面 ASCII 原型图集（线框 + 区块注解 + 宽屏断点） |
 | [`native-android/ANDROID_NATIVE_PLAN.md`](native-android/ANDROID_NATIVE_PLAN.md) | 规划稿（待评审） | 安卓原生版重写规划：技术选型、Flutter→Kotlin 模块映射、P0–P8 分期排期与验收清单 |
@@ -121,11 +127,11 @@ doc/
 | [`vod-source/VOD_SOURCE_PERSONALIZATION_DISCOVERY.md`](vod-source/VOD_SOURCE_PERSONALIZATION_DISCOVERY.md) | 产品假设，待验证 | JTBD、三类机会与九个备选方案、POC 选择和原型验证门槛 |
 | [`vod-source/VOD_SOURCE_PERSONALIZATION_DESIGN.md`](vod-source/VOD_SOURCE_PERSONALIZATION_DESIGN.md) | P0 已实现，待真机验收 | 选择/管理原地切换、置顶/置底、个人编辑与筛选；新增/删除/停用保留后续评审 |
 | [`vod-source/VOD_SOURCE_PERSONALIZATION_IMPLEMENTATION.md`](vod-source/VOD_SOURCE_PERSONALIZATION_IMPLEMENTATION.md) | P0 自动化验证完成 | 共享管理态、四处排序同步、742 项回归通过及 3 项基线问题记录 |
-| [`vod-source/ONE_TAP_SOURCE_DIAGNOSTIC_PLAN.md`](vod-source/ONE_TAP_SOURCE_DIAGNOSTIC_PLAN.md) | 实施与验证记录 | 单源自动选样本检测搜索/详情/媒体入口、逐步进度、并排按钮与次级清除操作 |
-| [`vod-source/SOURCE_HEALTH_UNIFICATION_REQUIREMENTS.md`](vod-source/SOURCE_HEALTH_UNIFICATION_REQUIREMENTS.md) | 核心代码与自动化验证完成，待真机验收 | P0：共享分能力健康记录、真实请求结果、有限冷却/试探、手动恢复与旧记录迁移 |
 | [`player/FAILURE_SOURCE_SWITCH_PLAN.md`](player/FAILURE_SOURCE_SWITCH_PLAN.md) | 实施与验证记录 | 播放失败手动换源、同集匹配、五秒回退续播、起播确认与返回来源同步 |
 | [`detail/REALTIME_UNAVAILABLE_SOURCE_ORDER.md`](detail/REALTIME_UNAVAILABLE_SOURCE_ORDER.md) | 实施与验证记录 | 非资源结果按确认顺序实时置底、200ms 合并、交互保护与同集匹配三态 |
 | [`detail/SOURCE_SWITCH_IMPLEMENTATION.md`](detail/SOURCE_SWITCH_IMPLEMENTATION.md) | 实施与验证记录 | 单击切源、三源并发、全部来源弹窗稳定列表与停止/续测 |
+| [`vod-source/ONE_TAP_SOURCE_DIAGNOSTIC_PLAN.md`](vod-source/ONE_TAP_SOURCE_DIAGNOSTIC_PLAN.md) | 实施与验证记录 | 单源自动选样本检测搜索/详情/媒体入口、逐步进度、并排按钮与次级清除操作 |
+| [`vod-source/SOURCE_HEALTH_UNIFICATION_REQUIREMENTS.md`](vod-source/SOURCE_HEALTH_UNIFICATION_REQUIREMENTS.md) | 核心代码与自动化验证完成，待真机验收 | P0：共享分能力健康记录、真实请求结果、有限冷却/试探、手动恢复与旧记录迁移 |
 | [`cast/CAST_PLAN.md`](cast/CAST_PLAN.md) | 待启动 | 投屏功能方案：Cast/DLNA/AirPlay 路线对比与分期计划；待确认电视型号与广告过滤取舍后进入 P0 验证 |
 | [`tv/TV_ADAPTATION_PLAN.md`](tv/TV_ADAPTATION_PLAN.md) | 开发中 | 最小 TV 适配需求方案：FR-1~FR-4 已实现（`feature/tv-adaptation` 分支），待真机实测 |
 | [`splash/SPLASH_PLAN.md`](splash/SPLASH_PLAN.md) | 开发中 | 闪屏页：原生消白闪 + Flutter 展示 Logo 与「Jive」词标，源就绪后进首页 |
