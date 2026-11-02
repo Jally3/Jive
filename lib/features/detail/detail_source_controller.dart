@@ -1,8 +1,10 @@
+import 'dart:async';
 import 'package:flutter/foundation.dart';
 import '../../data/content/cross_source_search_service.dart';
 import '../../data/video_repository.dart';
 import '../../data/vod_source/vod_source_registry.dart';
 import '../../domain/video.dart';
+import '../../domain/source_switch_failure.dart';
 import '../../domain/video_search_target.dart';
 import '../../domain/vod_source.dart';
 
@@ -11,6 +13,8 @@ enum DetailSourceStatus {
   detecting,
   hasResource,
   noResult,
+  ambiguous,
+  missingEpisode,
   failed,
   loaded,
 }
@@ -52,7 +56,9 @@ class DetailSourceController extends ChangeNotifier {
     required this.repository,
     required this.registry,
     required Video initialVideo,
+    this.prepareSwitch,
   }) : activeVideo = initialVideo {
+    _shortcuts.add(initialVideo.sourceId);
     _sourceStates = [
       DetailSourceState(
         source:
@@ -63,11 +69,48 @@ class DetailSourceController extends ChangeNotifier {
   }
 
   final VideoRepository repository;
+  final Future<void> Function(Video video)? prepareSwitch;
+  final unavailableSourceIds = ValueNotifier<List<String>>(const []);
+  final switchMessage = ValueNotifier<String>('切换中…');
   final VodSourceRegistry registry;
   Video activeVideo;
   List<DetailSourceState> _sourceStates = [];
-  bool switching = false;
+  final switchTarget = ValueNotifier<String?>(null);
+  String? get switchingSourceId => switchTarget.value;
+  set switchingSourceId(String? id) => switchTarget.value = id;
+  bool get switching => switchingSourceId != null;
+  int _switchGeneration = 0;
   int _generation = 0;
+  Future<bool>? _switchFuture;
+  final _searches = <String, Future<CrossSourceSearchResult>>{};
+  final _resolutions = <String, Future<Video>>{};
+  final _sourceSignals = <String, ValueNotifier<DetailSourceState?>>{};
+  final _shortcuts = <String>[];
+  final detectionProgress =
+      ValueNotifier<({bool running, int completed, int total})>((
+        running: false,
+        completed: 0,
+        total: 0,
+      ));
+
+  ValueListenable<DetailSourceState?> sourceListenable(String id) =>
+      _sourceSignals.putIfAbsent(id, () => ValueNotifier(stateFor(id)));
+
+  List<DetailSourceState> get shortcutStates => [
+    if (stateFor(activeSourceId) case final active?) active,
+    for (final id in _shortcuts.where((id) => id != activeSourceId).take(3))
+      if (stateFor(id) case final state?) state,
+  ];
+
+  Future<CrossSourceSearchResult> _search(
+    VodSource source,
+    VideoSearchTarget target,
+  ) => _searches.putIfAbsent(
+    source.id,
+    () => _crossSourceSearch.searchSource(source, target).whenComplete(() {
+      _searches.remove(source.id);
+    }),
+  );
   bool _disposed = false;
 
   List<DetailSourceState> get sourceStates => List.unmodifiable(_sourceStates);
@@ -91,142 +134,208 @@ class DetailSourceController extends ChangeNotifier {
   }
 
   Future<void> detectOtherSources({bool all = false}) async {
+    if (_disposed || switching || detectionProgress.value.running) return;
     final generation = ++_generation;
-    _resetStaleDetections();
+    final target = VideoSearchTarget.fromVideo(activeVideo);
     final candidates = (all ? registry.searchableSources : _backupCandidates)
-        .where((source) => source.id != activeVideo.sourceId)
+        .where((source) => source.id != activeSourceId)
         .toList();
-    final pending = candidates.where((candidate) {
-      final existing = stateFor(candidate.id);
-      return existing == null ||
-          existing.status == DetailSourceStatus.notDetected ||
-          existing.status == DetailSourceStatus.failed;
+    final pending = candidates.where((source) {
+      final status = stateFor(source.id)?.status;
+      return status == null ||
+          status == DetailSourceStatus.notDetected ||
+          status == DetailSourceStatus.failed;
     }).toList();
+    var completed = candidates.length - pending.length;
+    detectionProgress.value = (
+      running: pending.isNotEmpty,
+      completed: completed,
+      total: candidates.length,
+    );
     var cursor = 0;
-
     Future<void> runOne() async {
       while (cursor < pending.length && _isCurrent(generation)) {
-        final candidate = pending[cursor++];
+        final source = pending[cursor++];
         _updateState(
-          candidate.id,
+          source.id,
           (s) => s.copyWith(status: DetailSourceStatus.detecting),
         );
-        try {
-          final result = await _crossSourceSearch.searchSource(
-            candidate,
-            VideoSearchTarget.fromVideo(activeVideo),
-          );
-          if (!_isCurrent(generation)) return;
-          _updateState(
-            candidate.id,
-            (s) => s.copyWith(
-              status: _detailStatus(result.status),
-              candidates: result.candidate == null
-                  ? const []
-                  : [result.candidate!],
-              error: result.error,
-            ),
-          );
-        } catch (e) {
-          if (!_isCurrent(generation)) return;
-          _updateState(
-            candidate.id,
-            (s) => s.copyWith(
-              status: DetailSourceStatus.failed,
-              error: e.toString(),
-            ),
-          );
-        }
+        final result = await _search(source, target);
+        if (!_isCurrent(generation)) return;
+        _applySearchResult(result);
+        completed++;
+        detectionProgress.value = (
+          running: completed < candidates.length,
+          completed: completed,
+          total: candidates.length,
+        );
       }
     }
 
-    await Future.wait([runOne(), if (pending.length > 1) runOne()]);
+    await Future.wait([
+      for (var i = 0; i < 3 && i < pending.length; i++) runOne(),
+    ]);
   }
 
-  Future<void> loadCandidateDetail(String sourceId, Video candidate) async {
-    if (switching || _disposed) return;
+  void stopDetection() {
+    if (_disposed) return;
     _generation++;
     _resetStaleDetections();
-    final gen = _generation;
-    switching = true;
+    final progress = detectionProgress.value;
+    detectionProgress.value = (
+      running: false,
+      completed: progress.completed,
+      total: progress.total,
+    );
+  }
+
+  void _applySearchResult(CrossSourceSearchResult result) {
+    _updateState(
+      result.source.id,
+      (s) => s.copyWith(
+        status: _detailStatus(result.status),
+        candidates: result.candidate == null ? const [] : [result.candidate!],
+        error: result.status == CrossSourceSearchStatus.ambiguous
+            ? '无法确认是同一影片，请尝试其他来源'
+            : result.error,
+      ),
+    );
+  }
+
+  /// Same source shares the operation; a different source supersedes it.
+  Future<bool> switchSource(String sourceId, {Video? candidate}) {
+    if (_disposed) return Future.value(false);
+    if (switchingSourceId == sourceId && _switchFuture != null) {
+      return _switchFuture!;
+    }
+    final generation = ++_switchGeneration;
+    stopDetection();
+    if (sourceId == activeSourceId) {
+      switchingSourceId = null;
+      notifyListeners();
+      return Future.value(true);
+    }
+    final source = _lookupSource(sourceId);
+    if (source == null) return Future.value(false);
+    ensureSourceState(source);
+    switchMessage.value = '正在查找同一影片…';
+    switchingSourceId = sourceId;
     notifyListeners();
+    return _switchFuture = _performSwitch(source, generation, candidate);
+  }
+
+  Future<bool> _performSwitch(
+    VodSource source,
+    int generation,
+    Video? candidate,
+  ) async {
+    bool current() => !_disposed && generation == _switchGeneration;
     try {
-      // resolvePlayback 会校验可用 HTTPS 播放地址，没有可用剧集时抛异常，
-      // 避免切到只有集名、实际无法播放的来源。
-      final detail = await repository.resolvePlayback(
-        _lookupSource(sourceId)!,
-        candidate.ref,
+      final existing = stateFor(source.id)!;
+      candidate ??= existing.detail;
+      if (candidate == null &&
+          existing.candidates.length == 1 &&
+          existing.status != DetailSourceStatus.failed) {
+        candidate = existing.candidates.single;
+      }
+      if (candidate == null) {
+        _updateState(
+          source.id,
+          (s) => s.copyWith(status: DetailSourceStatus.detecting),
+        );
+        final result = await _search(
+          source,
+          VideoSearchTarget.fromVideo(activeVideo),
+        );
+        if (!current()) return false;
+        _applySearchResult(result);
+        candidate = result.candidate;
+        if (candidate == null) return false;
+      }
+      switchMessage.value = '正在校验播放信息…';
+      // Repository validates playable URLs and owns detail cache validity.
+      final playbackRef = candidate.ref;
+      final detail = await _resolutions.putIfAbsent(
+        playbackRef.globalId,
+        () => repository.resolvePlayback(source, playbackRef).whenComplete(() {
+          _resolutions.remove(playbackRef.globalId);
+        }),
       );
-      if (!_isCurrent(gen)) return;
+      if (!current()) return false;
+      await prepareSwitch?.call(detail);
+      if (!current()) return false;
+      activeVideo = detail;
       _updateState(
-        sourceId,
+        source.id,
         (s) => s.copyWith(
           status: DetailSourceStatus.loaded,
           detail: detail,
-          candidates: [candidate],
+          candidates: [candidate!],
         ),
       );
-      activeVideo = detail;
-      switching = false;
-      notifyListeners();
-    } catch (e) {
-      if (!_isCurrent(gen)) return;
-      _updateState(
-        sourceId,
-        (s) =>
-            s.copyWith(status: DetailSourceStatus.failed, error: e.toString()),
-      );
-      switching = false;
-      notifyListeners();
+      return true;
+    } catch (error) {
+      if (current()) {
+        _updateState(
+          source.id,
+          (s) => s.copyWith(
+            status: error is SourceSwitchFailure
+                ? (error.reason == SourceSwitchFailureReason.missingEpisode
+                      ? DetailSourceStatus.missingEpisode
+                      : DetailSourceStatus.ambiguous)
+                : DetailSourceStatus.failed,
+            error: '$error',
+            clearDetail: true,
+          ),
+        );
+      }
+      return false;
+    } finally {
+      if (current()) {
+        switchingSourceId = null;
+        _switchFuture = null;
+        notifyListeners();
+      }
     }
   }
 
+  void cancelSwitch() {
+    if (_disposed) return;
+    _switchGeneration++;
+    _switchFuture = null;
+    switchingSourceId = null;
+    stopDetection();
+    notifyListeners();
+  }
+
+  Future<void> loadCandidateDetail(String sourceId, Video candidate) async {
+    await switchSource(sourceId, candidate: candidate);
+  }
+
   Future<void> retryDetection(String sourceId) async {
-    final generation = ++_generation;
-    _resetStaleDetections();
-    _updateState(
-      sourceId,
-      (s) => s.copyWith(
-        status: DetailSourceStatus.notDetected,
-        error: null,
-        clearDetail: true,
-      ),
-    );
+    if (_disposed || switching) return;
+    stopDetection();
+    final generation = _generation;
     final source = _lookupSource(sourceId);
     if (source == null) return;
     _updateState(
       source.id,
-      (s) => s.copyWith(status: DetailSourceStatus.detecting),
+      (s) =>
+          s.copyWith(status: DetailSourceStatus.detecting, clearDetail: true),
     );
-    try {
-      final result = await _crossSourceSearch.searchSource(
-        source,
-        VideoSearchTarget.fromVideo(activeVideo),
-      );
-      if (!_isCurrent(generation)) return;
-      _updateState(
-        source.id,
-        (s) => s.copyWith(
-          status: _detailStatus(result.status),
-          candidates: result.candidate == null ? const [] : [result.candidate!],
-          error: result.error,
-        ),
-      );
-    } catch (e) {
-      if (!_isCurrent(generation)) return;
-      _updateState(
-        source.id,
-        (s) =>
-            s.copyWith(status: DetailSourceStatus.failed, error: e.toString()),
-      );
-    }
+    // Explicit retries replace older rounds rather than sharing their result.
+    final result = await _crossSourceSearch.searchSource(
+      source,
+      VideoSearchTarget.fromVideo(activeVideo),
+    );
+    if (_isCurrent(generation)) _applySearchResult(result);
   }
 
   DetailSourceStatus _detailStatus(CrossSourceSearchStatus status) =>
       switch (status) {
         CrossSourceSearchStatus.matched => DetailSourceStatus.hasResource,
-        CrossSourceSearchStatus.notFound ||
-        CrossSourceSearchStatus.ambiguous => DetailSourceStatus.noResult,
+        CrossSourceSearchStatus.notFound => DetailSourceStatus.noResult,
+        CrossSourceSearchStatus.ambiguous => DetailSourceStatus.ambiguous,
         CrossSourceSearchStatus.requestFailed => DetailSourceStatus.failed,
       };
 
@@ -238,6 +347,7 @@ class DetailSourceController extends ChangeNotifier {
       final s = _sourceStates[i];
       if (s.status == DetailSourceStatus.detecting) {
         _sourceStates[i] = s.copyWith(status: DetailSourceStatus.notDetected);
+        _sourceSignals[s.source.id]?.value = _sourceStates[i];
         changed = true;
       }
     }
@@ -276,10 +386,47 @@ class DetailSourceController extends ChangeNotifier {
     } else {
       _sourceStates[index] = updater(_sourceStates[index]);
     }
-    if (!_disposed) notifyListeners();
+    if (!_disposed) {
+      final status = stateFor(sourceId)!.status;
+      final tail = [...unavailableSourceIds.value];
+      if (status == DetailSourceStatus.noResult ||
+          status == DetailSourceStatus.missingEpisode ||
+          status == DetailSourceStatus.ambiguous ||
+          status == DetailSourceStatus.failed) {
+        if (!tail.contains(sourceId)) tail.add(sourceId);
+      } else if (status != DetailSourceStatus.detecting) {
+        tail.remove(sourceId);
+      }
+      if (!listEquals(tail, unavailableSourceIds.value)) {
+        unavailableSourceIds.value = List.unmodifiable(tail);
+      }
+      _sourceSignals[sourceId]?.value = stateFor(sourceId);
+      notifyListeners();
+    }
+  }
+
+  /// A missing/ambiguous episode says nothing about another selected episode.
+  void resetEpisodeFailures() {
+    if (_disposed) return;
+    for (final state in _sourceStates.toList()) {
+      if (state.status == DetailSourceStatus.missingEpisode ||
+          (state.status == DetailSourceStatus.ambiguous &&
+              state.candidates.isNotEmpty)) {
+        _updateState(
+          state.source.id,
+          (s) => s.copyWith(
+            status: s.candidates.isNotEmpty
+                ? DetailSourceStatus.hasResource
+                : DetailSourceStatus.notDetected,
+          ),
+        );
+      }
+    }
   }
 
   void ensureSourceState(VodSource source) {
+    _shortcuts.remove(source.id);
+    _shortcuts.insert(0, source.id);
     if (stateFor(source.id) == null) {
       _sourceStates.add(DetailSourceState(source: source));
       if (!_disposed) notifyListeners();
@@ -300,6 +447,14 @@ class DetailSourceController extends ChangeNotifier {
   void dispose() {
     _disposed = true;
     _generation++;
+    _switchGeneration++;
+    detectionProgress.dispose();
+    switchTarget.dispose();
+    switchMessage.dispose();
+    unavailableSourceIds.dispose();
+    for (final signal in _sourceSignals.values) {
+      signal.dispose();
+    }
     super.dispose();
   }
 }

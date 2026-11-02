@@ -16,11 +16,15 @@ doc/
 │   └── PROJECT_TECHNICAL_HIGHLIGHTS.md       # 项目技术亮点、原理与面试问答
 ├── hot-update/
 │   └── APK_UPDATE_REMINDER_REQUIREMENTS.md   # Android APK 新版本弹窗与外部下载需求
+├── detail/
+│   ├── REALTIME_UNAVAILABLE_SOURCE_ORDER.md # 确认非资源结果实时置底、交互保护与滚动锚点
+│   └── SOURCE_SWITCH_IMPLEMENTATION.md       # 单击切源、三源并发与稳定来源弹窗
 ├── design/
 │   └── DESIGN_SYSTEM.md                      # 夜幕影院设计规范
 ├── player/
 │   ├── PLAYER_GESTURES_AND_ORIENTATION_REQUIREMENTS.md # 双侧长按二倍速与横屏自动翻转需求
-│   └── PLAYER_GESTURES_AND_ORIENTATION_IMPLEMENTATION.md # 实施计划、验证与待真机验收记录
+│   ├── PLAYER_GESTURES_AND_ORIENTATION_IMPLEMENTATION.md # 实施计划、验证与待真机验收记录
+│   └── FAILURE_SOURCE_SWITCH_PLAN.md        # 同集换源、起播确认与返回同步
 ├── search/
 │   ├── SEARCH_MULTI_SELECT_PLAN.md            # 来源多选补查、统一提交与跨搜索代次隔离
 │   ├── SEARCH_COLLAPSIBLE_HEADER_PLAN.md      # 搜索工具栏随滚动收起为单行摘要的交互与验证
@@ -119,6 +123,9 @@ doc/
 | [`vod-source/VOD_SOURCE_PERSONALIZATION_IMPLEMENTATION.md`](vod-source/VOD_SOURCE_PERSONALIZATION_IMPLEMENTATION.md) | P0 自动化验证完成 | 共享管理态、四处排序同步、742 项回归通过及 3 项基线问题记录 |
 | [`vod-source/ONE_TAP_SOURCE_DIAGNOSTIC_PLAN.md`](vod-source/ONE_TAP_SOURCE_DIAGNOSTIC_PLAN.md) | 实施与验证记录 | 单源自动选样本检测搜索/详情/媒体入口、逐步进度、并排按钮与次级清除操作 |
 | [`vod-source/SOURCE_HEALTH_UNIFICATION_REQUIREMENTS.md`](vod-source/SOURCE_HEALTH_UNIFICATION_REQUIREMENTS.md) | 核心代码与自动化验证完成，待真机验收 | P0：共享分能力健康记录、真实请求结果、有限冷却/试探、手动恢复与旧记录迁移 |
+| [`player/FAILURE_SOURCE_SWITCH_PLAN.md`](player/FAILURE_SOURCE_SWITCH_PLAN.md) | 实施与验证记录 | 播放失败手动换源、同集匹配、五秒回退续播、起播确认与返回来源同步 |
+| [`detail/REALTIME_UNAVAILABLE_SOURCE_ORDER.md`](detail/REALTIME_UNAVAILABLE_SOURCE_ORDER.md) | 实施与验证记录 | 非资源结果按确认顺序实时置底、200ms 合并、交互保护与同集匹配三态 |
+| [`detail/SOURCE_SWITCH_IMPLEMENTATION.md`](detail/SOURCE_SWITCH_IMPLEMENTATION.md) | 实施与验证记录 | 单击切源、三源并发、全部来源弹窗稳定列表与停止/续测 |
 | [`cast/CAST_PLAN.md`](cast/CAST_PLAN.md) | 待启动 | 投屏功能方案：Cast/DLNA/AirPlay 路线对比与分期计划；待确认电视型号与广告过滤取舍后进入 P0 验证 |
 | [`tv/TV_ADAPTATION_PLAN.md`](tv/TV_ADAPTATION_PLAN.md) | 开发中 | 最小 TV 适配需求方案：FR-1~FR-4 已实现（`feature/tv-adaptation` 分支），待真机实测 |
 | [`splash/SPLASH_PLAN.md`](splash/SPLASH_PLAN.md) | 开发中 | 闪屏页：原生消白闪 + Flutter 展示 Logo 与「Jive」词标，源就绪后进首页 |

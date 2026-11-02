@@ -13,9 +13,8 @@ import '../../data/playback/trace/playback_trace_stage.dart';
 import '../../data/video_repository.dart';
 import '../../data/library_repository.dart';
 import '../../data/vod_source/vod_source_registry.dart';
-import '../../data/vod_source/vod_source_customization_provider.dart';
-import '../../data/vod_source/vod_source_presentation.dart';
 import '../../domain/video.dart';
+import '../../domain/player_exit_result.dart';
 import '../../domain/playback_selection.dart';
 import '../../domain/vod_source.dart';
 import '../../shared/app_toast.dart';
@@ -55,6 +54,7 @@ class _VideoDetailPageState extends ConsumerState<VideoDetailPage> {
   bool reversed = false;
   int selected = 0;
   DetailSourceController? sc;
+  int _sourceIntent = 0;
   bool downloadResolving = false;
   final Set<int> _expandedEpsGroups = {0};
 
@@ -95,12 +95,8 @@ class _VideoDetailPageState extends ConsumerState<VideoDetailPage> {
       repository: ref.read(videoRepositoryProvider),
       registry: reg,
       initialVideo: widget.video,
-    )..addListener(_onChanged);
+    );
     _load();
-  }
-
-  void _onChanged() {
-    if (mounted) setState(() {});
   }
 
   Future<void> _load() async {
@@ -192,7 +188,7 @@ class _VideoDetailPageState extends ConsumerState<VideoDetailPage> {
       if (cachedSelection != null) {
         if (!mounted) return;
         _finishPlaybackPreparation();
-        final played = await Navigator.of(context).push<Episode>(
+        final played = await Navigator.of(context).push<PlayerExitResult>(
           MaterialPageRoute(
             builder: (_) => PlayerPage(
               video: sc!.activeVideo,
@@ -232,7 +228,7 @@ class _VideoDetailPageState extends ConsumerState<VideoDetailPage> {
       if (!mounted) return;
       setState(() => detail = fresh);
       _finishPlaybackPreparation();
-      final played = await Navigator.of(context).push<Episode>(
+      final played = await Navigator.of(context).push<PlayerExitResult>(
         MaterialPageRoute(
           builder: (_) => PlayerPage(
             video: fresh,
@@ -261,8 +257,14 @@ class _VideoDetailPageState extends ConsumerState<VideoDetailPage> {
     _loadingController.hide();
   }
 
-  void _syncSelectedFromPlayer(Episode? played) {
-    if (played == null || sc == null) return;
+  void _syncSelectedFromPlayer(PlayerExitResult? result) {
+    if (result == null || sc == null) return;
+    final played = result.episode;
+    if (result.video.globalId != sc!.activeVideo.globalId) {
+      sc!.markActiveLoaded(result.video);
+      detail = result.video;
+      error = null;
+    }
     final episodes = sc!.activeVideo.episodes;
     final index = indexOfEpisode(episodes, played);
     if (index == null) return;
@@ -639,145 +641,65 @@ class _VideoDetailPageState extends ConsumerState<VideoDetailPage> {
     onMoreSources: _moreSources,
   );
 
-  /// 来源芯片点击分支：有候选先挑选、已加载直接切换、未检测按需搜一次、
-  /// 失败重试检测。与「更多来源」入口保持一致。
-  void _onSourceChipTap(DetailSourceState s) {
-    if (s.status == DetailSourceStatus.hasResource) {
-      _candidates(s);
-    } else if (s.status == DetailSourceStatus.loaded && s.detail != null) {
-      _switchLoaded(s);
-    } else if (s.status == DetailSourceStatus.notDetected) {
-      _searchOne(s.source.id);
-    } else if (s.status == DetailSourceStatus.failed) {
-      sc!.retryDetection(s.source.id);
-    }
+  void _onSourceChipTap(DetailSourceState source) {
+    _switchSource(source.source.id);
   }
 
-  void _switchLoaded(DetailSourceState s) {
-    if (s.detail == null) return;
+  Future<bool> _switchSource(String sourceId) async {
+    if (sourceId == sc!.activeSourceId && !sc!.switching) return true;
+    final intent = ++_sourceIntent;
     final current = detail;
     final prior = current != null && selected < current.episodes.length
         ? current.episodes[selected].name
         : null;
-    sc!.activeVideo = s.detail!;
+    final success = await sc!.switchSource(sourceId);
+    if (!mounted || intent != _sourceIntent) return false;
+    if (!success) {
+      final state = sc!.stateFor(sourceId);
+      showAppToast(
+        context,
+        (state?.status == DetailSourceStatus.noResult ||
+                state?.status == DetailSourceStatus.ambiguous ||
+                state?.status == DetailSourceStatus.missingEpisode)
+            ? (state?.error ?? '该来源未找到同一影片，已保留当前来源')
+            : '该来源加载失败，已保留当前来源',
+      );
+      return false;
+    }
     final matched = sc!.findEpisodeByName(prior);
-    selected = matched ?? 0;
-    detail = s.detail;
-    error = null;
+    setState(() {
+      detail = sc!.activeVideo;
+      error = null;
+      selected = matched ?? 0;
+    });
     if (matched == null && prior != null) {
       showAppToast(context, '当前剧集在目标源不存在，已切换到第一集');
     }
-    setState(() {});
+    return true;
   }
 
-  void _candidates(DetailSourceState s) {
-    if (s.candidates.isEmpty) return;
-    if (s.candidates.length == 1) {
-      _confirm(s, s.candidates.first);
-      return;
-    }
-    showDetailCandidatesSheet(context, s: s, onSelect: (c) => _confirm(s, c));
-  }
-
-  Future<void> _confirm(DetailSourceState s, Video c) async {
-    final ok = await confirmSourceSwitch(
-      context,
-      sourceName: vodSourceDisplayName(
-        s.source,
-        ref.read(vodSourceCustomizationsProvider).value,
-      ),
-      videoTitle: c.title,
-    );
-    if (ok != true) return;
-    final current = detail;
-    final prior = current != null && selected < current.episodes.length
-        ? current.episodes[selected].name
-        : null;
-    await sc!.loadCandidateDetail(s.source.id, c);
-    if (!mounted) return;
-    if (sc!.activeVideo.sourceId != s.source.id) {
-      showAppToast(context, '该来源加载失败，已保留当前来源');
-      return;
-    }
-    detail = sc!.activeVideo;
-    error = null;
-    final matched = sc!.findEpisodeByName(prior);
-    selected = matched ?? 0;
-    if (matched == null && prior != null) {
-      showAppToast(context, '当前剧集在目标源不存在，已切换到第一集');
-    }
-    setState(() {});
-  }
-
-  Future<void> _searchOne(String sourceId) async {
-    if (sc!.switching) return;
-    final source = _src(sourceId);
-    if (source == null) return;
-    sc!.ensureSourceState(source);
-    sc!.retryDetection(sourceId);
-  }
-
-  void _moreSources() {
-    final reg = ref
-        .read(vodSourceRegistryProvider)
-        .maybeWhen(data: (r) => r, orElse: () => null);
+  Future<void> _moreSources() async {
+    final reg = ref.read(vodSourceRegistryProvider).value;
     if (reg == null) return;
-    showModalBottomSheet<void>(
+    await showModalBottomSheet<void>(
       context: context,
-      constraints: BoxConstraints(maxWidth: 600),
-      builder: (_) => DetailMoreSourcesSheet(
+      constraints: const BoxConstraints(maxWidth: 600),
+      isScrollControlled: true,
+      builder: (sheetContext) => DetailMoreSourcesSheet(
         sources: reg.enabledSources,
         controller: sc!,
-        onSourceTap: (id) {
-          Navigator.pop(context);
-          if (id == sc!.activeSourceId) return;
-          // 与来源栏芯片行为一致：已检测出候选或已加载的来源直接进入
-          // 选择/切换，其余按需检测。这样首次加载失败的错误页也能
-          // 通过“切换来源”完成整个换源流程。
-          final s = sc!.stateFor(id);
-          if (s != null &&
-              s.status == DetailSourceStatus.hasResource &&
-              s.candidates.isNotEmpty) {
-            _candidates(s);
-          } else if (s != null &&
-              s.status == DetailSourceStatus.loaded &&
-              s.detail != null) {
-            _switchLoaded(s);
-          } else {
-            _searchOne(id);
+        onSourceTap: (id) async {
+          final success = await _switchSource(id);
+          if (success &&
+              sheetContext.mounted &&
+              ModalRoute.of(sheetContext)?.isCurrent == true) {
+            Navigator.pop(sheetContext);
           }
         },
-        onDetectAll: () {
-          Navigator.pop(context);
-          _detectAll(reg);
-        },
+        onDetectAll: () => sc!.detectOtherSources(all: true),
       ),
     );
-  }
-
-  Future<void> _detectAll(VodSourceRegistry registry) async {
-    final count = registry.enabledSources.length;
-    if (count > 6) {
-      final ok = await showDialog<bool>(
-        context: context,
-        builder: (_) => AlertDialog(
-          title: Text('查找全部来源'),
-          content: Text('将向全部 $count 个来源发起请求，可能产生额外流量。'),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(context, false),
-              child: Text('取消'),
-            ),
-            FilledButton(
-              onPressed: () => Navigator.pop(context, true),
-              child: Text('继续'),
-            ),
-          ],
-        ),
-      );
-      if (ok != true) return;
-    }
-    if (mounted) sc!.detectOtherSources(all: true);
+    if (mounted) sc!.stopDetection();
   }
 
   Widget _desc(Video v) => Column(

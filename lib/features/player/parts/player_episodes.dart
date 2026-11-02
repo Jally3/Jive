@@ -5,7 +5,9 @@ part of '../player_page.dart';
 mixin PlayerEpisodeNavigation on PlayerStateBase {
   @override
   Future<void> _switchEpisode(Episode next) async {
-    if (_isSameEpisode(next, episode)) return;
+    if (_sourceController?.switching == true || _isSameEpisode(next, episode)) {
+      return;
+    }
     final nextSelection = _selectionForEpisodeInCurrentLine(next);
     if (_selection != null && nextSelection == null) {
       if (mounted) showAppToast(context, '当前线路没有该剧集');
@@ -19,9 +21,16 @@ mixin PlayerEpisodeNavigation on PlayerStateBase {
     _playbackDesired = true;
     _completionHandled = false;
     episode = nextSelection?.episode ?? next;
+    _sourceController?.resetEpisodeFailures();
     _selection = _bindPlaybackHeaders(
-      nextSelection ?? selectionFor(widget.video, next),
+      nextSelection ?? selectionFor(_video, next),
     );
+    final nextResume =
+        (_video.globalId == widget.video.globalId
+            ? widget.episodeResumePositions[episode.identity]
+            : null) ??
+        Duration.zero;
+    _lastSourcePosition = nextResume;
     if (!mounted) return;
     _setLoadingPhase(PlaybackLoadingPhase.preparingVideo, generation);
     setState(() {
@@ -34,16 +43,14 @@ mixin PlayerEpisodeNavigation on PlayerStateBase {
       _disposeDetachedPlayback(detached),
     ]);
     if (!mounted || generation != setupGeneration) return;
-    await _setup(
-      widget.episodeResumePositions[episode.identity] ?? Duration.zero,
-    );
+    await _setup(nextResume);
   }
 
   @override
   Future<PlaybackSelection> _resolvePlaybackSource(
     PlaybackSelection start,
   ) async {
-    final client = _sessionClient ??= http.Client();
+    final client = _sessionClient ??= createDiagnosticClient('playback');
     final resolver = _urlResolver ??= PlaybackUrlResolver(client: client);
     final tried = <String>{};
     var current = start;
@@ -93,7 +100,7 @@ mixin PlayerEpisodeNavigation on PlayerStateBase {
     PlaybackSelection current,
     Set<String> tried,
   ) {
-    for (final line in widget.video.playbackLines) {
+    for (final line in _video.playbackLines) {
       if (line.identity.isEmpty || tried.contains(line.identity)) continue;
       Episode? matched;
       if (current.episodeIdentity.isNotEmpty) {
@@ -142,13 +149,13 @@ mixin PlayerEpisodeNavigation on PlayerStateBase {
   List<Episode> get _lineEpisodes {
     final lineId = _selection?.playbackLineIdentity ?? '';
     if (lineId.isNotEmpty) {
-      for (final line in widget.video.playbackLines) {
+      for (final line in _video.playbackLines) {
         if (line.identity == lineId && line.episodes.isNotEmpty) {
           return line.episodes;
         }
       }
     }
-    return widget.video.episodes;
+    return _video.episodes;
   }
 
   bool _isSameEpisode(Episode left, Episode right) {
@@ -189,11 +196,13 @@ mixin PlayerEpisodeNavigation on PlayerStateBase {
   }
 
   PlaybackSelection? _selectionForEpisodeInCurrentLine(Episode next) {
-    final bundled = widget.episodeSelections[next.identity];
+    final bundled = _video.globalId == widget.video.globalId
+        ? widget.episodeSelections[next.identity]
+        : null;
     if (bundled != null) return bundled;
     final currentSelection = _selection;
-    if (currentSelection == null) return selectionFor(widget.video, next);
-    final line = widget.video.playbackLines
+    if (currentSelection == null) return selectionFor(_video, next);
+    final line = _video.playbackLines
         .where((item) => item.identity == currentSelection.playbackLineIdentity)
         .firstOrNull;
     if (line == null || line.identity.isEmpty) return null;
@@ -208,9 +217,9 @@ mixin PlayerEpisodeNavigation on PlayerStateBase {
         .firstOrNull;
     if (matched == null || matched.identity.isEmpty) return null;
     return PlaybackSelection(
-      sourceId: widget.video.sourceId,
-      sourceVideoId: widget.video.sourceVideoId,
-      title: widget.video.title,
+      sourceId: _video.sourceId,
+      sourceVideoId: _video.sourceVideoId,
+      title: _video.title,
       playbackLineIdentity: line.identity,
       episodeIdentity: matched.identity,
       episode: matched,

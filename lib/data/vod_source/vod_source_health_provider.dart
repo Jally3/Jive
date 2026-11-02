@@ -88,21 +88,33 @@ class VodSourceHealthNotifier extends AsyncNotifier<SourceHealthState> {
         /* Damaged legacy records are independent. */
       }
     }
+    var subscribed = true;
+    var updateScheduled = false;
     void update() {
-      if (!ref.mounted || !state.hasValue) return;
-      state = AsyncData(
-        SourceHealthState(
-          results: state.requireValue.results,
-          checking: state.requireValue.checking,
-          unsaved: service.unsaved,
-        ),
-      );
+      if (!subscribed || updateScheduled) return;
+      updateScheduled = true;
+      // Playback may finish during widget disposal. Keep service evidence
+      // synchronous, but publish its provider projection after that lifecycle.
+      scheduleMicrotask(() {
+        updateScheduled = false;
+        if (!subscribed || !ref.mounted || !state.hasValue) return;
+        final current = state.requireValue;
+        if (current.unsaved == service.unsaved) return;
+        state = AsyncData(
+          SourceHealthState(
+            results: current.results,
+            checking: current.checking,
+            unsaved: service.unsaved,
+          ),
+        );
+      });
     }
 
     service.addListener(update);
     ref.onDispose(() {
+      subscribed = false;
       service.removeListener(update);
-      cancelPendingChecks();
+      _cancelQueuedChecks();
     });
     return SourceHealthState(results: results, unsaved: service.unsaved);
   }
@@ -186,11 +198,7 @@ class VodSourceHealthNotifier extends AsyncNotifier<SourceHealthState> {
 
   /// Active requests settle normally; tasks not started produce no sample.
   void cancelPendingChecks() {
-    for (final task in _queue) {
-      _pending.remove(task.source.id);
-      task.done.complete();
-    }
-    _queue.clear();
+    _cancelQueuedChecks();
     if (ref.mounted && state.hasValue) {
       state = AsyncData(
         SourceHealthState(
@@ -200,6 +208,14 @@ class VodSourceHealthNotifier extends AsyncNotifier<SourceHealthState> {
         ),
       );
     }
+  }
+
+  void _cancelQueuedChecks() {
+    for (final task in _queue) {
+      _pending.remove(task.source.id);
+      task.done.complete();
+    }
+    _queue.clear();
   }
 
   Future<void> checkAll(Iterable<VodSource> sources) =>

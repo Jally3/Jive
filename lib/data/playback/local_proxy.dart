@@ -37,6 +37,10 @@ class ProxySessionRoute {
   /// Installed only during online proxy initialization, independently of logs.
   void Function(int bytes)? onStartupBytes;
 
+  /// True only after bytes from a successful upstream response reached the route.
+  /// Local cached resources never provide source-network health evidence.
+  bool hasNetworkBytes = false;
+
   int activeReads = 0;
   bool closing = false;
   int _startupTraceResourceCount = 0;
@@ -246,12 +250,16 @@ class LocalProxyServer {
       }
       var downstreamBytes = 0;
       var firstDownstreamByte = true;
-      final tracedBody = trace == null && route.onStartupBytes == null
+      final tracedBody =
+          trace == null && route.onStartupBytes == null && result.fromCache
           ? result.body
           : result.body.transform(
               StreamTransformer<List<int>, List<int>>.fromHandlers(
                 handleData: (chunk, sink) {
                   if (result.statusCode >= 200 && result.statusCode < 300) {
+                    if (!result.fromCache && chunk.isNotEmpty) {
+                      route.hasNetworkBytes = true;
+                    }
                     route.onStartupBytes?.call(chunk.length);
                   }
                   if (firstDownstreamByte) {
@@ -332,32 +340,29 @@ class LocalProxyServer {
     }
     var bytes = 0;
     var firstByte = true;
-    final body = trace == null && route.onStartupBytes == null
-        ? upstream.stream
-        : upstream.stream.transform(
-            StreamTransformer<List<int>, List<int>>.fromHandlers(
-              handleData: (chunk, sink) {
-                if (upstream.statusCode >= 200 && upstream.statusCode < 300) {
-                  route.onStartupBytes?.call(chunk.length);
-                }
-                if (firstByte) {
-                  firstByte = false;
-                  trace?.call({
-                    'event': 'upstreamFirstByte',
-                    'elapsedMs':
-                        (upstreamClock?.elapsedMicroseconds ?? 0) / 1000,
-                  });
-                  trace?.call({
-                    'event': 'downstreamFirstByte',
-                    'elapsedMs':
-                        (requestClock?.elapsedMicroseconds ?? 0) / 1000,
-                  });
-                }
-                bytes += chunk.length;
-                sink.add(chunk);
-              },
-            ),
-          );
+    final body = upstream.stream.transform(
+      StreamTransformer<List<int>, List<int>>.fromHandlers(
+        handleData: (chunk, sink) {
+          if (upstream.statusCode >= 200 && upstream.statusCode < 300) {
+            if (chunk.isNotEmpty) route.hasNetworkBytes = true;
+            route.onStartupBytes?.call(chunk.length);
+          }
+          if (firstByte) {
+            firstByte = false;
+            trace?.call({
+              'event': 'upstreamFirstByte',
+              'elapsedMs': (upstreamClock?.elapsedMicroseconds ?? 0) / 1000,
+            });
+            trace?.call({
+              'event': 'downstreamFirstByte',
+              'elapsedMs': (requestClock?.elapsedMicroseconds ?? 0) / 1000,
+            });
+          }
+          bytes += chunk.length;
+          sink.add(chunk);
+        },
+      ),
+    );
     await response.addStream(body);
     await response.close();
     trace?.call({

@@ -27,7 +27,12 @@ mixin PlayerProgressPersistence on PlayerStateBase {
   @override
   Future<void> _save() async {
     final current = controller;
-    if (current == null || !current.value.isInitialized || isSeeking) return;
+    if (_pendingVideo != null ||
+        current == null ||
+        !current.value.isInitialized ||
+        isSeeking) {
+      return;
+    }
     final mapping = _activeSession?.timelineMapping;
     final positionMs = mapping == null
         ? current.value.position.inMilliseconds
@@ -40,7 +45,7 @@ mixin PlayerProgressPersistence on PlayerStateBase {
       durationMs: durationMs,
     );
     final record = WatchRecord(
-      video: widget.video.copyWith(episodes: const []),
+      video: _video.copyWith(episodes: const []),
       episodeId: episode.id,
       episodeName: episode.name,
       positionMs: progress.positionMs,
@@ -71,6 +76,8 @@ mixin PlayerProgressPersistence on PlayerStateBase {
         state == AppLifecycleState.paused ||
         state == AppLifecycleState.hidden ||
         state == AppLifecycleState.detached) {
+      _sourceController?.cancelSwitch();
+      _cancelSourceAttempt(true);
       _isAppForeground = false;
       final generation = ++_lifecycleGeneration;
       final current = controller;

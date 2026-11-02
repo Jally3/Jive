@@ -4,6 +4,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:jive/data/video_repository.dart';
 import 'package:jive/data/vod_source/vod_source_registry.dart';
 import 'package:jive/domain/video.dart';
+import 'package:jive/domain/source_switch_failure.dart';
 import 'package:jive/domain/vod_source.dart';
 import 'package:jive/features/detail/detail_source_controller.dart';
 
@@ -172,6 +173,313 @@ void main() {
     expect(controller.stateFor('s2')!.status, DetailSourceStatus.notDetected);
   });
 
+  test('one tap searches and resolves an undetected source', () async {
+    final controller = DetailSourceController(
+      repository: _DetailRepository(),
+      registry: registry,
+      initialVideo: _video('s1', '1', '测试影片'),
+    );
+    expect(await controller.switchSource('s2'), isTrue);
+    expect(controller.activeSourceId, 's2');
+    expect(controller.switching, isFalse);
+  });
+
+  test(
+    'latest source wins even if an earlier resolution finishes later',
+    () async {
+      final repository = _GatedRepository();
+      final controller = DetailSourceController(
+        repository: repository,
+        registry: registry,
+        initialVideo: _video('s1', '1', '测试影片'),
+      );
+      final first = controller.switchSource('s2');
+      await Future<void>.delayed(Duration.zero);
+      final repeated = controller.switchSource('s2');
+      expect(identical(first, repeated), isTrue);
+      final second = controller.switchSource('s3');
+      await Future<void>.delayed(Duration.zero);
+      repository.details['s3']!.complete(_video('s3', '1', '测试影片'));
+      expect(await second, isTrue);
+      repository.details['s2']!.complete(_video('s2', '1', '测试影片'));
+      expect(await first, isFalse);
+      expect(controller.activeSourceId, 's3');
+      expect(controller.switching, isFalse);
+    },
+  );
+
+  test(
+    'bulk detection runs three sources and stops before dispatching the fourth',
+    () async {
+      final repository = _GatedRepository(blockSearch: true);
+      final controller = DetailSourceController(
+        repository: repository,
+        registry: registry,
+        initialVideo: _video('s1', '1', '测试影片'),
+      );
+      final work = controller.detectOtherSources(all: true);
+      expect(repository.searches.keys, orderedEquals(['s2', 's3', 's4']));
+      expect(controller.detectionProgress.value.total, 4);
+      controller.stopDetection();
+      for (final gate in repository.searches.values) {
+        gate.complete(const VideoPage(items: [], page: 1, pageCount: 1));
+      }
+      await work;
+      expect(repository.searches, isNot(contains('s5')));
+      expect(controller.detectionProgress.value.running, isFalse);
+      expect(controller.stateFor('s2')!.status, DetailSourceStatus.notDetected);
+      expect(controller.activeSourceId, 's1');
+    },
+  );
+
+  test(
+    'manual switch reuses a bulk search without allowing batch to change active',
+    () async {
+      final repository = _GatedRepository(blockSearch: true);
+      final controller = DetailSourceController(
+        repository: repository,
+        registry: registry,
+        initialVideo: _video('s1', '1', '测试影片'),
+      );
+      final batch = controller.detectOtherSources(all: true);
+      final switching = controller.switchSource('s2');
+      repository.searches['s2']!.complete(
+        VideoPage(items: [_video('s2', '1', '测试影片')], page: 1, pageCount: 1),
+      );
+      await Future<void>.delayed(Duration.zero);
+      repository.details['s2']!.complete(_video('s2', '1', '测试影片'));
+      expect(await switching, isTrue);
+      for (final id in ['s3', 's4']) {
+        repository.searches[id]!.complete(
+          const VideoPage(items: [], page: 1, pageCount: 1),
+        );
+      }
+      await batch;
+      expect(controller.activeSourceId, 's2');
+      expect(repository.searchCount['s2'], 1);
+      expect(repository.searches, isNot(contains('s5')));
+    },
+  );
+
+  test('stopping and resuming retains completed detections', () async {
+    final repository = _GatedRepository(blockSearch: true);
+    final controller = DetailSourceController(
+      repository: repository,
+      registry: registry,
+      initialVideo: _video('s1', '1', '测试影片'),
+    );
+    final first = controller.detectOtherSources(all: true);
+    repository.searches['s2']!.complete(
+      VideoPage(items: [_video('s2', '1', '测试影片')], page: 1, pageCount: 1),
+    );
+    await Future<void>.delayed(Duration.zero);
+    expect(controller.detectionProgress.value.completed, 1);
+    controller.stopDetection();
+    for (final id in ['s3', 's4', 's5']) {
+      repository.searches[id]!.complete(
+        const VideoPage(items: [], page: 1, pageCount: 1),
+      );
+    }
+    await first;
+    repository.searches.clear();
+    final second = controller.detectOtherSources(all: true);
+    expect(repository.searches.keys, orderedEquals(['s3', 's4', 's5']));
+    for (final gate in repository.searches.values) {
+      gate.complete(const VideoPage(items: [], page: 1, pageCount: 1));
+    }
+    await second;
+    expect(controller.detectionProgress.value.completed, 4);
+    expect(controller.detectionProgress.value.running, isFalse);
+    expect(repository.searchCount['s2'], 1);
+    expect(controller.activeSourceId, 's1');
+  });
+
+  test('selecting the active source cancels a pending switch', () async {
+    final repository = _GatedRepository();
+    final initial = _video('s1', '1', '测试影片');
+    final controller = DetailSourceController(
+      repository: repository,
+      registry: registry,
+      initialVideo: initial,
+    );
+    final first = controller.switchSource('s2');
+    await Future<void>.delayed(Duration.zero);
+    expect(await controller.switchSource('s1'), isTrue);
+    repository.details['s2']!.complete(_video('s2', '1', '测试影片'));
+    expect(await first, isFalse);
+    expect(controller.activeVideo, same(initial));
+    expect(controller.switching, isFalse);
+  });
+
+  test('disposal discards an in-flight switch', () async {
+    final repository = _GatedRepository();
+    final controller = DetailSourceController(
+      repository: repository,
+      registry: registry,
+      initialVideo: _video('s1', '1', '测试影片'),
+    );
+    final first = controller.switchSource('s2');
+    await Future<void>.delayed(Duration.zero);
+    controller.dispose();
+    repository.details['s2']!.complete(_video('s2', '1', '测试影片'));
+    expect(await first, isFalse);
+    expect(controller.activeSourceId, 's1');
+  });
+
+  test(
+    'returning to a pending source reuses its playback resolution',
+    () async {
+      final repository = _GatedRepository();
+      final controller = DetailSourceController(
+        repository: repository,
+        registry: registry,
+        initialVideo: _video('s1', '1', '测试影片'),
+      );
+      final firstA = controller.switchSource('s2');
+      await Future<void>.delayed(Duration.zero);
+      final sourceB = controller.switchSource('s3');
+      await Future<void>.delayed(Duration.zero);
+      final latestA = controller.switchSource('s2');
+      await Future<void>.delayed(Duration.zero);
+      repository.details['s2']!.complete(_video('s2', '1', '测试影片'));
+      repository.details['s3']!.complete(_video('s3', '1', '测试影片'));
+      expect(await firstA, isFalse);
+      expect(await sourceB, isFalse);
+      expect(await latestA, isTrue);
+      expect(controller.activeSourceId, 's2');
+      expect(repository.resolutionCount['s2'], 1);
+    },
+  );
+
+  test(
+    'source is committed only after playback preparation succeeds',
+    () async {
+      final gate = Completer<void>();
+      final controller = DetailSourceController(
+        repository: _DetailRepository(),
+        registry: registry,
+        initialVideo: _video('s1', '1', '测试影片'),
+        prepareSwitch: (_) => gate.future,
+      );
+      final work = controller.switchSource('s2');
+      await Future<void>.delayed(Duration.zero);
+      expect(controller.activeSourceId, 's1');
+      gate.complete();
+      expect(await work, isTrue);
+      expect(controller.activeSourceId, 's2');
+    },
+  );
+
+  test('cancelled or failed preparation preserves the active source', () async {
+    final gate = Completer<void>();
+    final controller = DetailSourceController(
+      repository: _DetailRepository(),
+      registry: registry,
+      initialVideo: _video('s1', '1', '测试影片'),
+      prepareSwitch: (_) => gate.future,
+    );
+    final work = controller.switchSource('s2');
+    await Future<void>.delayed(Duration.zero);
+    controller.cancelSwitch();
+    gate.complete();
+    expect(await work, isFalse);
+    expect(controller.activeSourceId, 's1');
+    expect(controller.switching, isFalse);
+    final failed = DetailSourceController(
+      repository: _DetailRepository(),
+      registry: registry,
+      initialVideo: _video('s1', '1', '测试影片'),
+      prepareSwitch: (_) async => throw StateError('缺少当前集'),
+    );
+    expect(await failed.switchSource('s2'), isFalse);
+    expect(failed.activeSourceId, 's1');
+    expect(failed.stateFor('s2')!.error, contains('缺少当前集'));
+  });
+
+  test(
+    'all detected non-resource results enter the tail and recovery removes them',
+    () async {
+      final repository = _AvailabilityRepository();
+      final controller = DetailSourceController(
+        repository: repository,
+        registry: registry,
+        initialVideo: _video('s1', '1', '测试影片'),
+      );
+      await controller.retryDetection('s2');
+      await controller.retryDetection('s3');
+      await controller.retryDetection('s2');
+      expect(controller.unavailableSourceIds.value, ['s2', 's3']);
+      repository.found = true;
+      await controller.retryDetection('s2');
+      expect(controller.unavailableSourceIds.value, ['s3']);
+      await controller.retryDetection('s4');
+      expect(controller.stateFor('s4')!.status, DetailSourceStatus.ambiguous);
+      await controller.retryDetection('s5');
+      expect(controller.stateFor('s5')!.status, DetailSourceStatus.failed);
+      expect(controller.unavailableSourceIds.value, ['s3', 's4', 's5']);
+    },
+  );
+
+  test(
+    'typed missing and ambiguous episode results both enter the tail',
+    () async {
+      var ambiguous = false;
+      final controller = DetailSourceController(
+        repository: _DetailRepository(),
+        registry: registry,
+        initialVideo: _video('s1', '1', '测试影片'),
+        prepareSwitch: (_) async {
+          throw SourceSwitchFailure(
+            ambiguous
+                ? SourceSwitchFailureReason.ambiguousEpisode
+                : SourceSwitchFailureReason.missingEpisode,
+            '同集匹配失败',
+          );
+        },
+      );
+      expect(await controller.switchSource('s2'), isFalse);
+      expect(
+        controller.stateFor('s2')!.status,
+        DetailSourceStatus.missingEpisode,
+      );
+      expect(controller.unavailableSourceIds.value, ['s2']);
+      controller.resetEpisodeFailures();
+      expect(controller.unavailableSourceIds.value, isEmpty);
+      expect(controller.stateFor('s2')!.status, DetailSourceStatus.hasResource);
+      ambiguous = true;
+      expect(await controller.switchSource('s3'), isFalse);
+      expect(controller.stateFor('s3')!.status, DetailSourceStatus.ambiguous);
+      expect(controller.unavailableSourceIds.value, ['s3']);
+    },
+  );
+
+  test(
+    'episode reset clears a missing source originally loaded without search candidates',
+    () async {
+      final initial = _video('s1', '1', '测试影片');
+      final controller = DetailSourceController(
+        repository: _DetailRepository(),
+        registry: registry,
+        initialVideo: initial,
+        prepareSwitch: (video) async {
+          if (video.sourceId == 's1') {
+            throw const SourceSwitchFailure(
+              SourceSwitchFailureReason.missingEpisode,
+              '缺少当前集',
+            );
+          }
+        },
+      );
+      controller.markActiveLoaded(initial);
+      expect(await controller.switchSource('s2'), isTrue);
+      expect(await controller.switchSource('s1'), isFalse);
+      expect(controller.stateFor('s1')!.candidates, isEmpty);
+      expect(controller.unavailableSourceIds.value, ['s1']);
+      controller.resetEpisodeFailures();
+      expect(controller.unavailableSourceIds.value, isEmpty);
+    },
+  );
+
   test('findEpisodeByName matches by name then by episode number', () {
     final controller = DetailSourceController(
       repository: _DetailRepository(),
@@ -213,7 +521,7 @@ void main() {
     },
   );
 
-  test('a second loadCandidateDetail is ignored while switching', () async {
+  test('a repeated candidate load shares the pending operation', () async {
     final repository = _SlowDetailRepository();
     final controller = DetailSourceController(
       repository: repository,
@@ -223,8 +531,9 @@ void main() {
     await controller.detectOtherSources();
     final candidate = controller.stateFor('s2')!.candidates.first;
     final first = controller.loadCandidateDetail('s2', candidate);
-    await controller.loadCandidateDetail('s2', candidate);
+    final second = controller.loadCandidateDetail('s2', candidate);
     repository.release.complete();
+    await second;
     await first;
     expect(repository.detailRequests, 1);
     expect(controller.activeVideo.sourceId, 's2');
@@ -263,7 +572,7 @@ void main() {
       );
       await controller.detectOtherSources();
       final state = controller.stateFor('s2')!;
-      expect(state.status, DetailSourceStatus.noResult);
+      expect(state.status, DetailSourceStatus.ambiguous);
       expect(state.candidates, isEmpty);
     },
   );
@@ -567,4 +876,64 @@ class _EpisodeCountSearchRepository implements VideoRepository {
     VideoRef ref, {
     bool forceRefresh = false,
   }) => fetchDetail(source, ref);
+}
+
+class _GatedRepository extends _DetailRepository {
+  _GatedRepository({this.blockSearch = false});
+  final bool blockSearch;
+  final searches = <String, Completer<VideoPage>>{};
+  final searchCount = <String, int>{};
+  final details = <String, Completer<Video>>{};
+  final resolutionCount = <String, int>{};
+
+  @override
+  Future<VideoPage> fetchPage(
+    VodSource source, {
+    int page = 1,
+    int? categoryId,
+    String? keyword,
+  }) {
+    searchCount.update(source.id, (n) => n + 1, ifAbsent: () => 1);
+    if (!blockSearch) {
+      return super.fetchPage(
+        source,
+        page: page,
+        categoryId: categoryId,
+        keyword: keyword,
+      );
+    }
+    return searches.putIfAbsent(source.id, Completer<VideoPage>.new).future;
+  }
+
+  @override
+  Future<Video> resolvePlayback(
+    VodSource source,
+    VideoRef ref, {
+    bool forceRefresh = false,
+  }) {
+    resolutionCount.update(source.id, (n) => n + 1, ifAbsent: () => 1);
+    return details.putIfAbsent(source.id, Completer<Video>.new).future;
+  }
+}
+
+class _AvailabilityRepository extends _DetailRepository {
+  bool found = false;
+  @override
+  Future<VideoPage> fetchPage(
+    VodSource source, {
+    int page = 1,
+    int? categoryId,
+    String? keyword,
+  }) async {
+    if (source.id == 's5') throw const VideoDataException('网络失败');
+    return VideoPage(
+      items: source.id == 's4'
+          ? [_video('s4', '1', keyword!), _video('s4', '2', keyword)]
+          : found
+          ? [_video(source.id, '1', keyword!)]
+          : [],
+      page: 1,
+      pageCount: 1,
+    );
+  }
 }

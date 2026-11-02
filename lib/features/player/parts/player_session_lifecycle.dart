@@ -3,6 +3,16 @@ part of '../player_page.dart';
 /// 会话建立与降级：解析播放地址（缓存优先 → 代理 HLS → 直链回退）、
 /// 安装控制器、切换/重试时安全地释放旧播放资源。
 mixin PlayerSessionLifecycle on PlayerStateBase {
+  void _logPlaybackError(String stage, Object error) {
+    if (!PlaybackTraceConfig.enabled) return;
+    writeDiagnostic('JIVE_PLAYER_ERROR', {
+      'stage': stage,
+      'sourceId': _pendingVideo?.sourceId ?? _video.sourceId,
+      'traceId': _startupTrace?.traceId,
+      ...diagnosticErrorFields(error),
+    });
+  }
+
   @override
   Future<void> _setup(Duration resume) => _setupAttempt(resume);
 
@@ -12,9 +22,9 @@ mixin PlayerSessionLifecycle on PlayerStateBase {
   }) async {
     if (_startupTrace == null || _startupTrace!.isFinished) {
       _startupTrace = PlaybackStartupTrace.maybeStart(
-        videoTitle: widget.video.title,
-        sourceId: widget.video.sourceId,
-        sourceVideoId: widget.video.sourceVideoId,
+        videoTitle: _video.title,
+        sourceId: _video.sourceId,
+        sourceVideoId: _video.sourceVideoId,
         episode: episode,
         offlineOnly: widget.offlineOnly,
       );
@@ -39,6 +49,8 @@ mixin PlayerSessionLifecycle on PlayerStateBase {
     );
     await _loadSkipPolicy();
     startupTrace?.finishStage(skipPolicyLoad);
+    if (!mounted || generation != setupGeneration) return;
+    await _beginPlaybackHealth();
     if (!mounted || generation != setupGeneration) return;
     if (mounted) {
       setState(() {
@@ -69,6 +81,12 @@ mixin PlayerSessionLifecycle on PlayerStateBase {
               result: preparation.session == null ? 'miss' : 'success',
               metadata: {'mode': preparation.status.mode.name},
             );
+            if (!mounted || generation != setupGeneration) {
+              if (preparation.session != null) {
+                await _closeSession(preparation.session!);
+              }
+              return;
+            }
             if (preparation.session == null ||
                 preparation.status.mode != PlaybackMode.cachePlayback) {
               if (mounted && generation == setupGeneration) {
@@ -112,6 +130,12 @@ mixin PlayerSessionLifecycle on PlayerStateBase {
               result: offlinePreparation.status.mode.name,
               metadata: {'sessionCreated': offlinePreparation.session != null},
             );
+            if (!mounted || generation != setupGeneration) {
+              if (offlinePreparation.session != null) {
+                await _closeSession(offlinePreparation.session!);
+              }
+              return;
+            }
             if (offlinePreparation.status.mode == PlaybackMode.cachePlayback &&
                 offlinePreparation.session != null) {
               session = offlinePreparation.session;
@@ -178,6 +202,7 @@ mixin PlayerSessionLifecycle on PlayerStateBase {
             target.playbackSource.url.toString(),
           );
           startupTrace?.finishStage(contentTypeSniff, result: sniffed.name);
+          if (!mounted || generation != setupGeneration) return;
           if (sniffed == PlaybackFormat.hls) {
             _selection = target = PlaybackSelection(
               sourceId: target.sourceId,
@@ -292,6 +317,10 @@ mixin PlayerSessionLifecycle on PlayerStateBase {
         }
         await _installController(next, session, resume, generation);
       } catch (error) {
+        _logPlaybackError(
+          proxyUrl == null ? 'initializeDirect' : 'initializeProxy',
+          error,
+        );
         startupTrace?.finishStage(
           controllerInitialize,
           result: 'failed',
@@ -315,10 +344,10 @@ mixin PlayerSessionLifecycle on PlayerStateBase {
         final cleanup = startupTrace?.startStage(
           PlaybackTraceStage.proxyFallbackCleanup,
         );
-        await Future.wait<void>([
-          next.dispose(),
-          if (failedSession != null) _closeSession(failedSession),
-        ]);
+        // A native error subscription can still be unwinding. Disposal must
+        // not block publishing the failure or creating a fallback controller.
+        unawaited(next.dispose().catchError((Object _) {}));
+        if (failedSession != null) await _closeSession(failedSession);
         startupTrace?.finishStage(cleanup);
         session = null;
         if (!mounted || generation != setupGeneration) {
@@ -356,12 +385,13 @@ mixin PlayerSessionLifecycle on PlayerStateBase {
             }
             await _installController(next, null, resume, generation);
           } catch (directError) {
+            _logPlaybackError('initializeDirectFallback', directError);
             startupTrace?.finishStage(
               directInitialize,
               result: 'failed',
               metadata: {'errorType': directError.runtimeType.toString()},
             );
-            await next.dispose();
+            unawaited(next.dispose().catchError((Object _) {}));
             if (mounted && generation == setupGeneration) {
               setState(() {
                 failed = true;
@@ -391,6 +421,7 @@ mixin PlayerSessionLifecycle on PlayerStateBase {
         }
       }
     } catch (error) {
+      _logPlaybackError('setup', error);
       if (mounted && generation == setupGeneration) {
         setState(() {
           failed = true;
@@ -402,6 +433,10 @@ mixin PlayerSessionLifecycle on PlayerStateBase {
         unawaited(screenAwakeController.release(screenAwakeOwner));
       }
       startupTrace?.fail(error);
+    } finally {
+      if (mounted && generation == setupGeneration && failed) {
+        _finishPlaybackHealth(failed: true);
+      }
     }
   }
 
@@ -415,7 +450,7 @@ mixin PlayerSessionLifecycle on PlayerStateBase {
       return false;
     }
     final registry = ref.read(vodSourceRegistryProvider).value;
-    final source = registry?.findById(widget.video.sourceId);
+    final source = registry?.findById(_video.sourceId);
     if (source == null ||
         registry?.adapterFor(source) is! ReusablePlaybackDetailAdapter) {
       return false;
@@ -425,7 +460,7 @@ mixin PlayerSessionLifecycle on PlayerStateBase {
     _setLoadingPhase(PlaybackLoadingPhase.expiredAddress, generation);
     final fresh = await ref
         .read(videoRepositoryProvider)
-        .resolvePlayback(source, widget.video.ref, forceRefresh: true);
+        .resolvePlayback(source, _video.ref, forceRefresh: true);
     if (!mounted || generation != setupGeneration) return true;
     final refreshed = refreshSelectionFor(
       freshVideo: fresh,
@@ -458,6 +493,12 @@ mixin PlayerSessionLifecycle on PlayerStateBase {
     // 最后一次性提交，避免旧任务在提交后反向覆盖新任务。
     final mapping = session?.timelineMapping;
     var target = mapping == null ? resume : mapping.sourceToFiltered(resume);
+    if (_pendingVideo != null &&
+        target >= next.value.duration &&
+        target > Duration.zero) {
+      target = Duration.zero;
+      if (mounted) showAppToast(context, '目标视频时长不足，已从头播放');
+    }
     _introDecisionPosition = target;
     if (shouldSkipIntro(
       introSeconds: _skipPolicy.introSeconds,
@@ -537,9 +578,12 @@ mixin PlayerSessionLifecycle on PlayerStateBase {
     _completionHandled = false;
     next.addListener(_handlePlayerValueChanged);
     setState(() => initializing = false);
+    if (playbackStatus.mode == PlaybackMode.cachePlayback) {
+      _finishPlaybackHealth();
+    }
     startupTrace?.complete();
     if (fullScreen) unawaited(_syncFullScreenOrientation());
-    if (next.value.isPlaying) {
+    if (next.value.isPlaying && _pendingVideo == null) {
       _startPlaybackTimer();
       _scheduleControlsHide();
     }
@@ -569,7 +613,7 @@ mixin PlayerSessionLifecycle on PlayerStateBase {
   }) async {
     try {
       final proxy = _proxy ??= LocalProxyServer();
-      final client = _sessionClient ??= http.Client();
+      final client = _sessionClient ??= createDiagnosticClient('playback');
       final traceParent = cacheOnly
           ? PlaybackTraceStage.unknownCachePrecheck
           : PlaybackTraceStage.hlsSessionPrepare;
@@ -647,6 +691,7 @@ mixin PlayerSessionLifecycle on PlayerStateBase {
   @override
   ({VideoPlayerController? controller, PlaybackSession? session})
   _detachPlayback() {
+    _finishPlaybackHealth();
     saveTimer?.cancel();
     saveTimer = null;
     final current = controller;
@@ -691,6 +736,28 @@ mixin PlayerSessionLifecycle on PlayerStateBase {
     final current = controller;
     if (current == null || !mounted) return;
     final value = current.value;
+    if (_pendingVideo != null) {
+      if (value.hasError) {
+        if (!failed) {
+          _logPlaybackError('sourceSwitch', value.errorDescription ?? '');
+        }
+        _finishPlaybackHealth(failed: true);
+        failed = true;
+        if (_sourceStart?.isCompleted == false) _sourceStart!.complete(false);
+      } else if (value.isPlaying &&
+          !value.isBuffering &&
+          _sourceStartPosition != null &&
+          value.position > _sourceStartPosition!) {
+        if (_sourceStart?.isCompleted == false) _sourceStart!.complete(true);
+      }
+      return;
+    }
+    if (value.isInitialized && !value.hasError) {
+      final mapping = _activeSession?.timelineMapping;
+      _lastSourcePosition =
+          mapping?.filteredToSource(value.position) ?? value.position;
+    }
+    _observePlaybackHealth(value);
     final wasBuffering = _lastBuffering;
     if (kDebugMode && wasBuffering != value.isBuffering) {
       debugPrint(
@@ -716,6 +783,8 @@ mixin PlayerSessionLifecycle on PlayerStateBase {
     _handleSpeedBoostBuffering(current);
     if (value.isInitialized) _notePlaybackDuration(value.duration);
     if (value.hasError && !failed) {
+      _logPlaybackError('playbackInterrupted', value.errorDescription ?? '');
+      _finishPlaybackHealth(failed: true);
       _stopSpeedBoost(current);
       saveTimer?.cancel();
       saveTimer = null;
@@ -739,6 +808,7 @@ mixin PlayerSessionLifecycle on PlayerStateBase {
         !seekCommitting.value &&
         value.isPlaying &&
         !_outroSkipped &&
+        _isAppForeground &&
         shouldSkipOutro(
           outroSeconds: _skipPolicy.outroSeconds,
           position: value.position,
@@ -746,7 +816,7 @@ mixin PlayerSessionLifecycle on PlayerStateBase {
         )) {
       _outroSkipped = true;
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (!mounted) return;
+        if (!mounted || !identical(controller, current)) return;
         _skipOutro();
       });
       return;
@@ -755,12 +825,18 @@ mixin PlayerSessionLifecycle on PlayerStateBase {
       _completionHandled = true;
       _stopSpeedBoost(current);
       final nextEpisode = _adjacentEpisode(1);
-      if (nextEpisode != null) {
+      if (_isAppForeground && nextEpisode != null) {
         // video_player 在 completed 事件里会同步通知 listener；
         // 不能在这里直接 dispose 当前 controller，否则会和内部
         // pause/event subscription 互相等待。
         WidgetsBinding.instance.addPostFrameCallback((_) {
-          if (!mounted) return;
+          if (!mounted || !identical(controller, current)) return;
+          if (!_isAppForeground) {
+            _playbackDesired = false;
+            unawaited(_save());
+            unawaited(_syncWakelock());
+            return;
+          }
           unawaited(_switchEpisode(nextEpisode));
         });
         return;
@@ -782,11 +858,7 @@ mixin PlayerSessionLifecycle on PlayerStateBase {
 
   Future<void> _retry() async {
     // 在关闭会话前，把当前过滤时间轴位置换算成原始时间轴，供重试恢复使用。
-    final position = controller?.value.position ?? Duration.zero;
-    final mapping = _activeSession?.timelineMapping;
-    final oldPosition = mapping == null
-        ? position
-        : mapping.filteredToSource(position);
+    final oldPosition = _sourcePosition;
     final generation = ++setupGeneration;
     final previousSelection = _selection;
     final previousEpisode = episode;
@@ -820,13 +892,13 @@ mixin PlayerSessionLifecycle on PlayerStateBase {
       final source = ref
           .read(vodSourceRegistryProvider)
           .maybeWhen(
-            data: (r) => r.findById(widget.video.sourceId),
+            data: (r) => r.findById(_video.sourceId),
             orElse: () => null,
           );
       if (source == null) throw const VideoDataException('未知来源');
       final fresh = await ref
           .read(videoRepositoryProvider)
-          .resolvePlayback(source, widget.video.ref, forceRefresh: true);
+          .resolvePlayback(source, _video.ref, forceRefresh: true);
       if (!mounted || generation != setupGeneration) return;
       final refreshed = refreshSelectionFor(
         freshVideo: fresh,

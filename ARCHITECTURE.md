@@ -291,7 +291,7 @@ watchHistoryControllerProvider
 
 - `selectedVodSourceProvider`：全局浏览源，持久化到 SharedPreferences，决定首页、分类和新搜索会话。
 - 搜索页：`MultiSourceSearchController` 维护 `SearchSessionState`（keyword + activeSourceId + 每源状态 + generation）。默认 1 个当前源 + 最多 3 个备用源自动探测；每个来源独立保存分页、加载、错误和总数；点击备用来源只切换当前搜索页来源，不修改全局源；相同"关键词+来源+页码"缓存约 7 分钟。
-- 跨源：`CrossSourceSearchService` 接收不依赖 `VideoRef` 的 `VideoSearchTarget`，为首页策展未匹配卡片与详情页提供共享的最多 3 源检索、`VideoMatcher` 严格匹配和播放解析。`DetailSourceController` 维护 `activeVideo`、各源检测状态和 switching 标志；跨源候选确认后原子切换，失败回滚保留旧详情。
+- 跨源：`CrossSourceSearchService` 接收不依赖 `VideoRef` 的 `VideoSearchTarget`，为首页策展未匹配卡片与详情页提供共享的最多 3 源检索、`VideoMatcher` 严格匹配和播放解析。`DetailSourceController` 维护 `activeVideo`、各源检测状态与独立切换/检测代次；点击来源后自动严格匹配并校验播放信息，原子切换且失败保留旧详情。批量检测最多 3 源并发，结果在全部来源弹窗逐行刷新，检测后未确认有资源的来源（未找到同片、缺集、匹配歧义、请求失败）按结果确认顺序实时移至末尾（200ms 合并，按压/滚动/切源时延后并保护可见行锚点）；未检测及检测中不改变分组，重试找到资源后恢复正常组。当前源固定顶部，普通组沿用个人排序；关闭/停止后不再派发，顶部来源栏保持有限手动入口。
 
 ## 6. 数据层设计
 

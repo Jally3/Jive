@@ -1,16 +1,14 @@
-import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../data/vod_source/vod_source_customization_provider.dart';
 import '../../../data/vod_source/vod_source_presentation.dart';
 import '../../../domain/vod_source_customization.dart';
 import '../../../app/theme.dart';
-import '../../../domain/video.dart';
 import '../../../shared/source_personalization.dart';
 import '../detail_source_controller.dart';
 
 /// 详情页「播放来源」区块：来源芯片横滑栏 + 备用源入口。
-/// 芯片点击后的分支处理（候选选择/切换/按需检测）由页面回调完成。
+/// 批量检测结果留在弹窗，顶部只保留稳定的手动入口。
 class DetailSourceSection extends ConsumerWidget {
   const DetailSourceSection({
     super.key,
@@ -28,27 +26,35 @@ class DetailSourceSection extends ConsumerWidget {
     final settings =
         ref.watch(vodSourceCustomizationsProvider).value ??
         VodSourceCustomizations();
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Text(
-          '播放来源',
-          style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
-        ),
-        SizedBox(height: 8),
-        _sourceBar(context, settings),
-      ],
+    return AnimatedBuilder(
+      animation: controller,
+      builder: (context, _) => Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            '播放来源',
+            style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
+          ),
+          SizedBox(height: 8),
+          _sourceBar(context, settings),
+        ],
+      ),
     );
   }
 
   Widget _sourceBar(BuildContext context, VodSourceCustomizations settings) {
     final byId = {
-      for (final state in controller.sourceStates) state.source.id: state,
+      for (final state in controller.shortcutStates) state.source.id: state,
     };
     // Pinned entries are manual shortcuts; displaying them performs no probe.
     for (final source in controller.registry.enabledSources) {
       if (settings.isPinned(source.id)) {
-        byId.putIfAbsent(source.id, () => DetailSourceState(source: source));
+        byId.putIfAbsent(
+          source.id,
+          () =>
+              controller.stateFor(source.id) ??
+              DetailSourceState(source: source),
+        );
       }
     }
     final ordered = presentVodSources(
@@ -60,11 +66,6 @@ class DetailSourceSection extends ConsumerWidget {
       for (final item in ordered)
         if (item.source.id != controller.activeSourceId) byId[item.source.id]!,
     ];
-    final hasBackup = states.any(
-      (s) =>
-          s.source.id != controller.activeSourceId &&
-          s.status != DetailSourceStatus.notDetected,
-    );
     return SizedBox(
       height: 40,
       child: ListView(
@@ -72,21 +73,13 @@ class DetailSourceSection extends ConsumerWidget {
         children: [
           for (final s in states)
             _chip(context, s, pinned: settings.isPinned(s.source.id)),
-          if (!hasBackup)
-            Padding(
-              padding: EdgeInsets.only(right: 6),
-              child: ActionChip(
-                label: Text('查找其他来源'),
-                onPressed: controller.switching
-                    ? null
-                    : () => controller.detectOtherSources(),
-              ),
-            )
-          else
-            Padding(
-              padding: EdgeInsets.only(right: 6),
-              child: ActionChip(label: Text('更多 ▾'), onPressed: onMoreSources),
+          Padding(
+            padding: EdgeInsets.only(right: 6),
+            child: ActionChip(
+              label: Text(states.length <= 1 ? '查找其他来源' : '更多 ▾'),
+              onPressed: onMoreSources,
             ),
+          ),
         ],
       ),
     );
@@ -98,7 +91,9 @@ class DetailSourceSection extends ConsumerWidget {
     required bool pinned,
   }) {
     final active = s.source.id == controller.activeSourceId;
+    final switching = s.source.id == controller.switchingSourceId;
     String labelFor(String name) {
+      if (switching) return '$name 切换中…';
       switch (s.status) {
         case DetailSourceStatus.loaded:
           final c = s.episodeCount;
@@ -107,6 +102,10 @@ class DetailSourceSection extends ConsumerWidget {
               : '$name 有资源';
         case DetailSourceStatus.hasResource:
           return '$name 有资源';
+        case DetailSourceStatus.ambiguous:
+          return '$name 待确认';
+        case DetailSourceStatus.missingEpisode:
+          return '$name 缺集';
         case DetailSourceStatus.noResult:
           return '$name 0';
         case DetailSourceStatus.detecting:
@@ -121,7 +120,19 @@ class DetailSourceSection extends ConsumerWidget {
     return Padding(
       padding: EdgeInsets.only(right: 6),
       child: FilterChip(
-        avatar: pinned
+        showCheckmark: false,
+        avatarBoxConstraints: pinned
+            ? const BoxConstraints.tightFor(width: 14, height: 14)
+            : null,
+        labelPadding: pinned
+            ? const EdgeInsetsDirectional.only(start: 4, end: 8)
+            : null,
+        avatar: switching
+            ? const SizedBox.square(
+                dimension: 14,
+                child: CircularProgressIndicator(strokeWidth: 2),
+              )
+            : pinned
             ? Icon(
                 Icons.push_pin,
                 size: 14,
@@ -143,7 +154,7 @@ class DetailSourceSection extends ConsumerWidget {
         ),
         selected: active,
         onSelected: (_) {
-          if (active || controller.switching) return;
+          if (active && !controller.switching) return;
           onChipTap(s);
         },
         visualDensity: VisualDensity.compact,
@@ -151,112 +162,3 @@ class DetailSourceSection extends ConsumerWidget {
     );
   }
 }
-
-/// 候选列表弹层：同一来源匹配到多部影片时让用户挑选。
-void showDetailCandidatesSheet(
-  BuildContext context, {
-  required DetailSourceState s,
-  required void Function(Video candidate) onSelect,
-}) {
-  showModalBottomSheet<void>(
-    context: context,
-    constraints: BoxConstraints(maxWidth: 600),
-    builder: (sheetContext) => SafeArea(
-      child: Padding(
-        padding: EdgeInsets.symmetric(vertical: 8),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Padding(
-              padding: EdgeInsets.fromLTRB(20, 12, 20, 8),
-              child: SourceNameText(
-                source: s.source,
-                format: (name) => '从 $name 选择',
-                style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700),
-              ),
-            ),
-            Divider(height: 1),
-            Flexible(
-              child: ListView.builder(
-                shrinkWrap: true,
-                itemCount: s.candidates.length,
-                itemBuilder: (_, i) {
-                  final c = s.candidates[i];
-                  return ListTile(
-                    leading: c.posterUrl.isEmpty
-                        ? Icon(
-                            Icons.movie_outlined,
-                            color: sheetContext.appColors.tertiary,
-                          )
-                        : ClipRRect(
-                            borderRadius: BorderRadius.circular(6),
-                            child: CachedNetworkImage(
-                              imageUrl: c.posterUrl,
-                              width: 40,
-                              height: 60,
-                              fit: BoxFit.cover,
-                              errorWidget: (_, _, _) => Icon(
-                                Icons.movie_outlined,
-                                color: sheetContext.appColors.tertiary,
-                              ),
-                            ),
-                          ),
-                    title: Text(
-                      c.title,
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                    subtitle: Text(
-                      [
-                        c.year,
-                        c.remarks,
-                        c.area,
-                        if (c.episodes.isNotEmpty)
-                          c.episodes.length == 1
-                              ? '正片'
-                              : '${c.episodes.length}集',
-                      ].where((e) => e.isNotEmpty).join(' · '),
-                      style: TextStyle(
-                        fontSize: 12,
-                        color: sheetContext.appColors.secondary,
-                      ),
-                    ),
-                    onTap: () {
-                      Navigator.pop(sheetContext);
-                      onSelect(c);
-                    },
-                  );
-                },
-              ),
-            ),
-          ],
-        ),
-      ),
-    ),
-  );
-}
-
-/// 切换来源确认对话框。
-Future<bool> confirmSourceSwitch(
-  BuildContext context, {
-  required String sourceName,
-  required String videoTitle,
-}) async =>
-    await showDialog<bool>(
-      context: context,
-      builder: (dialogContext) => AlertDialog(
-        title: Text('确认切换来源'),
-        content: Text('将从 $sourceName 加载「$videoTitle」的播放信息。'),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(dialogContext, false),
-            child: Text('取消'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(dialogContext, true),
-            child: Text('确认'),
-          ),
-        ],
-      ),
-    ) ??
-    false;

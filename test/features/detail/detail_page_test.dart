@@ -17,10 +17,14 @@ import 'package:jive/data/library_repository.dart';
 import 'package:jive/data/video_repository.dart';
 import 'package:jive/data/vod_source/adapters/mac_cms_v10_adapter.dart';
 import 'package:jive/data/vod_source/vod_source_registry.dart';
+import 'package:jive/data/vod_source/vod_source_health_provider.dart';
 import 'package:jive/domain/video.dart';
+import 'package:jive/domain/player_exit_result.dart';
 import 'package:jive/domain/vod_source.dart';
 import 'package:jive/domain/watch_record.dart';
 import 'package:jive/features/detail/detail_page.dart';
+import 'package:jive/features/detail/detail_more_sources_sheet.dart';
+import 'package:jive/features/detail/widgets/detail_source_section.dart';
 import 'package:jive/features/player/player_page.dart';
 import 'package:jive/shared/is_tv.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -64,6 +68,7 @@ class _FakeDetailRepository implements VideoRepository {
   final int activeEpisodes;
   final Set<String> failSources;
   Completer<Video>? resolutionGate;
+  final searchGates = <String, Completer<VideoPage>>{};
 
   @override
   Future<VideoPage> fetchPage(
@@ -72,6 +77,7 @@ class _FakeDetailRepository implements VideoRepository {
     int? categoryId,
     String? keyword,
   }) async {
+    if (searchGates[source.id] case final gate?) return gate.future;
     switch (source.id) {
       case 'sa':
         return VideoPage(
@@ -583,33 +589,121 @@ void main() {
     expect(find.text('暴风 36集'), findsOneWidget);
   });
 
-  testWidgets('source chips distinguish all detection states', (tester) async {
-    final container = _container(_FakeDetailRepository());
-    await container.read(vodSourceRegistryProvider.future);
-    addTearDown(container.dispose);
-    await _pumpDetailPage(tester, container);
-    await tester.pump();
-    expect(tester.takeException(), isNull);
-    expect(find.text('暴风 36集'), findsOneWidget);
-    // A source only renders as a chip once it has a state; seed one via the
-    // same ensureSourceState path the page uses before a manual detection.
-    final registry = container.read(vodSourceRegistryProvider).value!;
-    final dynamic pageState = tester.state(find.byType(VideoDetailPage));
-    // ignore: avoid_dynamic_calls
-    pageState.sc.ensureSourceState(registry.findById('sd')!);
-    await tester.pump();
-    expect(find.text('来源D —'), findsOneWidget);
-    await _scrollDetailTo(tester, 420);
-    await tester.ensureVisible(find.text('查找其他来源'));
-    await tester.tap(find.text('查找其他来源'));
-    await tester.pump();
-    await tester.pump();
-    expect(tester.takeException(), isNull);
-    expect(find.text('来源A 有资源'), findsOneWidget);
-    expect(find.text('来源B 0'), findsOneWidget);
-    expect(find.text('来源C !'), findsOneWidget);
-    expect(find.text('来源D —'), findsOneWidget);
-  });
+  testWidgets(
+    'bulk detection stays in the sheet and keeps detail shortcuts stable',
+    (tester) async {
+      tester.view.physicalSize = const Size(320, 480);
+      tester.view.devicePixelRatio = 1;
+      tester.platformDispatcher.textScaleFactorTestValue = 1.3;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+      final repository = _FakeDetailRepository();
+      for (final id in ['sa', 'sb', 'sc', 'sd']) {
+        repository.searchGates[id] = Completer<VideoPage>();
+      }
+      final container = _container(repository);
+      await container.read(vodSourceRegistryProvider.future);
+      addTearDown(container.dispose);
+      await _pumpDetailPage(tester, container);
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(find.text('查找其他来源'));
+      final shortcutCount = find
+          .descendant(
+            of: find.byType(DetailSourceSection),
+            matching: find.byType(FilterChip),
+          )
+          .evaluate()
+          .length;
+      await tester.tap(find.text('查找其他来源'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('查找全部来源'));
+      await tester.pump();
+      expect(find.byType(DetailMoreSourcesSheet), findsOneWidget);
+      expect(find.text('已检测 0/4'), findsOneWidget);
+      expect(find.text('停止检测'), findsOneWidget);
+      final list = find.descendant(
+        of: find.byType(DetailMoreSourcesSheet),
+        matching: find.byType(ListView),
+      );
+      await tester.drag(list, const Offset(0, -70));
+      await tester.pump(const Duration(milliseconds: 200));
+      final scroll = tester.state<ScrollableState>(
+        find.descendant(of: list, matching: find.byType(Scrollable)),
+      );
+      final scrollOffset = scroll.position.pixels;
+      expect(scrollOffset, greaterThan(0));
+      final sourceRow = find.byKey(const ValueKey('detail-source-sb'));
+      final rowY = tester.getTopLeft(sourceRow).dy;
+      repository.searchGates['sa']!.complete(
+        const VideoPage(items: [], page: 1, pageCount: 1),
+      );
+      await tester.pump();
+      expect(find.text('已检测 1/4'), findsOneWidget);
+      expect(scroll.position.pixels, scrollOffset);
+      expect(tester.getTopLeft(sourceRow).dy, rowY);
+      expect(
+        find.descendant(
+          of: find.byType(DetailSourceSection),
+          matching: find.byType(FilterChip),
+        ),
+        findsNWidgets(shortcutCount),
+      );
+      await tester.tap(find.byTooltip('关闭来源列表'));
+      await tester.pumpAndSettle();
+      for (final id in ['sb', 'sc', 'sd']) {
+        repository.searchGates[id]!.complete(
+          const VideoPage(items: [], page: 1, pageCount: 1),
+        );
+      }
+      await tester.pumpAndSettle();
+      expect(find.text('暴风 36集'), findsOneWidget);
+      expect(
+        find.descendant(
+          of: find.byType(DetailSourceSection),
+          matching: find.byType(FilterChip),
+        ),
+        findsNWidgets(shortcutCount),
+      );
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'one tap on an undetected shortcut switches and retains the episode',
+    (tester) async {
+      final repository = _FakeDetailRepository();
+      final container = _container(repository);
+      await container.read(vodSourceRegistryProvider.future);
+      addTearDown(container.dispose);
+      await _pumpDetailPage(tester, container);
+      await tester.pumpAndSettle();
+      final dynamic pageState = tester.state(find.byType(VideoDetailPage));
+      // ignore: avoid_dynamic_calls
+      pageState.sc.ensureSourceState(_sources[1]);
+      // ignore: avoid_dynamic_calls
+      pageState.selected = 4;
+      await tester.pump();
+      await tester.ensureVisible(find.text('来源A —'));
+      repository.resolutionGate = Completer<Video>();
+      await tester.tap(find.text('来源A —'));
+      await tester.pump();
+      expect(find.text('来源A 切换中…'), findsOneWidget);
+      expect(find.text('暴风 36集'), findsOneWidget);
+      repository.resolutionGate!.complete(
+        await repository.fetchDetail(
+          _sources[1],
+          const VideoRef(sourceId: 'sa', sourceVideoId: '9'),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('来源A 36集'), findsOneWidget);
+      expect(find.text('确认切换来源'), findsNothing);
+      // ignore: avoid_dynamic_calls
+      expect(pageState.selected, 4);
+      expect(find.text('暴风 36集'), findsOneWidget);
+    },
+  );
 
   testWidgets('a single-episode active source shows the 正片 label', (
     tester,
@@ -730,26 +824,11 @@ void main() {
     expect(tester.takeException(), isNull);
     expect(find.text('切换来源'), findsOneWidget);
 
-    // 第一次打开“全部来源”：点击来源A触发检测。
     await tester.tap(find.text('切换来源'));
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 100));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('来源A'));
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 100));
-
-    // 第二次打开：来源A已有候选，点击直接进入切换确认。
-    await tester.tap(find.text('切换来源'));
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 100));
-    await tester.tap(find.text('来源A'));
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 100));
-
-    expect(find.text('确认切换来源'), findsOneWidget);
-    await tester.tap(find.text('确认'));
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 100));
+    await tester.pumpAndSettle();
+    expect(find.text('确认切换来源'), findsNothing);
 
     // 切换成功后错误页恢复为正常内容，不触发空值异常。
     expect(tester.takeException(), isNull);
@@ -847,6 +926,41 @@ void main() {
     expect(find.text('第250集'), findsNothing);
   });
 
+  testWidgets(
+    'returning a changed playback source synchronizes detail and episode',
+    (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(390, 844);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(tester.view.resetPhysicalSize);
+      final platforms = _installPlayerPlatforms();
+      addTearDown(platforms.restore);
+      final repository = _FakeDetailRepository(activeEpisodes: 3);
+      final container = _playerAwareContainer(repository);
+      await container.read(vodSourceRegistryProvider.future);
+      addTearDown(container.dispose);
+      await _pumpDetailPage(tester, container);
+      await tester.pump();
+      await tester.tap(find.text('播放 第1集'));
+      await _pumpUntil(
+        tester,
+        () => find.byKey(const ValueKey('fake-video-0')).evaluate().isNotEmpty,
+        reason: 'player did not open',
+      );
+      final target = await repository.fetchDetail(
+        _sources[1],
+        const VideoRef(sourceId: 'sa', sourceVideoId: '9'),
+      );
+      Navigator.of(
+        tester.element(find.byType(PlayerPage)),
+      ).pop(PlayerExitResult(video: target, episode: target.episodes[2]));
+      await tester.pumpAndSettle();
+      expect(find.text('来源A 3集'), findsOneWidget);
+      expect(find.text('播放 第3集'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
   testWidgets('returning from the player highlights the played episode', (
     tester,
   ) async {
@@ -872,6 +986,7 @@ void main() {
       () => find.byKey(const ValueKey('fake-video-0')).evaluate().isNotEmpty,
       reason: 'player did not open from the detail page',
     );
+    await tester.pump(const Duration(milliseconds: 400));
 
     await tester.tap(
       find.descendant(
@@ -918,6 +1033,8 @@ void main() {
         _FakeDetailRepository(activeEpisodes: 250),
       );
       await container.read(vodSourceRegistryProvider.future);
+      // Model a previously opened source-health panel before playback exits.
+      await container.read(vodSourceHealthProvider.future);
       addTearDown(container.dispose);
       await _pumpDetailPage(tester, container);
       await tester.pump();
@@ -928,13 +1045,29 @@ void main() {
         () => find.byKey(const ValueKey('fake-video-0')).evaluate().isNotEmpty,
         reason: 'player did not open from the detail page',
       );
-      await tester.tap(find.byKey(const ValueKey('player-episode-menu')));
+      await _pumpUntil(
+        tester,
+        () =>
+            ModalRoute.of(
+              tester.element(find.byType(PlayerPage)),
+            )?.animation?.status ==
+            AnimationStatus.completed,
+        reason: 'player route transition did not finish',
+      );
+      final menuButton = find.byKey(const ValueKey('player-episode-menu'));
+      expect(menuButton.hitTestable(), findsOneWidget);
+      await tester.tap(menuButton);
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 300));
       await tester.scrollUntilVisible(
         find.text('第120集'),
         200,
-        scrollable: find.byType(Scrollable).last,
+        scrollable: find
+            .ancestor(
+              of: find.byType(PopupMenuItem<Episode>).first,
+              matching: find.byType(Scrollable),
+            )
+            .first,
       );
       await tester.tap(find.text('第120集'));
       await _pumpUntil(
@@ -942,9 +1075,21 @@ void main() {
         () => find.byKey(const ValueKey('fake-video-1')).evaluate().isNotEmpty,
         reason: 'player did not switch to episode 120',
       );
+      await _pumpUntil(
+        tester,
+        () =>
+            ModalRoute.of(tester.element(find.byType(PlayerPage)))?.isCurrent ==
+            true,
+        reason: 'episode popup did not close',
+      );
       await tester.tap(find.byKey(const ValueKey('fullscreen-back')));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 400));
+      await _pumpUntil(
+        tester,
+        () => find.byType(PlayerPage).evaluate().isEmpty,
+        reason: 'player return route did not finish',
+      );
       expect(find.byType(PlayerPage), findsNothing);
       expect(find.text('播放 第120集'), findsOneWidget);
       await _scrollDetailToBottom(tester);

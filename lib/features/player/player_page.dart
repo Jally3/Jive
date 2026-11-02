@@ -7,6 +7,8 @@ import 'package:http/http.dart' as http;
 import 'package:screen_brightness/screen_brightness.dart';
 import 'package:video_player/video_player.dart';
 import '../../app/theme.dart';
+import '../../data/network/diagnostic_http_client.dart';
+import '../../data/playback/trace/playback_trace_config.dart';
 import '../../data/playback/ad_filter.dart';
 import '../../data/cache/cache_manager.dart';
 import '../../data/cache/cache_providers.dart';
@@ -29,11 +31,17 @@ import '../../data/offline_progress_repository.dart';
 import '../../data/video_repository.dart';
 import '../../data/vod_source/vod_source_adapter.dart';
 import '../../data/vod_source/vod_source_registry.dart';
+import '../../data/vod_source/vod_source_health_service.dart';
 import '../../domain/playback_progress.dart';
 import '../../domain/playback_selection.dart';
 import '../../domain/playback_source.dart';
 import '../../domain/playback_status.dart';
 import '../../domain/video.dart';
+import '../../domain/player_exit_result.dart';
+import '../../domain/source_switch_failure.dart';
+import '../detail/detail_source_controller.dart';
+import '../detail/detail_more_sources_sheet.dart';
+import 'source_switch_episode.dart';
 import '../../domain/watch_record.dart';
 import '../../shared/app_toast.dart';
 import '../../shared/is_tv.dart';
@@ -65,6 +73,8 @@ part 'parts/player_episodes.dart';
 part 'parts/player_playback_commands.dart';
 part 'parts/player_gestures.dart';
 part 'parts/player_seek.dart';
+part 'parts/player_source_health.dart';
+part 'parts/player_source_switch.dart';
 
 class PlayerPage extends ConsumerStatefulWidget {
   const PlayerPage({
@@ -98,16 +108,21 @@ class _PlayerPageState extends PlayerStateBase
         PlayerEpisodeNavigation,
         PlayerPlaybackCommands,
         PlayerScreenGestures,
-        PlayerSeekCoordinator {
+        PlayerSeekCoordinator,
+        PlayerSourceHealth,
+        PlayerSourceSwitch {
   @override
   void initState() {
     super.initState();
+    _activeVideo = widget.video;
+    _lastSourcePosition = widget.resumePosition;
     ref.listenManual(playbackLoadingProvider(_loadingOwner), (_, _) {});
     _loadingController = ref.read(
       playbackLoadingProvider(_loadingOwner).notifier,
     );
     // Cache provider-backed dependencies while the ConsumerState is mounted.
     // dispose() must not access ref because its BuildContext is deactivated.
+    _sourceHealthService = ref.read(sourceHealthServiceProvider);
     historyRepository = ref.read(historyRepositoryProvider);
     offlineProgressRepository = ref.read(offlineProgressRepositoryProvider);
     screenAwakeController = ref.read(screenAwakeControllerProvider);
@@ -141,16 +156,7 @@ class _PlayerPageState extends PlayerStateBase
     ref.listenManual(isTvProvider, (_, next) {
       _isTv = next.maybeWhen(data: (value) => value, orElse: () => false);
     });
-    _skipPolicy =
-        ref.read(skipPolicyProvider(widget.video.globalId)).value ??
-        const SkipPolicy();
-    ref.listenManual(skipPolicyProvider(widget.video.globalId), (_, next) {
-      final policy = next.value;
-      if (policy == null || policy == _skipPolicy) return;
-      if (!mounted) return;
-      setState(() => _skipPolicy = policy);
-      _maybeSkipIntro();
-    });
+    _watchSkipPolicy(_activeVideo.globalId);
     WidgetsBinding.instance.addObserver(this);
     episode = widget.episode;
     _startupTrace = widget.startupTrace;
@@ -169,6 +175,9 @@ class _PlayerPageState extends PlayerStateBase
 
   @override
   void dispose() {
+    _cancelSourceAttempt(false);
+    _sourceController?.dispose();
+    _skipPolicySubscription?.close();
     _startupTrace?.cancel();
     setupGeneration++;
     _startupWatchdog?.cancel();
@@ -276,7 +285,7 @@ class _PlayerPageState extends PlayerStateBase
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Text(
-                          widget.video.title,
+                          _activeVideo.title,
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                         ),
@@ -299,9 +308,13 @@ class _PlayerPageState extends PlayerStateBase
                         child: SafeArea(
                           top: false,
                           child: PlayerInfoPanel(
-                            video: widget.video,
+                            video: _activeVideo,
                             current: episode,
-                            onEpisodeTap: (e) => unawaited(_switchEpisode(e)),
+                            onEpisodeTap: (e) {
+                              if (_sourceController?.switching != true) {
+                                unawaited(_switchEpisode(e));
+                              }
+                            },
                           ),
                         ),
                       ),
@@ -334,6 +347,8 @@ class _PlayerPageState extends PlayerStateBase
   @override
   Future<void> _saveAndPop() async {
     if (_savedBeforePop) return;
+    _sourceController?.cancelSwitch();
+    _cancelSourceAttempt(true);
     _savedBeforePop = true;
     try {
       await _save();
@@ -349,7 +364,9 @@ class _PlayerPageState extends PlayerStateBase
         ]),
       );
     }
-    Navigator.of(context).pop<Episode>(episode);
+    Navigator.of(context).pop<PlayerExitResult>(
+      PlayerExitResult(video: _activeVideo, episode: episode),
+    );
   }
 
   Widget _overlayBody() {
@@ -377,7 +394,7 @@ class _PlayerPageState extends PlayerStateBase
           PlayerTopBar(
             visible: controlsVisible && !_screenLocked,
             fullScreen: fullScreen,
-            title: '${widget.video.title} · ${episode.name}',
+            title: '${_activeVideo.title} · ${episode.name}',
             onShowControls: _showControls,
             isTv: _isTv,
             onBack: fullScreen
@@ -430,7 +447,12 @@ class _PlayerPageState extends PlayerStateBase
     return _player(portrait: true);
   }
 
-  Widget _error() => PlayerErrorView(message: errorMessage, onRetry: _retry);
+  Widget _error() => PlayerErrorView(
+    message: '当前视频播放失败，可切换来源或重新获取播放地址。',
+    onRetry: _retry,
+    onSwitchSource: widget.offlineOnly ? null : _showSourceSheet,
+    details: errorMessage,
+  );
 
   Widget _gestureIndicator({bool topBarVisible = false}) =>
       PlayerGestureIndicator(
@@ -454,7 +476,7 @@ class _PlayerPageState extends PlayerStateBase
           (task) =>
               _selection != null &&
               task.sourceId == _selection!.sourceId &&
-              task.sourceVideoId == widget.video.sourceVideoId &&
+              task.sourceVideoId == _video.sourceVideoId &&
               task.playbackLineIdentity == _selection!.playbackLineIdentity &&
               task.episodeIdentity == _selection!.episodeIdentity,
         )

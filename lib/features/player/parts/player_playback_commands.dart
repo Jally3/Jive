@@ -5,14 +5,15 @@ part of '../player_page.dart';
 mixin PlayerPlaybackCommands on PlayerStateBase {
   @override
   Future<void> _loadSkipPolicy() async {
+    final videoId = _video.globalId;
     try {
-      final policy = await ref.read(
-        skipPolicyProvider(widget.video.globalId).future,
-      );
-      if (mounted) _skipPolicy = policy;
+      if (!mounted || _video.globalId != videoId) return;
+      final policy = await ref.read(skipPolicyProvider(videoId).future);
+      if (mounted && _video.globalId == videoId) _skipPolicy = policy;
     } catch (_) {}
   }
 
+  @override
   void _maybeSkipIntro() {
     final current = controller;
     if (current == null ||

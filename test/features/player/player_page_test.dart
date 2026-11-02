@@ -20,6 +20,7 @@ import 'package:jive/data/download/download_providers.dart';
 import 'package:jive/data/download/download_task_manager.dart';
 import 'package:jive/data/playback/prefetch_policy.dart';
 import 'package:jive/data/playback/skip_policy.dart';
+import 'package:jive/data/vod_source/vod_source_health_service.dart';
 import 'package:jive/data/playback/trace/playback_startup_trace.dart';
 import 'package:jive/data/playback/trace/playback_trace_config.dart';
 import 'package:jive/data/history_repository.dart';
@@ -31,6 +32,8 @@ import 'package:jive/domain/playback_status.dart';
 import 'package:jive/domain/playback_selection.dart';
 import 'package:jive/features/settings/playback_trace/playback_trace_report.dart';
 import 'package:jive/domain/video.dart';
+import 'package:jive/domain/player_exit_result.dart';
+import 'package:jive/features/detail/detail_more_sources_sheet.dart';
 import 'package:jive/domain/vod_source.dart';
 import 'package:jive/domain/watch_record.dart';
 import 'package:jive/app/theme.dart';
@@ -210,11 +213,14 @@ class _FakeWakelockPlatform extends WakelockPlusPlatformInterface {
 }
 
 class _FakeHistoryRepository extends HistoryRepository {
+  final records = <WatchRecord>[];
   @override
   Future<List<WatchRecord>> load() async => const [];
 
   @override
-  Future<void> save(WatchRecord record) async {}
+  Future<void> save(WatchRecord record) async {
+    records.add(record);
+  }
 
   @override
   Future<void> remove(String globalId) async {}
@@ -229,6 +235,7 @@ class _FakeVideoRepository implements VideoRepository {
   final Video resolvedVideo;
   int resolveCalls = 0;
   final List<bool> refreshRequests = [];
+  final resolvedSources = <String>[];
   Completer<Video>? resolutionGate;
 
   @override
@@ -256,6 +263,7 @@ class _FakeVideoRepository implements VideoRepository {
     bool forceRefresh = false,
   }) async {
     resolveCalls++;
+    resolvedSources.add(source.id);
     refreshRequests.add(forceRefresh);
     if (resolutionGate != null) return resolutionGate!.future;
     return resolvedVideo;
@@ -268,6 +276,24 @@ final _testSource = VodSource(
   baseUri: Uri.parse('https://api.example.com/api.php/provide/vod'),
   adapterType: 'mac_cms_v10',
 );
+
+final _backupSource = VodSource(
+  id: 'backup',
+  name: '备用源',
+  baseUri: Uri.parse('https://backup.example.com/api'),
+  adapterType: 'mac_cms_v10',
+);
+
+class _SwitchRepository extends _FakeVideoRepository {
+  _SwitchRepository(super.resolvedVideo);
+  @override
+  Future<VideoPage> fetchPage(
+    VodSource source, {
+    int page = 1,
+    int? categoryId,
+    String? keyword,
+  }) async => VideoPage(items: [resolvedVideo], page: 1, pageCount: 1);
+}
 
 Video _playableVideo(String url) {
   final episode = Episode(
@@ -328,6 +354,7 @@ Future<ProviderContainer> _pumpPlayerPage(
   Duration resumePosition = Duration.zero,
   double textScale = 1,
   bool isTv = false,
+  bool offlineOnly = false,
   ThemeData? theme,
   Map<String, Duration> episodeResumePositions = const {},
   PlaybackStartupTrace? startupTrace,
@@ -379,6 +406,7 @@ Future<ProviderContainer> _pumpPlayerPage(
           resumePosition: resumePosition,
           episodeResumePositions: episodeResumePositions,
           startupTrace: startupTrace,
+          offlineOnly: offlineOnly,
         ),
       ),
     ),
@@ -1958,6 +1986,296 @@ void main() {
     await _unmountPlayerPage(tester);
   });
 
+  for (final outcome in [
+    'success',
+    'missing',
+    'failure',
+    'cancel',
+    'timeout',
+    'background',
+  ]) {
+    testWidgets(
+      'failure source switching $outcome preserves identity and current episode',
+      (tester) async {
+        final old = _playableSeries('https://old.example.com');
+        tester.view.physicalSize = const Size(390, 844);
+        tester.view.devicePixelRatio = 1;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+        final backup = _playableSeries(
+          'https://backup.example.com',
+          count: outcome == 'missing' ? 1 : 3,
+        );
+        final target = Video(
+          id: 'new',
+          title: backup.title,
+          sourceId: 'backup',
+          sourceVideoId: 'new',
+          episodes: backup.episodes,
+          playbackLines: backup.playbackLines,
+        );
+        final repository = _SwitchRepository(target);
+        final container = await _pumpPlayerPage(
+          tester,
+          video: old,
+          episode: old.episodes[2],
+          resumePosition: const Duration(seconds: 90),
+          repository: repository,
+          registry: VodSourceRegistry([_testSource, _backupSource], const {}),
+        );
+        await _pumpUntil(
+          tester,
+          () =>
+              find.byKey(const ValueKey('fake-video-0')).evaluate().isNotEmpty,
+        );
+        videoPlatform.emitError(0);
+        await _pumpUntil(
+          tester,
+          () => find.text('重新获取并重试').evaluate().isNotEmpty,
+        );
+        expect(find.text('切换来源'), findsOneWidget);
+        await container.read(skipPolicyProvider(target.globalId).future);
+        await container
+            .read(skipPolicyProvider(target.globalId).notifier)
+            .setIntroSeconds(12);
+        await tester.tap(find.text('切换来源'));
+        await tester.pumpAndSettle();
+        if (outcome == 'failure') {
+          videoPlatform.initializationPlan = [_InitializationResult.failure];
+        }
+        await tester.tap(find.text('备用源'));
+        if (outcome == 'missing' || outcome == 'failure') {
+          await _pumpUntil(
+            tester,
+            () => find
+                .textContaining(outcome == 'missing' ? '缺少当前集' : '目标来源播放失败')
+                .evaluate()
+                .isNotEmpty,
+          );
+          expect(find.byType(DetailMoreSourcesSheet), findsOneWidget);
+          expect(
+            tester
+                .widget<PlayerInfoPanel>(find.byType(PlayerInfoPanel))
+                .video
+                .sourceId,
+            old.sourceId,
+          );
+          expect(
+            (container.read(historyRepositoryProvider)
+                    as _FakeHistoryRepository)
+                .records
+                .where((r) => r.video.sourceId == 'backup'),
+            isEmpty,
+          );
+          await tester.tap(find.byTooltip('关闭来源列表'));
+          await tester.pumpAndSettle();
+        } else {
+          await _pumpUntil(
+            tester,
+            () =>
+                videoPlatform.dataSources.length == 2 &&
+                videoPlatform.playing[1] == true,
+          );
+          expect(
+            (container.read(historyRepositoryProvider)
+                    as _FakeHistoryRepository)
+                .records
+                .where((r) => r.video.sourceId == 'backup'),
+            isEmpty,
+          );
+          if (outcome == 'background') {
+            WidgetsBinding.instance.handleAppLifecycleStateChanged(
+              AppLifecycleState.paused,
+            );
+            await tester.pump();
+            WidgetsBinding.instance.handleAppLifecycleStateChanged(
+              AppLifecycleState.resumed,
+            );
+            await tester.pump();
+            await tester.tap(find.byTooltip('关闭来源列表'));
+            await tester.pumpAndSettle();
+            expect(
+              tester
+                  .widget<PlayerInfoPanel>(find.byType(PlayerInfoPanel))
+                  .video
+                  .sourceId,
+              old.sourceId,
+            );
+          } else if (outcome == 'timeout') {
+            await tester.pump(const Duration(seconds: 9));
+            await tester.pump();
+            expect(find.textContaining('起播超时'), findsOneWidget);
+            expect(
+              container
+                  .read(sourceHealthServiceProvider)
+                  .stateFor(_backupSource, SourceCapability.playback)
+                  .lastResult
+                  ?.outcome,
+              SourceHealthOutcome.failure,
+            );
+            expect(
+              tester
+                  .widget<PlayerInfoPanel>(find.byType(PlayerInfoPanel))
+                  .video
+                  .sourceId,
+              old.sourceId,
+            );
+            expect(
+              (container.read(historyRepositoryProvider)
+                      as _FakeHistoryRepository)
+                  .records
+                  .where((r) => r.video.sourceId == 'backup'),
+              isEmpty,
+            );
+            await tester.tap(find.byTooltip('关闭来源列表'));
+            await tester.pumpAndSettle();
+          } else if (outcome == 'cancel') {
+            await tester.tap(find.byTooltip('关闭来源列表'));
+            await tester.pumpAndSettle();
+            expect(
+              tester
+                  .widget<PlayerInfoPanel>(find.byType(PlayerInfoPanel))
+                  .video
+                  .sourceId,
+              old.sourceId,
+            );
+          } else {
+            await tester.pump(const Duration(milliseconds: 100));
+            videoPlatform.positions[1] = const Duration(seconds: 86);
+            await _pumpUntil(
+              tester,
+              () => find.byType(DetailMoreSourcesSheet).evaluate().isEmpty,
+            );
+            final panel = tester.widget<PlayerInfoPanel>(
+              find.byType(PlayerInfoPanel),
+            );
+            expect(panel.video.sourceId, 'backup');
+            expect(panel.current.name, '第3集');
+            expect(find.textContaining('12秒'), findsWidgets);
+            expect(
+              videoPlatform.seekPositions,
+              contains(const Duration(seconds: 85)),
+            );
+            expect(
+              (container.read(historyRepositoryProvider)
+                      as _FakeHistoryRepository)
+                  .records
+                  .last
+                  .video
+                  .sourceId,
+              'backup',
+            );
+            await tester.tap(find.widgetWithText(ChoiceChip, '第2集'));
+            await _pumpUntil(
+              tester,
+              () => find
+                  .byKey(const ValueKey('fake-video-2'))
+                  .evaluate()
+                  .isNotEmpty,
+            );
+            expect(
+              videoPlatform.dataSources.last.uri,
+              'https://backup.example.com/2.mp4',
+            );
+            videoPlatform.emitError(2);
+            await _pumpUntil(
+              tester,
+              () => find.text('重新获取并重试').evaluate().isNotEmpty,
+            );
+            await tester.tap(find.text('重新获取并重试'));
+            await _pumpUntil(
+              tester,
+              () => repository.refreshRequests.contains(true),
+            );
+            expect(repository.resolvedSources.last, 'backup');
+          }
+        }
+        expect(tester.takeException(), isNull);
+        await _unmountPlayerPage(tester);
+      },
+    );
+  }
+
+  testWidgets(
+    'failed next episode starts a replacement source without the prior episode position',
+    (tester) async {
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      final old = _playableSeries('https://old.example.com');
+      final backup = _playableSeries('https://backup.example.com');
+      final target = Video(
+        id: 'new',
+        title: backup.title,
+        sourceId: 'backup',
+        episodes: backup.episodes,
+        playbackLines: backup.playbackLines,
+      );
+      await _pumpPlayerPage(
+        tester,
+        video: old,
+        resumePosition: const Duration(seconds: 90),
+        repository: _SwitchRepository(target),
+        registry: VodSourceRegistry([_testSource, _backupSource], const {}),
+      );
+      await _pumpUntil(
+        tester,
+        () => find.byKey(const ValueKey('fake-video-0')).evaluate().isNotEmpty,
+      );
+      videoPlatform.initializationPlan = [_InitializationResult.failure];
+      await tester.tap(find.widgetWithText(ChoiceChip, '第2集'));
+      await _pumpUntil(
+        tester,
+        () => find.text('重新获取并重试').evaluate().isNotEmpty,
+      );
+      await tester.tap(find.text('切换来源'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('备用源'));
+      await _pumpUntil(tester, () => videoPlatform.playing[2] == true);
+      await tester.pump(const Duration(milliseconds: 100));
+      videoPlatform.positions[2] = const Duration(seconds: 86);
+      await _pumpUntil(
+        tester,
+        () => find.byType(DetailMoreSourcesSheet).evaluate().isEmpty,
+      );
+      expect(
+        tester
+            .widget<PlayerInfoPanel>(find.byType(PlayerInfoPanel))
+            .current
+            .name,
+        '第2集',
+      );
+      expect(
+        videoPlatform.seekPositions,
+        isNot(contains(const Duration(seconds: 85))),
+      );
+      await _unmountPlayerPage(tester);
+    },
+  );
+
+  testWidgets('offline failure does not expose an online source switch', (
+    tester,
+  ) async {
+    videoPlatform.initializationPlan = [_InitializationResult.failure];
+    const video = Video(
+      id: 'legacy-offline',
+      title: '离线视频',
+      episodes: [
+        Episode(id: '1', name: '第1集', url: 'https://offline.example.com/1.mp4'),
+      ],
+    );
+    await _pumpPlayerPage(
+      tester,
+      video: video,
+      repository: _FakeVideoRepository(video),
+      offlineOnly: true,
+    );
+    await _pumpUntil(tester, () => find.text('重新获取并重试').evaluate().isNotEmpty);
+    expect(find.text('切换来源'), findsNothing);
+    await _unmountPlayerPage(tester);
+  });
+
   testWidgets('landscape loading and error states keep a visible back button', (
     tester,
   ) async {
@@ -2651,7 +2969,7 @@ void main() {
       _InitializationResult.success,
     ];
     final video = _playableSeries('https://old.example.com');
-    Episode? popped;
+    PlayerExitResult? popped;
     final container = ProviderContainer(
       overrides: [
         videoRepositoryProvider.overrideWithValue(_FakeVideoRepository(video)),
@@ -2675,7 +2993,7 @@ void main() {
             builder: (context) => Scaffold(
               body: TextButton(
                 onPressed: () async {
-                  popped = await Navigator.of(context).push<Episode>(
+                  popped = await Navigator.of(context).push<PlayerExitResult>(
                     MaterialPageRoute(
                       builder: (_) => PlayerPage(
                         video: video,
@@ -2699,6 +3017,7 @@ void main() {
       () => find.byKey(const ValueKey('fake-video-0')).evaluate().isNotEmpty,
       reason: 'player did not finish initialization',
     );
+    await tester.pump(const Duration(milliseconds: 400));
 
     await tester.tap(find.widgetWithText(ChoiceChip, '第3集'));
     await _pumpUntil(
@@ -2710,8 +3029,8 @@ void main() {
     await tester.pump();
     await tester.pump();
 
-    expect(popped?.name, '第3集');
-    expect(popped?.identity, 'episode:3');
+    expect(popped?.episode.name, '第3集');
+    expect(popped?.episode.identity, 'episode:3');
     expect(find.text('open-player'), findsOneWidget);
   });
 
@@ -2721,7 +3040,7 @@ void main() {
     addTearDown(tester.view.resetDevicePixelRatio);
     addTearDown(tester.view.resetPhysicalSize);
     final video = _playableSeries('https://old.example.com');
-    Episode? popped;
+    PlayerExitResult? popped;
     final container = ProviderContainer(
       overrides: [
         videoRepositoryProvider.overrideWithValue(_FakeVideoRepository(video)),
@@ -2745,7 +3064,7 @@ void main() {
             builder: (context) => Scaffold(
               body: TextButton(
                 onPressed: () async {
-                  popped = await Navigator.of(context).push<Episode>(
+                  popped = await Navigator.of(context).push<PlayerExitResult>(
                     MaterialPageRoute(
                       builder: (_) =>
                           PlayerPage(video: video, episode: video.episodes[1]),
@@ -2771,7 +3090,7 @@ void main() {
     await tester.pump();
     await tester.pump();
 
-    expect(popped?.name, '第2集');
+    expect(popped?.episode.name, '第2集');
     expect(find.text('open-player'), findsOneWidget);
   });
 
@@ -2968,6 +3287,98 @@ void main() {
     expect(find.byTooltip('铺满'), findsNothing);
     expect(find.byTooltip('适应'), findsNothing);
     expect(find.byIcon(Icons.fullscreen_exit), findsOneWidget);
+    await _unmountPlayerPage(tester);
+  });
+
+  testWidgets(
+    'online playback reports progress separately from search health',
+    (tester) async {
+      final video = _playableVideo('https://old.example.com/1.mp4');
+      final container = await _pumpPlayerPage(
+        tester,
+        video: video,
+        repository: _FakeVideoRepository(video),
+      );
+      await _pumpUntil(
+        tester,
+        () => find.byKey(const ValueKey('fake-video-0')).evaluate().isNotEmpty,
+      );
+      final health = container.read(sourceHealthServiceProvider);
+      await health.ready;
+      for (var tick = 1; tick <= 12; tick++) {
+        videoPlatform.positions[videoPlatform.lastPlayerId] = Duration(
+          milliseconds: 500 * tick,
+        );
+        await tester.pump(const Duration(milliseconds: 500));
+        await tester.pump();
+      }
+      expect(
+        health
+            .stateFor(_testSource, SourceCapability.playback)
+            .lastResult
+            ?.outcome,
+        SourceHealthOutcome.success,
+      );
+      expect(
+        health.stateFor(_testSource, SourceCapability.search).status,
+        SourceHealthStatus.unknown,
+      );
+      await _unmountPlayerPage(tester);
+    },
+  );
+
+  testWidgets(
+    'failed initialization records playback failure without affecting search',
+    (tester) async {
+      videoPlatform.initializationPlan = [_InitializationResult.failure];
+      final video = _playableVideo('https://old.example.com/1.mp4');
+      final container = await _pumpPlayerPage(
+        tester,
+        video: video,
+        repository: _FakeVideoRepository(video),
+      );
+      await _pumpUntil(
+        tester,
+        () => find.text('重新获取并重试').evaluate().isNotEmpty,
+      );
+      final health = container.read(sourceHealthServiceProvider);
+      expect(
+        health
+            .stateFor(_testSource, SourceCapability.playback)
+            .lastResult
+            ?.outcome,
+        SourceHealthOutcome.failure,
+      );
+      expect(
+        health.stateFor(_testSource, SourceCapability.search).status,
+        SourceHealthStatus.unknown,
+      );
+      await _unmountPlayerPage(tester);
+    },
+  );
+
+  testWidgets('completion while backgrounded never starts the next episode', (
+    tester,
+  ) async {
+    final video = _playableSeries('https://old.example.com');
+    await _pumpPlayerPage(
+      tester,
+      video: video,
+      repository: _FakeVideoRepository(video),
+    );
+    await _pumpUntil(
+      tester,
+      () => find.byKey(const ValueKey('fake-video-0')).evaluate().isNotEmpty,
+    );
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+    await tester.pump();
+    videoPlatform.emitCompleted(videoPlatform.lastPlayerId);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(videoPlatform.dataSources, hasLength(1));
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pump();
+    expect(videoPlatform.dataSources, hasLength(1));
     await _unmountPlayerPage(tester);
   });
 

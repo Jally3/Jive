@@ -284,14 +284,18 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
+      await tester.pump(const Duration(milliseconds: 250));
+      await tester.pump();
       expect(
-        tester.getTopLeft(_text('Delta')).dy,
-        lessThan(tester.getTopLeft(_text('Alpha')).dy),
+        tester.getTopLeft(_text('Alpha')).dy,
+        lessThan(tester.getTopLeft(_text('Delta')).dy),
       );
       await container
           .read(vodSourceCustomizationsProvider.notifier)
           .togglePinned('b');
       await tester.pumpAndSettle();
+      await tester.pump(const Duration(milliseconds: 250));
+      await tester.pump();
       expect(
         tester.getTopLeft(_text('Beta')).dy,
         lessThan(tester.getTopLeft(_text('Delta')).dy),
@@ -300,6 +304,8 @@ void main() {
           .read(vodSourceCustomizationsProvider.notifier)
           .togglePinned('d');
       await tester.pumpAndSettle();
+      await tester.pump(const Duration(milliseconds: 250));
+      await tester.pump();
       expect(
         tester.getTopLeft(_text('Alpha')).dy,
         lessThan(tester.getTopLeft(_text('Delta')).dy),
@@ -308,6 +314,8 @@ void main() {
           .read(vodSourceCustomizationsProvider.notifier)
           .toggleDemoted('c');
       await tester.pumpAndSettle();
+      await tester.pump(const Duration(milliseconds: 250));
+      await tester.pump();
       expect(
         tester.getTopLeft(_text('Gamma')).dy,
         greaterThan(tester.getTopLeft(_text('Delta')).dy),

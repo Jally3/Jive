@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:jive/data/video_repository.dart';
@@ -50,6 +51,110 @@ class _Repository implements VideoRepository {
 void main() {
   setUp(() => SharedPreferences.setMockInitialValues({}));
 
+  testWidgets('health completion during widget disposal is safe', (
+    tester,
+  ) async {
+    final container = ProviderContainer();
+    addTearDown(container.dispose);
+    await container.read(vodSourceHealthProvider.future);
+    final service = container.read(sourceHealthServiceProvider);
+    final operation = service.beginOperation(
+      _source,
+      SourceCapability.playback,
+    );
+    Widget tree(bool visible) => UncontrolledProviderScope(
+      container: container,
+      child: MaterialApp(
+        home: Consumer(
+          builder: (context, ref, _) {
+            ref.watch(vodSourceHealthProvider);
+            return visible
+                ? _CompleteOnDispose(
+                    onDispose: () => service.completeOperation(
+                      operation,
+                      SourceHealthOutcome.neutral,
+                    ),
+                  )
+                : const SizedBox.shrink();
+          },
+        ),
+      ),
+    );
+    await tester.pumpWidget(tree(true));
+    await tester.pumpWidget(tree(false));
+    await tester.pump();
+    expect(tester.takeException(), isNull);
+    expect(operation.completed, isTrue);
+    expect(
+      service
+          .stateFor(_source, SourceCapability.playback)
+          .samples
+          .single
+          .outcome,
+      SourceHealthOutcome.neutral,
+    );
+  });
+
+  test(
+    'service-only changes do not republish unchanged provider state',
+    () async {
+      final container = ProviderContainer();
+      addTearDown(container.dispose);
+      await container.read(vodSourceHealthProvider.future);
+      final service = container.read(sourceHealthServiceProvider);
+      var publications = 0;
+      container.listen(vodSourceHealthProvider, (_, _) => publications++);
+      service.updateNetwork('wifi');
+      service.updateNetwork('cellular');
+      await Future<void>.delayed(Duration.zero);
+      expect(publications, 0);
+    },
+  );
+
+  test(
+    'unsaved changes publish once after synchronous service notifications',
+    () async {
+      SharedPreferences.setMockInitialValues({
+        SourceHealthService.storageKey: jsonEncode({'schemaVersion': 99}),
+      });
+      final container = ProviderContainer();
+      addTearDown(container.dispose);
+      await container.read(vodSourceHealthProvider.future);
+      final service = container.read(sourceHealthServiceProvider);
+      var publications = 0;
+      container.listen(vodSourceHealthProvider, (_, _) => publications++);
+      final first = service.flush();
+      final second = service.flush();
+      expect(
+        container.read(vodSourceHealthProvider).requireValue.unsaved,
+        isFalse,
+      );
+      await Future.wait([first, second]);
+      await Future<void>.delayed(Duration.zero);
+      expect(
+        container.read(vodSourceHealthProvider).requireValue.unsaved,
+        isTrue,
+      );
+      expect(publications, 1);
+    },
+  );
+
+  test('disposing provider invalidates pending health projection', () async {
+    SharedPreferences.setMockInitialValues({
+      SourceHealthService.storageKey: jsonEncode({'schemaVersion': 99}),
+    });
+    final container = ProviderContainer();
+    await container.read(vodSourceHealthProvider.future);
+    final service = container.read(sourceHealthServiceProvider);
+    var publications = 0;
+    container.listen(vodSourceHealthProvider, (_, _) => publications++);
+    final flush = service.flush();
+    container.dispose();
+    await flush;
+    await Future<void>.delayed(Duration.zero);
+    expect(publications, 0);
+  });
+
   test(
     'batch checks share a two-request queue and cancelling pending creates no samples',
     () async {
@@ -89,6 +194,35 @@ void main() {
             .samples,
         isEmpty,
       );
+    },
+  );
+
+  test(
+    'provider disposal releases queued checks without starting them',
+    () async {
+      final repository = _Repository();
+      final container = ProviderContainer(
+        overrides: [videoRepositoryProvider.overrideWithValue(repository)],
+      );
+      await container.read(vodSourceHealthProvider.future);
+      final notifier = container.read(vodSourceHealthProvider.notifier);
+      final batch = notifier.checkAll([
+        for (var i = 0; i < 5; i++)
+          VodSource(
+            id: 'queued-$i',
+            name: 'Source $i',
+            baseUri: _source.baseUri,
+            adapterType: _source.adapterType,
+          ),
+      ]);
+      await Future<void>.delayed(Duration.zero);
+      expect(repository.calls, 2);
+      container.dispose();
+      repository.pending.complete(
+        const VideoPage(items: [], page: 1, pageCount: 1),
+      );
+      await batch.timeout(const Duration(seconds: 1));
+      expect(repository.calls, 2);
     },
   );
 
@@ -219,4 +353,21 @@ class _FailingPreferences implements SharedPreferences {
 
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+class _CompleteOnDispose extends StatefulWidget {
+  const _CompleteOnDispose({required this.onDispose});
+  final VoidCallback onDispose;
+  @override
+  State<_CompleteOnDispose> createState() => _CompleteOnDisposeState();
+}
+
+class _CompleteOnDisposeState extends State<_CompleteOnDispose> {
+  @override
+  Widget build(BuildContext context) => const SizedBox.shrink();
+  @override
+  void dispose() {
+    widget.onDispose();
+    super.dispose();
+  }
 }

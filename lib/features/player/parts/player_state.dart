@@ -46,12 +46,17 @@ abstract class PlayerStateBase extends ConsumerState<PlayerPage>
   Future<void> _togglePlayback();
   Future<void> _resumePlayback([VideoPlayerController? target]);
   void _skipOutro();
+  void _maybeSkipIntro();
   void _queueVolumeChange(double value);
   Future<void> _queuePlaybackSpeedChange(
     VideoPlayerController current,
     double speed, {
     required bool updateBaseSpeed,
   });
+
+  Future<void> _beginPlaybackHealth();
+  void _observePlaybackHealth(VideoPlayerValue value);
+  void _finishPlaybackHealth({bool failed = false});
 
   // ── 屏幕手势（player_gestures.dart）─────────────────────────────
   void _stopSpeedBoost(VideoPlayerController? current);
@@ -63,6 +68,18 @@ abstract class PlayerStateBase extends ConsumerState<PlayerPage>
   final Object screenAwakeOwner = Object();
   VideoPlayerController? controller;
   late Episode episode;
+  late Video _activeVideo;
+  Video? _pendingVideo;
+  Video get _video => _pendingVideo ?? _activeVideo;
+  Duration _lastSourcePosition = Duration.zero;
+  DetailSourceController? _sourceController;
+  int _sourceSwitchIntent = 0;
+  _SourceSwitchSnapshot? _sourceSnapshot;
+  Completer<bool>? _sourceStart;
+  Duration? _sourceStartPosition;
+  ProviderSubscription<AsyncValue<SkipPolicy>>? _skipPolicySubscription;
+  void _cancelSourceAttempt(bool rebuild);
+  Duration get _sourcePosition;
   PlaybackSelection? _selection;
   int setupGeneration = 0;
   PlaybackSession? _activeSession;
@@ -167,11 +184,14 @@ abstract class PlayerStateBase extends ConsumerState<PlayerPage>
   bool _cleanCacheOnExit = false;
   Set<String> _downloadedEpisodeKeys = const {};
 
+  late final SourceHealthService _sourceHealthService;
+  SourceHealthOperation? _playbackHealthOperation;
+  Duration _healthLastPosition = Duration.zero;
+  double _healthPlayedSeconds = 0;
+  bool _healthWasPlaying = false;
+
   SkipPolicy _skipPolicy = const SkipPolicy();
   bool _introSkipped = false;
   bool _outroSkipped = false;
-
-  /// 本集起播/续播的目标位置（广告过滤后时间轴）。片头是否跳过看它，
-  /// 不看起播瞬间可能仍为 0 的 native position。
   Duration _introDecisionPosition = Duration.zero;
 }

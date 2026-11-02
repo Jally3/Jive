@@ -32,6 +32,30 @@ void main() {
     await proxy.close();
   });
 
+  for (final cached in [false, true]) {
+    test('network evidence excludes cached bytes (cached=$cached)', () async {
+      final client = MockClient((_) async => http.Response('bytes', 200));
+      final route = ProxySessionRoute(
+        token: _token,
+        proxyManifest: '#EXTM3U',
+        resources: {_segmentId: Uri.parse('https://origin.example.com/1.ts')},
+        extByResourceId: {_segmentId: 'ts'},
+        sessionHeaders: const {},
+        client: client,
+        fetcher: _EvidenceFetcher(client, cached),
+      );
+      proxy.register(route);
+      final local = http.Client();
+      addTearDown(local.close);
+      await local.get(
+        Uri.parse(
+          'http://127.0.0.1:${proxy.port}/play/$_token/res/$_segmentId',
+        ),
+      );
+      expect(route.hasNetworkBytes, !cached);
+    });
+  }
+
   test('close during bind closes the server once bind completes', () async {
     await proxy.close();
     final bindEntered = Completer<void>();
@@ -354,5 +378,27 @@ void main() {
       expect(response.statusCode, 200);
       expect(response.body, 'segment-bytes-123');
     },
+  );
+}
+
+class _EvidenceFetcher extends ResourceFetcher {
+  _EvidenceFetcher(http.Client client, this.cached)
+    : super(client: client, sessionHeaders: const {});
+  final bool cached;
+  @override
+  Future<CacheFetchResult> fetch({
+    String method = 'GET',
+    required Uri origin,
+    required String resourceId,
+    required String ext,
+    Map<String, String>? downstreamHeaders,
+    bool background = false,
+    bool streamRangeMiss = false,
+    ResourceTraceEventCallback? trace,
+  }) async => CacheFetchResult(
+    statusCode: 200,
+    headers: const {},
+    body: Stream.value([1, 2, 3]),
+    fromCache: cached,
   );
 }
