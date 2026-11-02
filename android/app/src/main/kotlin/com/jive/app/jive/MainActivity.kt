@@ -6,17 +6,33 @@ import android.os.Build
 import android.os.Bundle
 import android.os.StatFs
 import android.os.storage.StorageManager
+import android.util.Log
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
+import io.flutter.embedding.engine.FlutterShellArgs
+import io.flutter.plugins.videoplayer.VideoPlayerPlugin
 import io.flutter.plugin.common.MethodChannel
 
 class MainActivity : FlutterActivity() {
+    private lateinit var playbackCompatibility: PlaybackCompatibility
+
+    override fun getFlutterShellArgs(): FlutterShellArgs {
+        val args = super.getFlutterShellArgs()
+        if (playbackCompatibility.active) {
+            args.remove(FlutterShellArgs.ARG_ENABLE_IMPELLER)
+            args.add(FlutterShellArgs.ARG_DISABLE_IMPELLER)
+        }
+        return args
+    }
     private val isTelevision: Boolean
         get() =
             resources.configuration.uiMode and Configuration.UI_MODE_TYPE_MASK ==
                 Configuration.UI_MODE_TYPE_TELEVISION
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        playbackCompatibility = PlaybackCompatibility(this)
+        VideoPlayerPlugin.setSurfaceTextureCompatibilityEnabled(playbackCompatibility.active)
+        Log.i("JivePlaybackCompatibility", "SurfaceTexture=${playbackCompatibility.active}")
         super.onCreate(savedInstanceState)
         // 电视无方向传感器且面板固定横屏，避免任何页面请求竖屏导致旋转黑边。
         if (isTelevision) {
@@ -26,6 +42,8 @@ class MainActivity : FlutterActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "jive/playback_compatibility")
+            .setMethodCallHandler(playbackCompatibility::handle)
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "jive/device")
             .setMethodCallHandler { call, result ->
                 if (call.method == "isTelevision") {

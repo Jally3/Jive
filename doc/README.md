@@ -23,6 +23,7 @@ doc/
 ├── design/
 │   └── DESIGN_SYSTEM.md                      # 夜幕影院设计规范
 ├── player/
+│   ├── ANDROID_DEVICE_DEBUG.md             # 安卓真机来源/播放失败日志开关、抓取步骤与分类说明
 │   ├── PLAYER_GESTURES_AND_ORIENTATION_REQUIREMENTS.md # 双侧长按二倍速与横屏自动翻转需求
 │   ├── PLAYER_GESTURES_AND_ORIENTATION_IMPLEMENTATION.md # 实施计划、验证与待真机验收记录
 │   ├── SKIP_SEGMENTS_USABILITY_REQUIREMENTS.md # 当前位置标记、跳过撤销与自动连播开关需求
@@ -158,3 +159,5 @@ doc/
 ### [`archive/vod-source/`](archive/vod-source/) — 多源切换（客户端侧已完成）
 
 - [`VOD_SOURCE_SWITCH_PRD_AND_PLAN.md`](archive/vod-source/VOD_SOURCE_SWITCH_PRD_AND_PLAN.md) — 全局浏览源、搜索备用源探测、详情页切源、Adapter 抽象；后端演进由 [`backend/BACKEND_TECHNICAL_REQUIREMENTS.md`](backend/BACKEND_TECHNICAL_REQUIREMENTS.md) 接管
+
+- [`player/ANDROID_PLAYBACK_COMPATIBILITY_PLAN.md`](player/ANDROID_PLAYBACK_COMPATIBILITY_PLAN.md)：Android 自动/兼容/标准视频输出模式、精确设备适配、确认重启与同集续播实施记录。

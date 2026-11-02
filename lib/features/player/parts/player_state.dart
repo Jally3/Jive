@@ -78,6 +78,7 @@ abstract class PlayerStateBase extends ConsumerState<PlayerPage>
   Video? _pendingVideo;
   Video get _video => _pendingVideo ?? _activeVideo;
   Duration _lastSourcePosition = Duration.zero;
+  bool _compatibilityCandidate = false;
   DetailSourceController? _sourceController;
   int _sourceSwitchIntent = 0;
   _SourceSwitchSnapshot? _sourceSnapshot;

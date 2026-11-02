@@ -10,25 +10,33 @@ class PlayerErrorView extends StatelessWidget {
     required this.onRetry,
     this.onSwitchSource,
     this.details,
+    this.onEnableCompatibility,
   });
 
   final String message;
   final VoidCallback onRetry;
   final VoidCallback? onSwitchSource;
   final String? details;
+  final VoidCallback? onEnableCompatibility;
 
   @override
   Widget build(BuildContext context) {
     return SingleChildScrollView(
       child: Padding(
-        padding: const EdgeInsets.all(24),
+        padding: EdgeInsets.all(onEnableCompatibility == null ? 24 : 12),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            const Icon(Icons.error_outline, color: AppColors.error, size: 48),
-            const SizedBox(height: 12),
+            if (onEnableCompatibility == null) ...[
+              const Icon(Icons.error_outline, color: AppColors.error, size: 48),
+              const SizedBox(height: 12),
+            ],
             Text(
-              onSwitchSource == null ? (details ?? message) : message,
+              onEnableCompatibility != null
+                  ? '视频初始化失败，可尝试兼容模式。'
+                  : onSwitchSource == null
+                  ? (details ?? message)
+                  : message,
               textAlign: TextAlign.center,
             ),
             const SizedBox(height: 16),
@@ -37,6 +45,12 @@ class PlayerErrorView extends StatelessWidget {
               runSpacing: 8,
               alignment: WrapAlignment.center,
               children: [
+                if (onEnableCompatibility != null)
+                  OutlinedButton.icon(
+                    onPressed: onEnableCompatibility,
+                    icon: const Icon(Icons.video_settings_outlined),
+                    label: const Text('尝试兼容模式'),
+                  ),
                 if (onSwitchSource != null)
                   FilledButton.icon(
                     onPressed: onSwitchSource,

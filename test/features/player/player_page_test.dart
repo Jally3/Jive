@@ -19,6 +19,7 @@ import 'package:jive/data/cache/content_key.dart';
 import 'package:jive/data/download/download_providers.dart';
 import 'package:jive/data/download/download_task_manager.dart';
 import 'package:jive/data/playback/prefetch_policy.dart';
+import 'package:jive/data/playback/playback_compatibility.dart';
 import 'package:jive/data/playback/skip_policy.dart';
 import 'package:jive/data/vod_source/vod_source_health_service.dart';
 import 'package:jive/data/playback/trace/playback_startup_trace.dart';
@@ -80,6 +81,7 @@ class _FakeVideoPlayerPlatform extends VideoPlayerPlatform {
   Duration Function(Duration requested)? seekLanding;
   Completer<void>? seekGate;
   bool rejectBoost = false;
+  String playbackErrorMessage = 'fake playback failure';
   Completer<void>? speedGate;
   int _nextPlayerId = 0;
 
@@ -110,7 +112,7 @@ class _FakeVideoPlayerPlatform extends VideoPlayerPlatform {
 
   void emitError(int playerId) {
     _streams[playerId]!.addError(
-      PlatformException(code: 'VideoError', message: 'fake playback failure'),
+      PlatformException(code: 'VideoError', message: playbackErrorMessage),
     );
   }
 
@@ -367,6 +369,9 @@ Future<ProviderContainer> _pumpPlayerPage(
 }) async {
   final container = ProviderContainer(
     overrides: [
+      playbackCompatibilityServiceProvider.overrideWithValue(
+        const PlaybackCompatibilityService(isAndroid: true),
+      ),
       videoRepositoryProvider.overrideWithValue(repository),
       historyRepositoryProvider.overrideWithValue(_FakeHistoryRepository()),
       vodSourceRegistryProvider.overrideWith(
@@ -501,6 +506,57 @@ void main() {
     WakelockPlusPlatformInterface.instance = originalWakelockPlatform;
     wakelockPlusPlatformInstance = originalWakelockPlusPlatformInstance;
   });
+
+  testWidgets(
+    'compatibility restart requires confirmation and preserves failed startup position',
+    (tester) async {
+      const channel = MethodChannel('jive/playback_compatibility');
+      final calls = <MethodCall>[];
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, (call) async {
+            calls.add(call);
+            if (call.method == 'state') {
+              return {'supported': true, 'active': false, 'mode': 'automatic'};
+            }
+            return true;
+          });
+      addTearDown(
+        () => TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(channel, null),
+      );
+      videoPlatform.initializationPlan = [_InitializationResult.failure];
+      videoPlatform.playbackErrorMessage =
+          'MediaCodecVideoRenderer [JIVE_SURFACE_COMPAT_CANDIDATE]';
+      final video = _playableSeries('https://example.com/compat');
+      await _pumpPlayerPage(
+        tester,
+        video: video,
+        repository: _FakeVideoRepository(video),
+        resumePosition: const Duration(seconds: 35),
+      );
+      await _pumpUntil(tester, () => find.text('尝试兼容模式').evaluate().isNotEmpty);
+      expect(calls.where((c) => c.method == 'applyMode'), isEmpty);
+      await tester.tap(find.text('尝试兼容模式'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('取消'));
+      await tester.pumpAndSettle();
+      expect(calls.where((c) => c.method == 'restart'), isEmpty);
+      await tester.tap(find.text('尝试兼容模式'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('保存并重启'));
+      await _pumpUntil(tester, () => calls.any((c) => c.method == 'restart'));
+      final args =
+          calls.firstWhere((c) => c.method == 'applyMode').arguments as Map;
+      final saved = PlaybackCompatibilityResume.decode(
+        args['resume'] as String,
+      )!;
+      expect(saved.positionMs, 35000);
+      expect(saved.sourceId, video.sourceId);
+      expect(saved.episodeId, video.episodes.first.id);
+      expect(saved.lineIdentity, video.playbackLines.first.identity);
+      await _unmountPlayerPage(tester);
+    },
+  );
 
   for (final (size, textScale) in [
     (const Size(390, 844), 1.0),

@@ -19,6 +19,8 @@ import '../features/profile/profile_page.dart';
 import '../features/search/search_page.dart';
 import '../features/search/search_launch_request.dart';
 import '../features/splash/splash_page.dart';
+import '../features/player/playback_compatibility_restore.dart';
+import '../data/playback/playback_compatibility.dart';
 import 'theme.dart';
 import 'widgets/floating_nav_bar.dart';
 
@@ -86,7 +88,9 @@ class _StartupGateState extends ConsumerState<_StartupGate> {
           onRetry: () => ref.invalidate(vodSourceRegistryProvider),
         ),
       ),
-      data: (_) => (skipHold || _holdElapsed) ? AppShell() : SplashPage(),
+      data: (_) => (skipHold || _holdElapsed)
+          ? const PlaybackCompatibilityRestore(child: AppShell())
+          : SplashPage(),
     );
   }
 }
@@ -181,6 +185,7 @@ class _AppShellState extends ConsumerState<AppShell> {
   }
 
   Future<void> _checkForAppUpdate() async {
+    await ref.read(playbackRestoreGateProvider).ready;
     if (_updateCheckStarted ||
         !mounted ||
         kIsWeb ||

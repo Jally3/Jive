@@ -4,7 +4,7 @@ description: "Jive - a focused mobile video player MVP."
 # pub.dev using `flutter pub publish`. This is preferred for private packages.
 publish_to: 'none' # Remove this line if you wish to publish to pub.dev
 
-version: 1.1.5+5
+version: 1.1.6+5
 
 environment:
   sdk: ^3.9.2
@@ -97,3 +97,8 @@ flutter:
   #
   # For details regarding fonts from package dependencies,
   # see https://flutter.dev/to/font-from-package
+
+# Pinned Android output adapter; see third_party/video_player_android/JIVE_PATCH.md.
+dependency_overrides:
+  video_player_android:
+    path: third_party/video_player_android

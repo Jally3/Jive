@@ -12,6 +12,7 @@ import '../../data/theme_mode_preferences.dart';
 import '../../shared/skip_settings.dart';
 import '../cache/cache_management_page.dart';
 import 'playback_trace/playback_trace_viewer_page.dart';
+import 'playback_compatibility_tile.dart';
 
 final appVersionProvider = FutureProvider<String>((ref) async {
   final info = await PackageInfo.fromPlatform();
@@ -158,6 +159,7 @@ class _MoreSettingsPageState extends ConsumerState<MoreSettingsPage> {
     body: ListView(
       padding: EdgeInsets.fromLTRB(16, 12, 16, 32),
       children: [
+        const PlaybackCompatibilityTile(),
         _SettingsSection(
           title: '外观',
           children: [

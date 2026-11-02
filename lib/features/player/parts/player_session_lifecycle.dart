@@ -4,6 +4,7 @@ part of '../player_page.dart';
 /// 安装控制器、切换/重试时安全地释放旧播放资源。
 mixin PlayerSessionLifecycle on PlayerStateBase {
   void _logPlaybackError(String stage, Object error) {
+    if (isPlaybackCompatibilityCandidate(error)) _compatibilityCandidate = true;
     if (!PlaybackTraceConfig.enabled) return;
     writeDiagnostic('JIVE_PLAYER_ERROR', {
       'stage': stage,
@@ -20,6 +21,7 @@ mixin PlayerSessionLifecycle on PlayerStateBase {
     Duration resume, {
     bool refreshAttempted = false,
   }) async {
+    _compatibilityCandidate = false;
     if (_startupTrace == null || _startupTrace!.isFinished) {
       _startupTrace = PlaybackStartupTrace.maybeStart(
         videoTitle: _video.title,

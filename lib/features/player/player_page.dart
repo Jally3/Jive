@@ -10,6 +10,8 @@ import '../../app/theme.dart';
 import '../../data/network/diagnostic_http_client.dart';
 import '../../data/playback/trace/playback_trace_config.dart';
 import '../../data/playback/ad_filter.dart';
+import '../../data/playback/playback_compatibility.dart';
+import '../settings/playback_compatibility_tile.dart';
 import '../../data/cache/cache_manager.dart';
 import '../../data/cache/cache_providers.dart';
 import '../../data/cache/cache_ttl_policy.dart';
@@ -463,12 +465,68 @@ class _PlayerPageState extends PlayerStateBase
     return _player(portrait: true);
   }
 
-  Widget _error() => PlayerErrorView(
-    message: '当前视频播放失败，可切换来源或重新获取播放地址。',
-    onRetry: _retry,
-    onSwitchSource: widget.offlineOnly ? null : _showSourceSheet,
-    details: errorMessage,
-  );
+  Widget _error() {
+    final compatibility = ref.watch(playbackCompatibilityStateProvider).value;
+    return PlayerErrorView(
+      message: '当前视频播放失败，可切换来源或重新获取播放地址。',
+      onRetry: _retry,
+      onSwitchSource: widget.offlineOnly ? null : _showSourceSheet,
+      details: errorMessage,
+      onEnableCompatibility:
+          _compatibilityCandidate &&
+              compatibility?.supported == true &&
+              compatibility?.active == false
+          ? () => confirmPlaybackCompatibilityRestart(
+              context: context,
+              ref: ref,
+              mode: PlaybackCompatibilityMode.compatible,
+              resume: PlaybackCompatibilityResume(
+                sourceId: _video.sourceId,
+                sourceVideoId: _video.sourceVideoId,
+                title: _video.title,
+                episodeId: episode.id,
+                episodeName: episode.name,
+                episodeIdentity:
+                    _selection?.episodeIdentity ?? episode.identity,
+                lineIdentity: _selection?.playbackLineIdentity ?? '',
+                lineName:
+                    _video.playbackLines
+                        .where(
+                          (line) =>
+                              line.identity == _selection?.playbackLineIdentity,
+                        )
+                        .firstOrNull
+                        ?.name ??
+                    '',
+                positionMs: _sourcePosition.inMilliseconds,
+                savedAt: DateTime.now(),
+                offlineOnly: widget.offlineOnly,
+                offlineTaskId: widget.offlineOnly
+                    ? ref
+                              .read(downloadTasksProvider)
+                              .value
+                              ?.where(
+                                (task) =>
+                                    task.status ==
+                                        DownloadTaskStatus.completed &&
+                                    task.sourceId == _video.sourceId &&
+                                    task.sourceVideoId ==
+                                        _video.sourceVideoId &&
+                                    task.playbackLineIdentity ==
+                                        _selection?.playbackLineIdentity &&
+                                    task.episodeIdentity ==
+                                        (_selection?.episodeIdentity ??
+                                            episode.identity),
+                              )
+                              .singleOrNull
+                              ?.taskId ??
+                          ''
+                    : '',
+              ),
+            )
+          : null,
+    );
+  }
 
   Widget _gestureIndicator({bool topBarVisible = false}) =>
       PlayerGestureIndicator(

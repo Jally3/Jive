@@ -138,6 +138,7 @@ lib/data/content/
 
 ```text
 lib/data/playback/
+├── playback_compatibility.dart         # Android 视频模式通道、错误候选、无媒体地址的一次性续播快照与启动弹窗协调
 ├── playback_session.dart              # 播放会话 PlaybackSession：解析 manifest、注册代理路由、挂缓存写穿与分片预取、产出降级状态
 ├── playback_startup_watchdog.dart      # 代理起播进展监控：有效媒体字节重置 8 秒空闲期限，保留 20 秒硬上限，支持取消
 ├── local_proxy.dart                   # 本地回环代理：按 token 转发 manifest/分片；Range 未命中直接流式返回；上报起播字节进展、真实回源字节证据与前三个资源耗时
@@ -255,6 +256,8 @@ lib/features/
 │       └── detail_relationship_button.dart # 追更/收藏按钮：锚点菜单（追更/收藏/取消）与 favoriteController 持久化
 ├── player/
 │   ├── player_page.dart               # 播放器主页壳 PlayerPage：页面参数、生命周期装配与 UI 组装；状态基类与职责 mixin 见下方 part 文件
+│   ├── compatibility_resume.dart      # 重启后严格匹配来源/线路/剧集；插件按唯一集名、离线按下载任务 ID 恢复
+│   ├── playback_compatibility_restore.dart # 消费一次性快照、重新解析地址并恢复源时间轴位置；独立管理加载弹窗
 │   ├── parts/player_state.dart              # 播放页共享状态基类 PlayerStateBase：全部可变字段（含启动追踪）与跨职责接缝的抽象声明
 │   ├── parts/player_session_lifecycle.dart  # 会话建立与降级 mixin：缓存优先→代理 HLS→直链回退、控制器安装、切集/重试释放、状态总泵与启动分段追踪
 │   ├── parts/player_persistence.dart        # 进度与生命周期 mixin：定时保存观看/离线进度、前后台暂停恢复、播放器常亮请求同步
@@ -293,6 +296,7 @@ lib/features/
     ├── source_management_page.dart    # 设置入口外壳：复用 SourcePanel，默认管理态，退出管理后可选源而不关闭页面
     ├── source_edit_sheet.dart         # 来源本机编辑弹层：显示名、内容标签、备注、取消与保存失败重试
     ├── more_settings_page.dart        # 更多设置：缓存 TTL 选择、预加载/下载常亮开关、缓存管理入口与版本号；诊断开关开启时显示耗时分析入口
+    ├── playback_compatibility_tile.dart # Android 自动/兼容/标准模式选择、重启确认与暂停下载
     └── playback_trace/                # 临时播放耗时分析页：导入 JSON/JSONL、阶段排行柱状图与原始日志查看
 ```
 
@@ -329,3 +333,10 @@ test/
 ├── features/                          # 页面与控制器测试，目录与 features/ 同名对应
 └── shared/                            # 共享组件测试（toast、进度滑杆、选源弹层、选集网格边界/字号/窄屏/长名称）；playback_loading_controller_test.dart 覆盖会话隔离/自动释放；playback_loading_view_test.dart 覆盖局部刷新/布局稳定/大字体/退出清理
 ```
+
+## Android 视频输出兼容
+
+- `android/app/src/main/kotlin/com/jive/app/jive/PlaybackCompatibilityPolicy.kt`：精确设备/API 匹配和 automatic/compatible/standard 策略。
+- `android/app/src/main/kotlin/com/jive/app/jive/PlaybackCompatibility.kt`：原生偏好、当前启动模式、一次性续播快照、保存与重启通道。
+- `android/app/src/main/kotlin/com/jive/app/jive/PlaybackRestartActivity.kt`：私有独立进程的应用重启入口，确保引擎渲染后端重新初始化。
+- `third_party/video_player_android/`：固定 2.9.5 的 Android 实现；改动清单见 `JIVE_PATCH.md`。新增 `LegacySurfaceProducer.java` 使用公开 SurfaceTexture 接口；`SurfaceCompatibilityFailure.java` 识别可供用户尝试兼容路径的海思初始化失败。
