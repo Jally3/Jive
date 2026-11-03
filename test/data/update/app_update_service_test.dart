@@ -7,6 +7,36 @@ import 'package:jive/domain/app_update_info.dart';
 void main() {
   final manifestUri = Uri.parse('https://example.com/version.json');
 
+  test(
+    'manual failures are distinguishable while automatic checks stay silent',
+    () async {
+      for (final response in [
+        http.Response('unavailable', 503),
+        http.Response('invalid json', 200),
+      ]) {
+        final service = AppUpdateService(
+          manifestUri: manifestUri,
+          currentVersionName: () async => '1.1.7',
+          client: MockClient((_) async => response),
+        );
+        expect(await service.checkForUpdate(), isNull);
+        await expectLater(
+          service.checkForUpdate(reportErrors: true),
+          throwsA(isA<AppUpdateCheckException>()),
+        );
+      }
+      final offline = AppUpdateService(
+        manifestUri: manifestUri,
+        currentVersionName: () async => '1.1.7',
+        client: MockClient((_) async => throw Exception('offline')),
+      );
+      await expectLater(
+        offline.checkForUpdate(reportErrors: true),
+        throwsA(isA<AppUpdateCheckException>()),
+      );
+    },
+  );
+
   test('returns an update when remote version name is newer', () async {
     final service = AppUpdateService(
       manifestUri: manifestUri,

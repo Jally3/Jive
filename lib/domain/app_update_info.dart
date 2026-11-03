@@ -4,12 +4,16 @@ class AppUpdateInfo {
     required this.apkUrl,
     required this.updatePromptEnabled,
     this.releaseNotes = const [],
+    this.apkSha256,
+    this.apkSizeBytes,
   });
 
   final String versionName;
   final Uri apkUrl;
   final bool updatePromptEnabled;
   final List<String> releaseNotes;
+  final String? apkSha256;
+  final int? apkSizeBytes;
 
   static AppUpdateInfo? tryParse(Object? value) {
     if (value is! Map) return null;
@@ -17,6 +21,14 @@ class AppUpdateInfo {
     final versionName =
         '${json['latestVersionName'] ?? json['versionName'] ?? ''}'.trim();
     final apkUrl = Uri.tryParse('${json['apkUrl'] ?? ''}'.trim());
+    final hash = json['apkSha256'];
+    final size = json['apkSizeBytes'];
+    if ((json.containsKey('apkSha256') &&
+            (hash is! String ||
+                !RegExp(r'^[a-fA-F0-9]{64}$').hasMatch(hash))) ||
+        (json.containsKey('apkSizeBytes') && (size is! int || size <= 0))) {
+      return null;
+    }
     if (_parseVersion(versionName) == null ||
         apkUrl == null ||
         apkUrl.scheme != 'https' ||
@@ -41,6 +53,8 @@ class AppUpdateInfo {
       apkUrl: apkUrl,
       updatePromptEnabled: updatePromptEnabled,
       releaseNotes: releaseNotes,
+      apkSha256: (hash as String?)?.toLowerCase(),
+      apkSizeBytes: size as int?,
     );
   }
 }

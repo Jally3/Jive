@@ -21,7 +21,7 @@ lib/
 lib/shared/
 ├── app_states.dart                    # 通用状态视图：AppLoadingView / AppEmptyView / AppErrorView
 ├── app_anchored_menu.dart             # 圆角锚点下拉菜单：默认居中/可选靠边、期望高度与安全区避让、下滑淡入动画和统一菜单项
-├── app_update_dialog.dart             # Android 新版本弹窗：更新说明、稍后和外部下载跳转
+├── app_update_dialog.dart             # Android 更新弹窗：站内进度、取消重试、校验后确认安装、授权引导与浏览器兜底
 ├── app_toast.dart                     # 全局居中 toast：挂 root Overlay，2 秒自消，同时只显示一条
 ├── episode_grid.dart                  # 两页共享自然宽度选集胶囊：Wrap 自然左对齐、8dp 固定间距、保留主题样式与选择回调
 ├── double_back_exit_scope.dart        # Android 根页面返回拦截：2 秒内连续返回两次才退出应用
@@ -46,7 +46,7 @@ lib/shared/
 ```text
 lib/domain/
 ├── device_status.dart                 # 设备状态值对象：网络类型、电量百分比与充电/低电量状态
-├── app_update_info.dart               # APK 版本清单模型：容错解析版本、HTTPS 下载地址和更新说明
+├── app_update_info.dart               # APK 版本清单模型：版本、HTTPS 地址、更新说明及可选 SHA-256/文件大小校验字段
 ├── recommendation.dart                # 后端推荐候选、模式、会话、分页、元数据与缓存模型
 ├── video.dart                         # 核心模型：Video / VideoRef / Episode / PlaybackLine / VideoCategory / VideoPage
 ├── video_feed.dart                    # 首页内容维度：默认 / 猜你喜欢 / 最新 / 最热 / 高分
@@ -117,7 +117,9 @@ lib/data/vod_source/
 
 ```text
 lib/data/update/
-└── app_update_service.dart            # Android APK 版本检查：读本地 versionName、拉取 version.json、比较并外部打开下载地址
+├── app_update_service.dart            # Android APK 检查：自动静默/手动错误反馈，与用户主动选择的外部浏览器下载兜底
+├── app_update_download.dart           # 独立 APK 流式下载：进度、取消重试、长度/哈希/包检查编排与确认安装状态
+└── app_update_installer.dart          # Android 安装 MethodChannel：更新目录、包检查、安装授权和系统安装器结果
 ```
 
 ## 内容策略（`lib/data/content/`）
@@ -295,7 +297,7 @@ lib/features/
 └── settings/
     ├── source_management_page.dart    # 设置入口外壳：复用 SourcePanel，默认管理态，退出管理后可选源而不关闭页面
     ├── source_edit_sheet.dart         # 来源本机编辑弹层：显示名、内容标签、备注、取消与保存失败重试
-    ├── more_settings_page.dart        # 更多设置：缓存 TTL 选择、预加载/下载常亮开关、缓存管理入口与版本号；诊断开关开启时显示耗时分析入口
+    ├── more_settings_page.dart        # 更多设置：缓存 TTL、预加载/下载常亮、缓存管理、点击版本号检查更新；诊断开关开启时显示耗时分析入口
     ├── playback_compatibility_tile.dart # Android 自动/兼容/标准模式选择、重启确认与暂停下载
     └── playback_trace/                # 临时播放耗时分析页：导入 JSON/JSONL、阶段排行柱状图与原始日志查看
 ```

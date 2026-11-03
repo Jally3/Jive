@@ -2,6 +2,35 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:jive/domain/app_update_info.dart';
 
 void main() {
+  test('parses optional integrity metadata and rejects malformed values', () {
+    final manifest = <String, Object?>{
+      'latestVersionName': '1.2.0',
+      'apkUrl': 'https://example.com/app.apk',
+      'apkSha256': 'A' * 64,
+      'apkSizeBytes': 1234,
+    };
+    final update = AppUpdateInfo.tryParse(manifest)!;
+    expect(update.apkSha256, 'a' * 64);
+    expect(update.apkSizeBytes, 1234);
+    for (final invalid in ['', 'abc', null, 12]) {
+      expect(
+        AppUpdateInfo.tryParse({...manifest, 'apkSha256': invalid}),
+        isNull,
+      );
+    }
+    for (final invalid in [0, -1, '1234', 1.5, null]) {
+      expect(
+        AppUpdateInfo.tryParse({...manifest, 'apkSizeBytes': invalid}),
+        isNull,
+      );
+    }
+    final legacy = AppUpdateInfo.tryParse({
+      'versionName': '1.2.0',
+      'apkUrl': 'https://example.com/app.apk',
+    })!;
+    expect(legacy.apkSha256, isNull);
+    expect(legacy.apkSizeBytes, isNull);
+  });
   test('parses a valid version manifest', () {
     final update = AppUpdateInfo.tryParse({
       'latestVersionName': '1.0.14',

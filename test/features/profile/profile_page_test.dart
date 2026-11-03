@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
@@ -8,6 +9,8 @@ import 'package:jive/data/cache/cache_index.dart';
 import 'package:jive/data/download/download_providers.dart';
 import 'package:jive/data/download/download_task_manager.dart';
 import 'package:jive/data/library_repository.dart';
+import 'package:jive/data/update/app_update_service.dart';
+import 'package:jive/domain/app_update_info.dart';
 import 'package:jive/data/vod_source/vod_source_registry.dart';
 import 'package:jive/domain/library.dart';
 import 'package:jive/domain/video.dart';
@@ -22,6 +25,20 @@ final _testSource = VodSource(
   baseUri: Uri.parse('https://test.example.com/api.php/provide/vod'),
   adapterType: 'mac_cms_v10',
 );
+
+class _UpdateGateway implements AppUpdateGateway {
+  final result = Completer<AppUpdateInfo?>();
+  int calls = 0;
+  @override
+  Future<AppUpdateInfo?> checkForUpdate({bool reportErrors = false}) {
+    calls++;
+    expect(reportErrors, isTrue);
+    return result.future;
+  }
+
+  @override
+  Future<bool> openDownload(AppUpdateInfo update) async => true;
+}
 
 DownloadTask _task(String id, DownloadTaskStatus status) => DownloadTask(
   taskId: id,
@@ -387,6 +404,122 @@ void main() {
     expect(find.text('关于'), findsOneWidget);
     expect(find.text('1.1.2 (5)'), findsOneWidget);
   });
+
+  testWidgets('tapping version checks once and opens existing update dialog', (
+    tester,
+  ) async {
+    final gateway = _UpdateGateway();
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          cacheControllerProvider.overrideWith(_FakeCacheController.new),
+          appVersionProvider.overrideWith((_) async => '1.1.7 (5)'),
+          appUpdateGatewayProvider.overrideWithValue(gateway),
+        ],
+        child: const MaterialApp(home: MoreSettingsPage()),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.scrollUntilVisible(find.text('版本号'), 300);
+    await tester.tap(find.text('1.1.7 (5)'));
+    await tester.pump();
+    expect(find.text('正在检查更新…'), findsOneWidget);
+    await tester.tap(find.text('版本号'));
+    expect(gateway.calls, 1);
+    gateway.result.complete(
+      AppUpdateInfo(
+        versionName: '1.1.8',
+        apkUrl: Uri.parse('https://example.com/app.apk'),
+        updatePromptEnabled: true,
+        releaseNotes: const ['新增手动检查更新'],
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('发现新版本 1.1.8'), findsOneWidget);
+    expect(find.text('立即更新'), findsOneWidget);
+    expect(find.text('新增手动检查更新'), findsOneWidget);
+    await tester.tap(find.text('稍后'));
+    await tester.pumpAndSettle();
+    expect(find.text('1.1.7 (5)'), findsOneWidget);
+  });
+
+  for (final failed in [false, true]) {
+    testWidgets(
+      'manual update check reports ${failed ? 'failure' : 'no available update'}',
+      (tester) async {
+        final gateway = _UpdateGateway();
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              cacheControllerProvider.overrideWith(_FakeCacheController.new),
+              appVersionProvider.overrideWith((_) async => '1.1.7 (5)'),
+              appUpdateGatewayProvider.overrideWithValue(gateway),
+            ],
+            child: const MaterialApp(home: MoreSettingsPage()),
+          ),
+        );
+        await tester.pumpAndSettle();
+        await tester.scrollUntilVisible(find.text('版本号'), 300);
+        await tester.tap(find.text('版本号'));
+        if (failed) {
+          gateway.result.completeError(Exception('offline'));
+        } else {
+          gateway.result.complete(null);
+        }
+        await tester.pumpAndSettle();
+        expect(find.text(failed ? '检查更新失败，请稍后重试' : '暂无可用更新'), findsOneWidget);
+        expect(find.text('发现新版本 1.1.8'), findsNothing);
+        await tester.pump(const Duration(seconds: 3));
+        await tester.pumpAndSettle();
+      },
+    );
+  }
+
+  testWidgets(
+    'leaving settings before check completes does not open a dialog',
+    (tester) async {
+      final gateway = _UpdateGateway();
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            cacheControllerProvider.overrideWith(_FakeCacheController.new),
+            appVersionProvider.overrideWith((_) async => '1.1.7 (5)'),
+            appUpdateGatewayProvider.overrideWithValue(gateway),
+          ],
+          child: MaterialApp(
+            home: Builder(
+              builder: (context) => TextButton(
+                onPressed: () => Navigator.push(
+                  context,
+                  MaterialPageRoute<void>(
+                    builder: (_) => const MoreSettingsPage(),
+                  ),
+                ),
+                child: const Text('settings'),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.text('settings'));
+      await tester.pumpAndSettle();
+      await tester.scrollUntilVisible(find.text('版本号'), 300);
+      await tester.tap(find.text('版本号'));
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+      gateway.result.complete(
+        AppUpdateInfo(
+          versionName: '1.1.8',
+          apkUrl: Uri.parse('https://example.com/app.apk'),
+          updatePromptEnabled: true,
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('settings'), findsOneWidget);
+      expect(find.text('发现新版本 1.1.8'), findsNothing);
+      expect(tester.takeException(), isNull);
+    },
+  );
 
   testWidgets('cellular download setting confirms before persisting', (
     tester,

@@ -57,7 +57,7 @@ class _FakeUpdateGateway implements AppUpdateGateway {
   var checkCalls = 0;
 
   @override
-  Future<AppUpdateInfo?> checkForUpdate() async {
+  Future<AppUpdateInfo?> checkForUpdate({bool reportErrors = false}) async {
     checkCalls++;
     return update;
   }

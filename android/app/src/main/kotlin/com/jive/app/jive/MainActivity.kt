@@ -15,6 +15,7 @@ import io.flutter.plugin.common.MethodChannel
 
 class MainActivity : FlutterActivity() {
     private lateinit var playbackCompatibility: PlaybackCompatibility
+    private var appUpdateInstaller: AppUpdateInstaller? = null
 
     override fun getFlutterShellArgs(): FlutterShellArgs {
         val args = super.getFlutterShellArgs()
@@ -42,6 +43,9 @@ class MainActivity : FlutterActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        appUpdateInstaller = AppUpdateInstaller(this)
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "jive/app_update")
+            .setMethodCallHandler(appUpdateInstaller!!::handle)
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "jive/playback_compatibility")
             .setMethodCallHandler(playbackCompatibility::handle)
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "jive/device")
@@ -96,5 +100,13 @@ class MainActivity : FlutterActivity() {
                     else -> result.notImplemented()
                 }
             }
+    }
+
+    override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "jive/app_update")
+            .setMethodCallHandler(null)
+        appUpdateInstaller?.dispose()
+        appUpdateInstaller = null
+        super.cleanUpFlutterEngine(flutterEngine)
     }
 }

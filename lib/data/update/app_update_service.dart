@@ -8,9 +8,13 @@ import 'package:url_launcher/url_launcher.dart';
 import '../../domain/app_update_info.dart';
 
 abstract interface class AppUpdateGateway {
-  Future<AppUpdateInfo?> checkForUpdate();
+  Future<AppUpdateInfo?> checkForUpdate({bool reportErrors = false});
 
   Future<bool> openDownload(AppUpdateInfo update);
+}
+
+class AppUpdateCheckException implements Exception {
+  const AppUpdateCheckException();
 }
 
 class AppUpdateService implements AppUpdateGateway {
@@ -36,8 +40,9 @@ class AppUpdateService implements AppUpdateGateway {
   final Future<bool> Function(Uri uri) _openExternalUrl;
 
   @override
-  Future<AppUpdateInfo?> checkForUpdate() async {
+  Future<AppUpdateInfo?> checkForUpdate({bool reportErrors = false}) async {
     if (_manifestUri.scheme != 'https' || _manifestUri.host.isEmpty) {
+      if (reportErrors) throw const AppUpdateCheckException();
       return null;
     }
     final ownedClient = _client == null ? http.Client() : null;
@@ -48,17 +53,22 @@ class AppUpdateService implements AppUpdateGateway {
       if (response.statusCode != 200 ||
           response.bodyBytes.isEmpty ||
           response.bodyBytes.length > maxManifestBytes) {
-        return null;
+        throw const AppUpdateCheckException();
       }
       final decoded = jsonDecode(utf8.decode(response.bodyBytes));
       final update = AppUpdateInfo.tryParse(decoded);
-      if (update == null ||
-          !update.updatePromptEnabled ||
-          compareVersionNames(update.versionName, currentVersionName) != 1) {
+      if (update == null) throw const AppUpdateCheckException();
+      final comparison = compareVersionNames(
+        update.versionName,
+        currentVersionName,
+      );
+      if (comparison == null) throw const AppUpdateCheckException();
+      if (!update.updatePromptEnabled || comparison != 1) {
         return null;
       }
       return update;
     } catch (_) {
+      if (reportErrors) throw const AppUpdateCheckException();
       return null;
     } finally {
       ownedClient?.close();

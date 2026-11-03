@@ -15,7 +15,9 @@ doc/
 ├── interview/
 │   └── PROJECT_TECHNICAL_HIGHLIGHTS.md       # 项目技术亮点、原理与面试问答
 ├── hot-update/
-│   └── APK_UPDATE_REMINDER_REQUIREMENTS.md   # Android APK 新版本弹窗与外部下载需求
+│   ├── APK_UPDATE_REMINDER_REQUIREMENTS.md   # Android 更新提醒、站内下载与确认安装需求
+│   ├── IN_APP_APK_UPDATE_DESIGN.md           # 站内下载、校验与确认安装设计
+│   └── IN_APP_APK_UPDATE_IMPLEMENTATION.md   # 实施计划、验证与真机验收边界
 ├── detail/
 │   ├── EPISODE_GRID_PLAN.md               # 两页共享选集胶囊、行对齐与验证记录
 │   ├── REALTIME_UNAVAILABLE_SOURCE_ORDER.md # 确认非资源结果实时置底、交互保护与滚动锚点
@@ -98,7 +100,9 @@ doc/
 | [`merge/2026-09-27_docs-app-flows-and-prototypes_into_refactor-code-structure.md`](merge/2026-09-27_docs-app-flows-and-prototypes_into_refactor-code-structure.md) | 已完成 | `docs/app-flows-and-prototypes` 合并至 `refactor/code-structure` 的任务拆分、冲突决策与验证记录 |
 | [`merge/2026-10-01_refactor-code-structure_into_playback-startup-trace.md`](merge/2026-10-01_refactor-code-structure_into_playback-startup-trace.md) | 待审查，未提交 | `refactor/code-structure` 合入播放追踪分支的冲突取舍、回归测试及既有测试问题对照 |
 | [`interview/PROJECT_TECHNICAL_HIGHLIGHTS.md`](interview/PROJECT_TECHNICAL_HIGHLIGHTS.md) | 持续生效 | 基于当前实现的项目介绍、技术原理、权衡、面试追问与 STAR 案例 |
-| [`hot-update/APK_UPDATE_REMINDER_REQUIREMENTS.md`](hot-update/APK_UPDATE_REMINDER_REQUIREMENTS.md) | 核心流程已实现 | Android 新版本后台检查、弹窗提示和外部浏览器打开 APK 下载链接；待部署清单并真机验收 |
+| [`hot-update/APK_UPDATE_REMINDER_REQUIREMENTS.md`](hot-update/APK_UPDATE_REMINDER_REQUIREMENTS.md) | 现行需求 | Android 更新提醒、站内下载、校验与用户确认安装，浏览器为主动选择的失败兜底 |
+| [`hot-update/IN_APP_APK_UPDATE_DESIGN.md`](hot-update/IN_APP_APK_UPDATE_DESIGN.md) | 已确认实施 | 下载状态、文件与包身份校验、系统授权与安装器接入设计 |
+| [`hot-update/IN_APP_APK_UPDATE_IMPLEMENTATION.md`](hot-update/IN_APP_APK_UPDATE_IMPLEMENTATION.md) | 实施与验证记录 | 下载、Android 通道、弹窗与自动化验证；真机授权与覆盖安装单独验收 |
 | [`design/DESIGN_SYSTEM.md`](design/DESIGN_SYSTEM.md) | 持续生效 | 「夜幕影院」深色主题设计规范（颜色/字号/组件 Token），UI 改动须遵守 |
 | [`player/PLAYER_GESTURES_AND_ORIENTATION_REQUIREMENTS.md`](player/PLAYER_GESTURES_AND_ORIENTATION_REQUIREMENTS.md) | 核心代码已实现，待真机验收 | 左右侧长按临时 2×、横屏 180° 自动翻转、旋转锁策略及交叉场景验收 |
 | [`player/PLAYER_GESTURES_AND_ORIENTATION_IMPLEMENTATION.md`](player/PLAYER_GESTURES_AND_ORIENTATION_IMPLEMENTATION.md) | 实施与验证记录 | 速度队列、转向拖动清理、自动化回归与既有测试问题 |

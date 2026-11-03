@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import '../../app/theme.dart';
@@ -9,6 +10,9 @@ import '../../data/download/download_screen_awake_preferences.dart';
 import '../../data/playback/prefetch_policy.dart';
 import '../../data/playback/trace/playback_trace_config.dart';
 import '../../data/theme_mode_preferences.dart';
+import '../../data/update/app_update_service.dart';
+import '../../shared/app_update_dialog.dart';
+import '../../shared/app_toast.dart';
 import '../../shared/skip_settings.dart';
 import '../cache/cache_management_page.dart';
 import 'playback_trace/playback_trace_viewer_page.dart';
@@ -144,6 +148,41 @@ class MoreSettingsPage extends ConsumerStatefulWidget {
 }
 
 class _MoreSettingsPageState extends ConsumerState<MoreSettingsPage> {
+  bool _checkingUpdates = false;
+  bool _updateDialogOpen = false;
+  bool get _supportsAppUpdates =>
+      !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
+
+  Future<void> _checkForUpdate() async {
+    if (_checkingUpdates || _updateDialogOpen || !_supportsAppUpdates) return;
+    setState(() => _checkingUpdates = true);
+    final gateway = ref.read(appUpdateGatewayProvider);
+    try {
+      final update = await gateway.checkForUpdate(reportErrors: true);
+      if (!mounted || ModalRoute.of(context)?.isCurrent == false) return;
+      if (update == null) {
+        showAppToast(context, '暂无可用更新');
+      } else {
+        setState(() {
+          _checkingUpdates = false;
+          _updateDialogOpen = true;
+        });
+        await showAppUpdateDialog(context, update: update, gateway: gateway);
+      }
+    } catch (_) {
+      if (mounted && ModalRoute.of(context)?.isCurrent != false) {
+        showAppToast(context, '检查更新失败，请稍后重试');
+      }
+    } finally {
+      if (mounted) {
+        setState(() {
+          _checkingUpdates = false;
+          _updateDialogOpen = false;
+        });
+      }
+    }
+  }
+
   @override
   void initState() {
     super.initState();
@@ -348,13 +387,33 @@ class _MoreSettingsPageState extends ConsumerState<MoreSettingsPage> {
                   leading: Icon(Icons.info_outline),
                   title: Text('版本号'),
                   subtitle: Text(
-                    version.when(
-                      data: (value) => value,
-                      loading: () => '获取中…',
-                      error: (_, _) => '暂不可用',
-                    ),
+                    _checkingUpdates
+                        ? '正在检查更新…'
+                        : version.when(
+                            data: (value) => value,
+                            loading: () => '获取中…',
+                            error: (_, _) => '暂不可用',
+                          ),
                     style: TextStyle(fontSize: 13),
                   ),
+                  trailing: !_supportsAppUpdates
+                      ? null
+                      : _checkingUpdates
+                      ? const SizedBox(
+                          width: 20,
+                          height: 20,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : Icon(
+                          Icons.chevron_right,
+                          color: context.appColors.tertiary,
+                        ),
+                  onTap:
+                      _supportsAppUpdates &&
+                          !_checkingUpdates &&
+                          !_updateDialogOpen
+                      ? _checkForUpdate
+                      : null,
                 );
               },
             ),
