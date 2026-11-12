@@ -66,6 +66,8 @@ class _FakeCacheDiskSpace implements DiskSpaceProvider {
   Future<int?> platformCacheLimitBytes() async => null;
 }
 
+class _RealHttpOverrides extends HttpOverrides {}
+
 class _FakeVideoPlayerPlatform extends VideoPlayerPlatform {
   final List<DataSource> dataSources = [];
   final List<String> calls = [];
@@ -1113,6 +1115,170 @@ void main() {
     expect(find.text('midRollSandwich  #300–318'), findsOneWidget);
   });
 
+  testWidgets(
+    'segment cache failure and recovery update the open status sheet',
+    (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(390, 844);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(tester.view.resetPhysicalSize);
+      final directory = Directory.systemTemp.createTempSync(
+        'jive_cache_warning',
+      );
+      addTearDown(() => directory.deleteSync(recursive: true));
+      final manager = (await tester.runAsync(() async {
+        final manager = CacheManager(
+          store: CacheIndexStore(directory),
+          diskSpace: _FakeCacheDiskSpace(),
+        );
+        await manager.initialize();
+        return manager;
+      }))!;
+      const manifest =
+          '#EXTM3U\n#EXT-X-TARGETDURATION:4\n'
+          '#EXTINF:4,\nbad.ts\n#EXTINF:4,\ngood.ts\n#EXT-X-ENDLIST\n';
+      final first = _playableVideo('https://example.com/cache-warning.m3u8');
+      final episodes = [
+        first.episodes.single,
+        const Episode(
+          id: '2',
+          name: '第2集',
+          url: 'https://example.com/next.m3u8',
+          identity: 'episode:2',
+        ),
+      ];
+      final video = first.copyWith(
+        episodes: episodes,
+        playbackLines: [
+          PlaybackLine(
+            id: '0',
+            name: 'HLS',
+            identity: 'line:1',
+            episodes: episodes,
+          ),
+        ],
+      );
+
+      Future<void> waitForIo(bool Function() condition) async {
+        for (var i = 0; i < 200 && !condition(); i++) {
+          await tester.runAsync(() async {
+            await Future<void>.delayed(const Duration(milliseconds: 5));
+          });
+          await tester.pump();
+        }
+        expect(condition(), isTrue, reason: 'playback I/O did not finish');
+      }
+
+      Future<String> readProxy(Uri uri) async {
+        String? body;
+        Object? error;
+        await tester.runAsync(() async {
+          final client = HttpOverrides.runWithHttpOverrides(
+            HttpClient.new,
+            _RealHttpOverrides(),
+          );
+          unawaited(() async {
+            try {
+              final request = await client.getUrl(uri);
+              final response = await request.close();
+              body = String.fromCharCodes(
+                await response.expand((bytes) => bytes).toList(),
+              );
+            } catch (exception) {
+              error = exception;
+            } finally {
+              client.close(force: true);
+            }
+          }());
+        });
+        await waitForIo(() => body != null || error != null);
+        expect(error, isNull);
+        return body!;
+      }
+
+      await http.runWithClient(
+        () async {
+          await _pumpPlayerPage(
+            tester,
+            video: video,
+            repository: _FakeVideoRepository(video),
+            cacheManager: manager,
+          );
+          final indicator = find.byKey(
+            const ValueKey('playback-status-indicator'),
+          );
+          await waitForIo(() => indicator.evaluate().isNotEmpty);
+          final uri = Uri.parse(videoPlatform.dataSources.single.uri!);
+          expect(uri.host, '127.0.0.1');
+          final resources = (await readProxy(uri))
+              .split('\n')
+              .where((line) => line.isNotEmpty && !line.startsWith('#'))
+              .map(uri.resolve)
+              .toList();
+          expect(resources, hasLength(2));
+
+          await tester.longPress(indicator);
+          await tester.pumpAndSettle();
+          final warning = find.text('有分片未能存入本地缓存，后续片段仍会尝试缓存。');
+          expect(find.text('边下边播'), findsOneWidget);
+          expect(warning, findsNothing);
+
+          expect(await readProxy(resources.first), '<html>error</html>');
+          expect(find.text('边下边播'), findsOneWidget);
+          expect(warning, findsOneWidget);
+
+          expect(await readProxy(resources.last), 'Gsegment');
+          expect(find.text('边下边播'), findsOneWidget);
+          expect(warning, findsNothing);
+
+          await readProxy(resources.first);
+          expect(warning, findsOneWidget);
+          Navigator.of(
+            tester.element(find.byType(PlaybackStatusDetails)),
+          ).pop();
+          await tester.pumpAndSettle();
+          await tester.tap(find.widgetWithText(ChoiceChip, '第2集'));
+          await waitForIo(
+            () =>
+                videoPlatform.dataSources.length == 2 &&
+                indicator.evaluate().isNotEmpty,
+          );
+          await tester.longPress(indicator);
+          await tester.pumpAndSettle();
+          expect(find.text('边下边播'), findsOneWidget);
+          expect(warning, findsNothing);
+
+          await _unmountPlayerPage(tester);
+          var proxyClosed = false;
+          await tester.runAsync(() async {
+            unawaited(() async {
+              for (var i = 0; i < 200 && !proxyClosed; i++) {
+                try {
+                  final socket = await Socket.connect(uri.host, uri.port);
+                  socket.destroy();
+                  await Future<void>.delayed(const Duration(milliseconds: 5));
+                } on SocketException {
+                  proxyClosed = true;
+                }
+              }
+            }());
+          });
+          await waitForIo(() => proxyClosed);
+          await tester.runAsync(manager.flush);
+        },
+        () => MockClient((request) async {
+          final body = switch (request.url.path) {
+            '/cache-warning.m3u8' || '/next.m3u8' => manifest,
+            '/bad.ts' => '<html>error</html>',
+            '/good.ts' => 'Gsegment',
+            _ => throw StateError('unexpected media request'),
+          };
+          return http.Response(body, 200);
+        }),
+      );
+    },
+  );
+
   testWidgets('PlaybackStatusDetails shows unrecognized-ad copy', (
     tester,
   ) async {
@@ -1209,9 +1375,33 @@ void main() {
       expect(current.selectedColor, AppColors.accent);
       expect(current.labelStyle?.color, AppColors.onAccent);
 
+      await tester.tap(find.text('倒序'));
+      await tester.pump();
+
+      expect(
+        tester
+            .widgetList<ChoiceChip>(find.byType(ChoiceChip))
+            .map((chip) => (chip.label as Text).data),
+        ['第3集', '第2集', '第1集'],
+      );
+      expect(
+        tester
+            .widget<ChoiceChip>(find.widgetWithText(ChoiceChip, '第2集'))
+            .selected,
+        isTrue,
+      );
       await tester.tap(find.widgetWithText(ChoiceChip, '第3集'));
       expect(tapped?.id, '3');
       expect(tapped?.name, '第3集');
+
+      await tester.tap(find.text('正序'));
+      await tester.pump();
+      expect(
+        (tester.widgetList<ChoiceChip>(find.byType(ChoiceChip)).first.label
+                as Text)
+            .data,
+        '第1集',
+      );
     },
   );
 
@@ -1307,7 +1497,7 @@ void main() {
             home: Scaffold(
               body: PlayerInfoPanel(
                 video: video,
-                current: video.episodes[119],
+                current: video.episodes[169],
                 onEpisodeTap: (episode) => tapped = episode,
               ),
             ),
@@ -1320,18 +1510,37 @@ void main() {
       expect(find.text('第 1–100 集'), findsOneWidget);
       expect(find.text('第 101–200 集'), findsOneWidget);
       expect(find.text('第 201–250 集'), findsOneWidget);
-      expect(find.text('第120集'), findsOneWidget);
+      expect(find.text('第170集'), findsOneWidget);
       expect(find.text('第1集'), findsNothing);
       expect(find.text('第101集'), findsOneWidget);
 
-      final current = find.widgetWithText(ChoiceChip, '第120集');
+      final current = find.widgetWithText(ChoiceChip, '第170集');
       await tester.ensureVisible(current);
+      await tester.pump();
       await tester.tap(current);
-      expect(tapped, same(video.episodes[119]));
+      expect(tapped, same(video.episodes[169]));
       await tester.ensureVisible(find.text('第 1–100 集'));
+      await tester.pump();
       await tester.tap(find.text('第 1–100 集'));
       await tester.pump();
       expect(find.text('第1集'), findsOneWidget);
+
+      final sort = find.text('倒序');
+      await tester.scrollUntilVisible(sort, -300);
+      await tester.pump();
+      await tester.tap(sort);
+      await tester.pump();
+
+      expect(find.text('第 250–151 集'), findsOneWidget);
+      expect(find.text('第 150–51 集'), findsOneWidget);
+      expect(find.text('第 50–1 集'), findsOneWidget);
+      expect(find.text('第150集'), findsNothing);
+      expect(tester.widget<ChoiceChip>(current).selected, isTrue);
+      final firstInGroup = find.widgetWithText(ChoiceChip, '第250集');
+      await tester.ensureVisible(firstInGroup);
+      await tester.pump();
+      await tester.tap(firstInGroup);
+      expect(tapped, same(video.episodes[249]));
     },
   );
 

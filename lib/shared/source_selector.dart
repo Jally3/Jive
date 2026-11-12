@@ -387,6 +387,7 @@ class _SourcePanelState extends ConsumerState<SourcePanel> {
               item: item,
               selected: item.source.id == currentId,
               managing: _managing,
+              quickActions: !widget.isPage && !_managing,
               status: _managing ? _HealthSummary(source: item.source) : null,
               onCheck:
                   ref

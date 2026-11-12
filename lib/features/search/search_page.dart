@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../app/theme.dart';
@@ -59,6 +60,11 @@ class _SearchPageState extends ConsumerState<SearchPage> {
   final _toolsLayoutKey = GlobalKey();
   final _aggregateScroll = ScrollController();
   final _sourceScroll = ScrollController();
+  final _sourceTabsScroll = ScrollController();
+  final _sourceTabsViewport = GlobalKey();
+  final _sourceTabKeys = <String, GlobalKey>{};
+  Set<String> _hiddenSourceTabs = {};
+  PageStorageBucket _sourceStorage = PageStorageBucket();
   void _resetSearchTools() {
     _pendingToolsCollapsed = false;
     _headerTravel = 0;
@@ -141,6 +147,7 @@ class _SearchPageState extends ConsumerState<SearchPage> {
       _reviewCurrentSource = false;
       _normalMode = mode;
     });
+    controller?.setSourceView(mode == SearchViewMode.source);
     final saved = await ref.read(searchModePreferencesProvider).save(mode);
     if (!saved && mounted) {
       ScaffoldMessenger.of(
@@ -184,6 +191,7 @@ class _SearchPageState extends ConsumerState<SearchPage> {
     debounce?.cancel();
     _aggregateScroll.dispose();
     _sourceScroll.dispose();
+    _sourceTabsScroll.dispose();
     input.dispose();
     controller?.dispose();
     super.dispose();
@@ -202,14 +210,18 @@ class _SearchPageState extends ConsumerState<SearchPage> {
     controller = MultiSourceSearchController(
       repository: ref.read(videoRepositoryProvider),
       globalSource: globalSource,
-      allSources: presentVodSources(
-        registry.searchableSources,
-        ref.read(vodSourceCustomizationsProvider).value ??
-            VodSourceCustomizations(),
-      ).map((item) => item.source).toList(),
+      allSources: _orderedSearchSources(registry),
+      sourceOrder: () => _orderedSearchSources(registry),
       health: ref.read(sourceHealthServiceProvider),
     )..addListener(_onChanged);
   }
+
+  List<VodSource> _orderedSearchSources(VodSourceRegistry registry) =>
+      presentVodSources(
+        registry.searchableSources,
+        ref.read(vodSourceCustomizationsProvider).value ??
+            VodSourceCustomizations(),
+      ).map((item) => item.source).toList();
 
   void _onGlobalSourceChanged(VodSource source) {
     if (_globalSourceId == source.id) return;
@@ -221,17 +233,85 @@ class _SearchPageState extends ConsumerState<SearchPage> {
   }
 
   void _onChanged() {
-    final generation = controller?.state.generation;
+    final state = controller?.state;
+    final generation = state?.generation;
+    final hidden = {
+      if (state != null)
+        for (final entry in state.sources.entries)
+          if (entry.value.hideTab) entry.key,
+    };
     if (_headerGeneration != generation) {
       _headerGeneration = generation;
+      _sourceStorage = PageStorageBucket();
       _resetSearchTools();
+    } else if (!setEquals(_hiddenSourceTabs, hidden)) {
+      _preserveSourceTabsScroll();
     }
+    _hiddenSourceTabs = hidden;
     if (mounted) {
       ref
           .read(searchHealthKeywordProvider.notifier)
           .update(controller?.state.keyword ?? '');
     }
     if (mounted) setState(() {});
+  }
+
+  void _preserveSourceTabsScroll() {
+    final viewport = _sourceTabsViewport.currentContext?.findRenderObject();
+    if (viewport is! RenderBox || !viewport.hasSize) return;
+    final direction = Directionality.of(context);
+    final leadingEdge = direction == TextDirection.ltr
+        ? 0.0
+        : viewport.size.width;
+    double? leftOf(GlobalKey key) {
+      final tab = key.currentContext?.findRenderObject();
+      if (tab is! RenderBox || !tab.hasSize) return null;
+      return tab.localToGlobal(Offset.zero, ancestor: viewport).dx;
+    }
+
+    final visibleOffsets = <String, double>{};
+    for (final entry in _sourceTabKeys.entries) {
+      final tab = entry.value.currentContext?.findRenderObject();
+      final left = leftOf(entry.value);
+      if (tab is RenderBox &&
+          left != null &&
+          left < viewport.size.width &&
+          left + tab.size.width > 0) {
+        visibleOffsets[entry.key] = left;
+      }
+    }
+    if (visibleOffsets.isEmpty) return;
+    final candidates = visibleOffsets.keys.toList()
+      ..sort(
+        (a, b) => (visibleOffsets[a]! - leadingEdge).abs().compareTo(
+          (visibleOffsets[b]! - leadingEdge).abs(),
+        ),
+      );
+    final generation = _headerGeneration;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted ||
+          _headerGeneration != generation ||
+          !_sourceTabsScroll.hasClients ||
+          _sourceTabsViewport.currentContext?.findRenderObject() != viewport) {
+        return;
+      }
+      final position = _sourceTabsScroll.position;
+      if (position.isScrollingNotifier.value) return;
+      for (final id in candidates) {
+        if (_hiddenSourceTabs.contains(id)) continue;
+        final left = leftOf(_sourceTabKeys[id]!);
+        if (left == null) continue;
+        final delta =
+            (left - visibleOffsets[id]!) *
+            (direction == TextDirection.ltr ? 1 : -1);
+        final offset = (position.pixels + delta).clamp(
+          position.minScrollExtent,
+          position.maxScrollExtent,
+        );
+        if ((offset - position.pixels).abs() > .5) position.jumpTo(offset);
+        break;
+      }
+    });
   }
 
   void _onInputChanged(String value) {
@@ -242,7 +322,7 @@ class _SearchPageState extends ConsumerState<SearchPage> {
       controller?.clear();
       return;
     }
-    controller?.search(value);
+    controller?.search(value, sourceView: _mode == SearchViewMode.source);
   }
 
   void _submit(String value) {
@@ -251,7 +331,11 @@ class _SearchPageState extends ConsumerState<SearchPage> {
     _resetSearchTools();
     if (_reviewCurrentSource) setState(() => _reviewCurrentSource = false);
     unawaited(ref.read(searchHistoryProvider.notifier).add(trimmed));
-    controller?.search(trimmed, immediate: true);
+    controller?.search(
+      trimmed,
+      immediate: true,
+      sourceView: _mode == SearchViewMode.source,
+    );
   }
 
   void _clear() {
@@ -274,13 +358,18 @@ class _SearchPageState extends ConsumerState<SearchPage> {
       ..text = keyword
       ..selection = TextSelection.collapsed(offset: keyword.length);
     unawaited(ref.read(searchHistoryProvider.notifier).add(keyword));
-    controller?.search(keyword, immediate: true);
+    controller?.search(
+      keyword,
+      immediate: true,
+      sourceView: _mode == SearchViewMode.source,
+    );
     setState(() {});
   }
 
   void _applyPendingLaunch() {
     final request = _pendingLaunch;
     if (request == null || request.id <= _lastHandledLaunchId) return;
+    if (_normalMode == null && request.mode == SearchLaunchMode.normal) return;
     _ensureController();
     final current = controller;
     if (current == null) return;
@@ -297,6 +386,7 @@ class _SearchPageState extends ConsumerState<SearchPage> {
       request.keyword,
       sourceId: request.sourceId,
       includeBackups: !review,
+      sourceView: _mode == SearchViewMode.source,
     );
   }
 
@@ -330,7 +420,7 @@ class _SearchPageState extends ConsumerState<SearchPage> {
             });
           }
           if (_normalMode == null) return AppLoadingView(label: '正在加载搜索设置…');
-          return _buildContent();
+          return PageStorage(bucket: _sourceStorage, child: _buildContent());
         },
       ),
     );
@@ -341,9 +431,6 @@ class _SearchPageState extends ConsumerState<SearchPage> {
     child: Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        SizedBox(height: 8),
-        Text('搜索', style: TextStyle(fontSize: 28, fontWeight: FontWeight.w700)),
-        SizedBox(height: 16),
         TextField(
           controller: input,
           focusNode: widget.focusNode,
@@ -467,7 +554,7 @@ class _SearchPageState extends ConsumerState<SearchPage> {
       title: title,
       summary: summary,
       horizontalInset: aggregated ? 4 : 16,
-      loading: states.any((s) => s.loading),
+      loading: states.any((s) => s.pending),
       problemButton: _searchProblemsButton(),
       onExpand: _resetSearchTools,
       onSources: _showMoreSources,
@@ -475,7 +562,8 @@ class _SearchPageState extends ConsumerState<SearchPage> {
   }
 
   Widget _sourceLabelBar() {
-    final state = controller!.state;
+    final current = controller!;
+    final state = current.state;
     final settings =
         ref.watch(vodSourceCustomizationsProvider).value ??
         VodSourceCustomizations();
@@ -489,56 +577,55 @@ class _SearchPageState extends ConsumerState<SearchPage> {
     }
 
     final activeId = state.activeSourceId;
-    final backupIds = presentVodSources(registry.searchableSources, settings)
-        .where(
-          (item) =>
-              item.source.id != activeId &&
-              (item.pinned || state.sources[item.source.id]?.queried == true),
-        )
-        .map((item) => item.source.id)
-        .toList();
-    final labels = <Widget>[];
-
-    labels.add(
-      _sourceChip(
-        id: activeId,
-        name: nameFor(activeId),
-        pinned: settings.isPinned(activeId),
-        state: state.sources[activeId],
-        isActive: true,
-        onTap: () {},
-      ),
-    );
-
-    for (final id in backupIds) {
-      labels.add(
-        _sourceChip(
-          id: id,
-          name: nameFor(id),
-          pinned: settings.isPinned(id),
-          state: state.sources[id],
-          isActive: false,
-          onTap: () {
-            setState(() => _reviewCurrentSource = false);
-            controller!.switchSource(id);
-          },
-        ),
-      );
-    }
-
-    labels.add(
+    final range = current.sourceRangeIds;
+    final fixedTabs = range.isNotEmpty;
+    final ids = fixedTabs
+        ? current.sourceTabIds
+        : {
+            activeId,
+            for (final item in presentVodSources(
+              registry.searchableSources,
+              settings,
+            ))
+              if (item.pinned || state.sources[item.source.id]?.queried == true)
+                item.source.id,
+          };
+    final labels = [
+      for (final id in ids)
+        if (state.sources[id]?.hideTab != true)
+          _sourceChip(
+            id: id,
+            name: nameFor(id),
+            pinned: settings.isPinned(id),
+            state: state.sources[id],
+            isActive: id == activeId,
+            onTap: () {
+              if (id == activeId) return;
+              setState(() => _reviewCurrentSource = false);
+              unawaited(current.switchSource(id));
+            },
+          ),
       Padding(
-        padding: EdgeInsets.only(right: 6),
+        padding: const EdgeInsets.only(right: 6),
         child: ActionChip(
-          label: Text('更多 ▾'),
-          onPressed: () => _showMoreSources(),
+          label: const Text('更多 ▾'),
+          onPressed: _showMoreSources,
         ),
       ),
-    );
+    ];
 
     return SizedBox(
+      key: const ValueKey('search-source-tabs'),
       height: 40,
-      child: ListView(scrollDirection: Axis.horizontal, children: labels),
+      child: KeyedSubtree(
+        key: _sourceTabsViewport,
+        child: SingleChildScrollView(
+          key: PageStorageKey('search-source-tabs:${state.generation}'),
+          controller: _sourceTabsScroll,
+          scrollDirection: Axis.horizontal,
+          child: Row(children: labels),
+        ),
+      ),
     );
   }
 
@@ -550,17 +637,25 @@ class _SearchPageState extends ConsumerState<SearchPage> {
     required bool isActive,
     required VoidCallback onTap,
   }) {
-    final count = state?.queried == true ? formatSourceCount(state) : '未搜索';
-    final isLoading = state?.loading == true;
+    final count = formatSourceCount(state);
+    final isEmpty = count == '0';
     final hasError = state?.error != null;
-    final label = '$name $count';
+    final status = switch (state) {
+      SourceSearchState(queued: true) => '排队中',
+      SourceSearchState(loading: true, items: []) => '搜索中',
+      SourceSearchState(error: final String _) => '失败',
+      SourceSearchState(queried: true) when isEmpty => '0 条',
+      SourceSearchState(queried: true) => count,
+      _ => '未搜索',
+    };
     final color = hasError
         ? context.appColors.error
-        : isActive
-        ? context.appColors.accentForeground
+        : isEmpty
+        ? context.appColors.tertiary
         : context.appColors.secondary;
     return Padding(
-      padding: EdgeInsets.only(right: 6),
+      key: _sourceTabKeys.putIfAbsent(id, GlobalKey.new),
+      padding: const EdgeInsets.only(right: 6),
       child: FilterChip(
         showCheckmark: false,
         avatarBoxConstraints: pinned
@@ -580,7 +675,9 @@ class _SearchPageState extends ConsumerState<SearchPage> {
               )
             : null,
         label: Text(
-          isLoading && state?.items.isEmpty == true ? '$name …' : label,
+          '$name $status',
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
           style: TextStyle(
             fontSize: 12,
             color: isActive ? context.appColors.onAccent : color,
@@ -618,7 +715,9 @@ class _SearchPageState extends ConsumerState<SearchPage> {
             deferred: current.deferred,
             sources: allSearchable,
             states: state.sources,
-            activeSourceId: _mode == SearchViewMode.aggregated
+            activeSourceId:
+                _mode == SearchViewMode.aggregated ||
+                    state.sources[state.activeSourceId]?.hideTab == true
                 ? ''
                 : state.activeSourceId,
             onSearchSelected: (ids) => _submitSelectedSources(
@@ -632,6 +731,9 @@ class _SearchPageState extends ConsumerState<SearchPage> {
               unawaited(_changeMode(SearchViewMode.source));
               unawaited(current.switchSource(sourceId));
             },
+            onRetry: _mode == SearchViewMode.source
+                ? (id) => unawaited(current.retrySource(id))
+                : null,
           );
         },
       ),
@@ -689,7 +791,7 @@ class _SearchPageState extends ConsumerState<SearchPage> {
     final current = controller!;
     final states = current.state.sources.values;
     final queried = states.where((s) => s.queried && !s.loading).length;
-    final loading = states.where((s) => s.loading).length;
+    final loading = states.where((s) => s.pending).length;
     final problemButton = _searchProblemsButton();
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 4),
@@ -752,7 +854,7 @@ class _SearchPageState extends ConsumerState<SearchPage> {
     final failed = states.where((s) => s.error != null && !s.loading).length;
     final deferred = current.deferred.where((id) {
       final state = current.state.sources[id];
-      return state?.loading != true && state?.error == null;
+      return state?.pending != true && state?.error == null;
     }).length;
     final problemSummary = [
       if (failed > 0) '$failed 个搜索失败',
@@ -809,7 +911,7 @@ class _SearchPageState extends ConsumerState<SearchPage> {
     final current = controller!;
     final groups = current.groups;
     final states = current.state.sources.values;
-    final loading = states.any((s) => s.loading);
+    final loading = states.any((s) => s.pending);
     final incomplete =
         states.any((s) => s.error != null) || current.deferred.isNotEmpty;
     final allFailed = states.isNotEmpty && states.every((s) => s.error != null);
@@ -1069,15 +1171,30 @@ class _SearchPageState extends ConsumerState<SearchPage> {
 
   Widget _body() {
     final unreadUpdates = ref.watch(unreadFollowUpdatesByGlobalIdProvider);
-    final state = controller!.state;
+    final current = controller!;
+    final state = current.state;
     if (state.keyword.isEmpty) {
       return _SearchIdleView(onSelect: _applyHistoryKeyword);
     }
     if (_mode == SearchViewMode.aggregated) return _aggregatedBody();
+    final tabIds = current.sourceTabIds;
+    if (tabIds.isNotEmpty &&
+        tabIds.every((id) => state.sources[id]?.hideTab == true)) {
+      if (state.sources.values.any((source) => source.pending)) {
+        return const AppLoadingView(label: '正在重试…');
+      }
+      return AppErrorView(
+        message: '本次搜索未完成',
+        retryLabel: '重试失败来源',
+        onRetry: current.retryFailedSources,
+      );
+    }
     final activeState = state.sources[state.activeSourceId];
     if (activeState == null ||
-        (activeState.items.isEmpty && activeState.loading)) {
-      return AppLoadingView(label: '正在搜索…');
+        (activeState.items.isEmpty && activeState.pending)) {
+      return AppLoadingView(
+        label: activeState?.queued == true ? '等待搜索…' : '正在搜索…',
+      );
     }
     if (activeState.items.isEmpty && activeState.error != null) {
       return AppErrorView(
@@ -1086,7 +1203,24 @@ class _SearchPageState extends ConsumerState<SearchPage> {
       );
     }
     if (activeState.items.isEmpty) {
-      return AppEmptyView(icon: Icons.search_off, message: '没有找到结果，换个关键词或来源试试');
+      final range = current.sourceRangeIds;
+      final allEmpty =
+          range.isNotEmpty &&
+          range.every((id) {
+            final source = state.sources[id];
+            return source?.queried == true &&
+                source?.pending == false &&
+                source?.error == null &&
+                source?.items.isEmpty == true;
+          });
+      return AppEmptyView(
+        icon: Icons.search_off,
+        message: activeState.limitReached
+            ? '暴风资源前 3 页未找到匹配'
+            : allEmpty
+            ? '${range.length} 个来源均未找到结果'
+            : '该来源未找到结果',
+      );
     }
     return NotificationListener<ScrollNotification>(
       onNotification: (event) {
@@ -1101,9 +1235,24 @@ class _SearchPageState extends ConsumerState<SearchPage> {
       child: RefreshIndicator(
         onRefresh: controller!.refresh,
         child: VideoGrid(
-          key: const PageStorageKey('source-search'),
+          key: PageStorageKey(
+            'source-search:${state.generation}:${state.activeSourceId}',
+          ),
           controller: _sourceScroll,
-          footer: _retryFooter(),
+          footer: Column(
+            children: [
+              if (activeState.limitReached) const Text('已搜索暴风资源前 3 页（最多 30 条）'),
+              if (activeState.limitedSearch &&
+                  activeState.hasMore &&
+                  !activeState.pending &&
+                  activeState.error == null)
+                TextButton(
+                  onPressed: current.loadMore,
+                  child: const Text('继续查找'),
+                ),
+              _retryFooter(),
+            ],
+          ),
           videos: activeState.items,
           onTap: _open,
           overlayBuilder: (video) {

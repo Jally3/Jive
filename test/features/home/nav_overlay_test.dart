@@ -552,7 +552,13 @@ void main() {
 
     expect(
       tester.getSize(find.byKey(const ValueKey('home-intro-header'))).height,
-      94,
+      56,
+    );
+    expect(find.text('Jive'), findsOneWidget);
+    expect(find.text('今晚，看点好内容'), findsNothing);
+    expect(
+      find.byKey(const ValueKey('source-indicator-button')),
+      findsOneWidget,
     );
     final expandButton = find.byKey(
       const ValueKey('home-category-expand-button'),
@@ -681,6 +687,7 @@ void main() {
     await tester.pump(const Duration(milliseconds: 220));
 
     final panel = find.byKey(const ValueKey('home-category-expanded-panel'));
+    expect(tester.getSize(panel).height, 93);
     final channelsButton = find.descendant(
       of: panel,
       matching: find.byKey(const ValueKey('home-category-expand-button')),
@@ -819,8 +826,14 @@ void main() {
     tester,
   ) async {
     await _pumpHome(tester);
+    final header = find.byKey(const ValueKey('home-category-header'));
     final categoryChip = find.widgetWithText(ChoiceChip, '全部');
     final firstCard = find.byType(VideoCard).first;
+    expect(tester.getSize(header).height, 93);
+    expect(
+      tester.getTopLeft(firstCard).dy - tester.getBottomLeft(header).dy,
+      closeTo(8, 0.01),
+    );
     final scrollState = _homeScrollState(tester);
     final initialGap =
         tester.getTopLeft(firstCard).dy - tester.getBottomLeft(categoryChip).dy;
@@ -833,15 +846,10 @@ void main() {
 
     scrollState.position.jumpTo(170);
     await tester.pump();
-    final pinnedTop = tester
-        .getTopLeft(find.byKey(const ValueKey('home-category-header')))
-        .dy;
+    final pinnedTop = tester.getTopLeft(header).dy;
     scrollState.position.jumpTo(300);
     await tester.pump();
-    expect(
-      tester.getTopLeft(find.byKey(const ValueKey('home-category-header'))).dy,
-      closeTo(pinnedTop, 0.01),
-    );
+    expect(tester.getTopLeft(header).dy, closeTo(pinnedTop, 0.01));
   });
 
   testWidgets('switching a home category resets the grid to the top', (

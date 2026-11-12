@@ -8,9 +8,12 @@ import 'package:http/http.dart' as http;
 
 import '../../domain/app_update_info.dart';
 import 'app_update_installer.dart';
+import 'pgyer_public_download.dart';
+import 'pgyer_api_download.dart';
 
 enum UpdateDownloadStage {
   idle,
+  resolving,
   downloading,
   validating,
   ready,
@@ -36,12 +39,15 @@ class AppUpdateDownload extends ChangeNotifier {
     AppUpdateInstaller installer = const AndroidAppUpdateInstaller(),
     http.Client Function()? clientFactory,
     this.timeout = const Duration(seconds: 30),
+    PgyerPublicDownload? publicPage,
   }) : _installer = installer,
+       _publicPage = publicPage ?? const AndroidPgyerPublicDownload(),
        _clientFactory = clientFactory ?? http.Client.new;
 
   static const maxApkBytes = 512 * 1024 * 1024;
   final AppUpdateInfo update;
   final AppUpdateInstaller _installer;
+  final PgyerPublicDownload _publicPage;
   final http.Client Function() _clientFactory;
   final Duration timeout;
   UpdateDownloadStage stage = UpdateDownloadStage.idle;
@@ -57,6 +63,7 @@ class AppUpdateDownload extends ChangeNotifier {
   int _installGeneration = 0;
 
   bool get busy =>
+      stage == UpdateDownloadStage.resolving ||
       stage == UpdateDownloadStage.downloading ||
       stage == UpdateDownloadStage.validating ||
       stage == UpdateDownloadStage.installing;
@@ -77,7 +84,11 @@ class AppUpdateDownload extends ChangeNotifier {
     }
     final cancellation = Completer<void>();
     _cancellation = cancellation;
-    stage = UpdateDownloadStage.downloading;
+    stage =
+        update.downloadMode == AppUpdateDownloadMode.pgyerPage ||
+            update.usesPgyerApi
+        ? UpdateDownloadStage.resolving
+        : UpdateDownloadStage.downloading;
     receivedBytes = 0;
     totalBytes = update.apkSizeBytes;
     apkPath = null;
@@ -110,6 +121,32 @@ class AppUpdateDownload extends ChangeNotifier {
     http.Client? client;
     var keepComplete = false;
     try {
+      ResolvedApkDownload? resolved;
+      if (update.usesPgyerApi) {
+        client = _clientFactory();
+        _client = client;
+        resolved = await _wait(
+          resolvePgyerApiDownload(
+            client: client,
+            update: update,
+            timeout: timeout,
+          ),
+          cancellation,
+        );
+        _check(cancellation);
+        stage = UpdateDownloadStage.downloading;
+        _emit();
+      } else if (update.downloadMode == AppUpdateDownloadMode.pgyerPage) {
+        final page = update.downloadPageUrl;
+        if (page == null || !isPinnedPgyerPage(page)) {
+          throw const UpdateDownloadException('蒲公英版本页面无效');
+        }
+        resolved = await _wait(_publicPage.resolve(page), cancellation);
+        _check(cancellation);
+        if (resolved == null) throw _Cancelled();
+        stage = UpdateDownloadStage.downloading;
+        _emit();
+      }
       if (update.apkSizeBytes != null &&
               (update.apkSizeBytes! <= 0 ||
                   update.apkSizeBytes! > maxApkBytes) ||
@@ -129,9 +166,9 @@ class AppUpdateDownload extends ChangeNotifier {
         if (await file.exists()) await file.delete();
       }
       _check(cancellation);
-      client = _clientFactory();
+      client ??= _clientFactory();
       _client = client;
-      var uri = update.apkUrl;
+      var uri = resolved?.uri ?? update.apkUrl;
       http.StreamedResponse? response;
       for (var redirects = 0; redirects <= 5; redirects++) {
         if (uri.scheme != 'https' ||
@@ -142,6 +179,7 @@ class AppUpdateDownload extends ChangeNotifier {
         final request = http.Request('GET', uri)
           ..followRedirects = false
           ..headers['accept-encoding'] = 'identity';
+        if (resolved != null) request.headers.addAll(resolved.headersFor(uri));
         final pending = client.send(request).timeout(timeout);
         // A cancelled client may still produce a response (e.g. a custom client).
         unawaited(
@@ -238,6 +276,7 @@ class AppUpdateDownload extends ChangeNotifier {
       message = '下载完成，请确认安装';
     } on _Cancelled {
       stage = UpdateDownloadStage.cancelled;
+      message = '已取消，可重新获取下载链接';
     } catch (error) {
       stage = cancellation.isCompleted
           ? UpdateDownloadStage.cancelled
@@ -262,6 +301,7 @@ class AppUpdateDownload extends ChangeNotifier {
   }
 
   Future<void> cancel() async {
+    final resolving = stage == UpdateDownloadStage.resolving;
     ++_installGeneration;
     if (stage == UpdateDownloadStage.installing) {
       stage = UpdateDownloadStage.cancelled;
@@ -272,6 +312,11 @@ class AppUpdateDownload extends ChangeNotifier {
       _emit();
     }
     if (_cancellation?.isCompleted == false) _cancellation!.complete();
+    if (resolving && !update.usesPgyerApi) {
+      try {
+        await _publicPage.cancel();
+      } catch (_) {}
+    }
     _client?.close();
     await _job;
   }
@@ -333,6 +378,7 @@ class AppUpdateDownload extends ChangeNotifier {
   }
 
   String _errorMessage(Object error) => switch (error) {
+    PgyerApiDownloadException() => error.message,
     UpdateDownloadException() => error.message,
     PlatformException() => error.message ?? '更新操作失败，请重试',
     TimeoutException() => '下载超时，请检查网络后重试',

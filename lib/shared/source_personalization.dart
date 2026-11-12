@@ -53,6 +53,7 @@ class PersonalizedSourceTile extends StatelessWidget {
     this.status,
     this.onCheck,
     this.managing = false,
+    this.quickActions = false,
   });
   final VodSourcePresentation item;
   final bool selected;
@@ -60,6 +61,7 @@ class PersonalizedSourceTile extends StatelessWidget {
   final Widget? status;
   final VoidCallback? onCheck;
   final bool managing;
+  final bool quickActions;
 
   @override
   Widget build(BuildContext context) {
@@ -102,7 +104,7 @@ class PersonalizedSourceTile extends StatelessWidget {
                               ),
                             ),
                           ),
-                          if (item.pinned) ...[
+                          if (item.pinned && !quickActions) ...[
                             const SizedBox(width: 8),
                             Icon(
                               Icons.push_pin,
@@ -184,10 +186,35 @@ class PersonalizedSourceTile extends StatelessWidget {
                     ],
                   ),
                 ),
-                if (managing) ...[
+                if (managing || quickActions) ...[
                   const SizedBox(width: 4),
-                  SourcePinButton(item: item),
-                  SourceCustomizationMenu(item: item, onCheck: onCheck),
+                  SourcePinButton(
+                    item: item,
+                    icon: quickActions ? Icons.vertical_align_top : null,
+                  ),
+                  if (managing)
+                    SourceCustomizationMenu(item: item, onCheck: onCheck)
+                  else
+                    IconButton(
+                      key: ValueKey('source-edit-note-${item.source.id}'),
+                      tooltip: '编辑${item.name}备注',
+                      constraints: const BoxConstraints(
+                        minWidth: 44,
+                        minHeight: 44,
+                      ),
+                      padding: const EdgeInsets.all(12),
+                      icon: Icon(
+                        Icons.edit_outlined,
+                        size: 20,
+                        color: colors.secondary,
+                      ),
+                      onPressed: () => SourceEditSheet.show(
+                        context,
+                        item.source,
+                        item.customization,
+                        includeDisplayName: false,
+                      ),
+                    ),
                 ],
               ],
             ),
@@ -199,8 +226,9 @@ class PersonalizedSourceTile extends StatelessWidget {
 }
 
 class SourcePinButton extends ConsumerWidget {
-  const SourcePinButton({super.key, required this.item});
+  const SourcePinButton({super.key, required this.item, this.icon});
   final VodSourcePresentation item;
+  final IconData? icon;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) => IconButton(
@@ -209,7 +237,7 @@ class SourcePinButton extends ConsumerWidget {
     constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
     padding: const EdgeInsets.all(12),
     icon: Icon(
-      item.pinned ? Icons.push_pin : Icons.push_pin_outlined,
+      icon ?? (item.pinned ? Icons.push_pin : Icons.push_pin_outlined),
       size: 20,
       color: item.pinned
           ? context.appColors.accentForeground

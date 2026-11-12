@@ -74,7 +74,7 @@ class HomeCuratedBody extends StatelessWidget {
         child: CuratedVideoGrid(
           slots: c.slots,
           onTap: onSlotTap,
-          topPadding: 12,
+          topPadding: 8,
           bottomPadding: 96,
           controller: scrollController,
           physics: AlwaysScrollableScrollPhysics(),

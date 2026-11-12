@@ -90,7 +90,7 @@ class ResourceFetcher {
     this.entryKey,
     this.contentKeyHash,
     this.revisionKeyHash,
-    this.onCacheBypass,
+    this.onCacheWriteStatusChanged,
     this.onResourceLength,
     this.onBytesReceived,
     this.failOnCacheUnavailable = false,
@@ -106,7 +106,10 @@ class ResourceFetcher {
   final String? entryKey;
   final String? contentKeyHash;
   final String? revisionKeyHash;
-  final void Function(PlaybackFallbackReason reason)? onCacheBypass;
+
+  /// Reports a cache write failure, or null after a later successful commit.
+  final void Function(PlaybackFallbackReason? reason)?
+  onCacheWriteStatusChanged;
   final void Function(String resourceId, int length)? onResourceLength;
   final void Function(int bytes)? onBytesReceived;
   final bool failOnCacheUnavailable;
@@ -116,7 +119,7 @@ class ResourceFetcher {
   /// TS 同步字节/fMP4 box 头），字节数比对仍然有效。
   final bool encryptedSegments;
   final SingleFlight<CacheFetchResult> singleFlight;
-  bool _reportedCacheBypass = false;
+  PlaybackFallbackReason? _cacheWriteFailure;
 
   /// 预取在途的 resourceId（覆盖响应头+body 全程，由 endBackground 解除）。
   /// 播放路径发现同一片在预取时独立回源，不 join——缓存 body 是单订阅流，
@@ -371,7 +374,7 @@ class ResourceFetcher {
       });
     }
     if (lease == null) {
-      _reportCacheBypass(PlaybackFallbackReason.cacheQuotaExceeded);
+      _reportCacheWriteStatus(PlaybackFallbackReason.cacheQuotaExceeded);
       if (failOnCacheUnavailable) {
         await upstream.stream.listen((_) {}).cancel();
         throw const CacheQuotaException();
@@ -395,7 +398,7 @@ class ResourceFetcher {
     // 写入前守卫：条目在 reserve 之后被删除时不再重建目录，直接旁路。
     if (!await manager!.isWritable(entryKey!)) {
       await lease.cancel();
-      _reportCacheBypass(PlaybackFallbackReason.cacheWriteFailed);
+      _reportCacheWriteStatus(PlaybackFallbackReason.cacheWriteFailed);
       if (failOnCacheUnavailable) {
         await upstream.stream.listen((_) {}).cancel();
         throw const CacheEntryNotWritableException();
@@ -503,16 +506,19 @@ class ResourceFetcher {
             ext,
           );
           await resource.parent.create(recursive: true);
-          if (await part.exists()) {
-            if (await resource.exists()) await resource.delete();
-            await part.rename(resource.path);
+          if (!await part.exists()) {
+            throw FileSystemException('缓存临时文件不存在', part.path);
           }
+          if (await resource.exists()) await resource.delete();
+          await part.rename(resource.path);
           await manager!.markPartial(entryKey!, resourceId, written);
-          await lease.commitResource(
+          final committed = await lease.commitResource(
             resourceId: resourceId,
             size: written,
             ext: ext,
           );
+          if (!committed) throw const CacheEntryNotWritableException();
+          _reportCacheWriteStatus(null);
           if (trace != null) {
             _trace(trace, 'cacheCommit', {
               'durationMs': _elapsedMs(commitClock),
@@ -527,7 +533,7 @@ class ResourceFetcher {
               'errorType': error.runtimeType.toString(),
             });
           }
-          _reportCacheBypass(
+          _reportCacheWriteStatus(
             error is CacheQuotaException
                 ? PlaybackFallbackReason.cacheQuotaExceeded
                 : PlaybackFallbackReason.cacheWriteFailed,
@@ -550,7 +556,7 @@ class ResourceFetcher {
           });
         }
         finishing = true;
-        _reportCacheBypass(PlaybackFallbackReason.cacheWriteFailed);
+        _reportCacheWriteStatus(PlaybackFallbackReason.cacheWriteFailed);
         Object? closeError;
         try {
           await sink.close();
@@ -623,10 +629,10 @@ class ResourceFetcher {
     } catch (_) {}
   }
 
-  void _reportCacheBypass(PlaybackFallbackReason reason) {
-    if (_reportedCacheBypass) return;
-    _reportedCacheBypass = true;
-    onCacheBypass?.call(reason);
+  void _reportCacheWriteStatus(PlaybackFallbackReason? reason) {
+    if (_cacheWriteFailure == reason) return;
+    _cacheWriteFailure = reason;
+    onCacheWriteStatusChanged?.call(reason);
   }
 
   /// 格式魔数检查（只对已知媒体格式生效，未知扩展名一律放行）：

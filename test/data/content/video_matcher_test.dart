@@ -38,6 +38,51 @@ void main() {
     expect(result?.video.id, '3');
   });
 
+  for (final title in ['现在就出发第4季', '现在就出发4季', '现在就出发（Ｓ０４） HD']) {
+    test('matches the same season from another source titled $title', () {
+      final result = matcher.matchTarget(
+        VideoSearchTarget.fromVideo(
+          const Video(id: 'current', title: '现在就出发第四季'),
+        ),
+        [Video(id: 'candidate', title: title)],
+      );
+
+      expect(result.match?.video.id, 'candidate');
+    });
+  }
+
+  test(
+    'does not use a different season for an explicitly numbered variety',
+    () {
+      final result = matcher.matchTarget(
+        VideoSearchTarget.fromVideo(
+          const Video(id: 'current', title: '现在就出发4季', category: '综艺'),
+        ),
+        const [Video(id: 'candidate', title: '现在就出发第五季', category: '综艺')],
+      );
+
+      expect(result.outcome, VideoMatchOutcome.notFound);
+    },
+  );
+
+  test('does not replace an explicit season with an unnumbered title', () {
+    final result = matcher.matchTarget(
+      VideoSearchTarget.fromVideo(
+        const Video(
+          id: 'current',
+          title: '现在就出发第四季',
+          year: '2025',
+          category: '综艺',
+        ),
+      ),
+      const [
+        Video(id: 'candidate', title: '现在就出发', year: '2025', category: '综艺'),
+      ],
+    );
+
+    expect(result.outcome, VideoMatchOutcome.notFound);
+  });
+
   test('does not use containment for short titles', () {
     final result = matcher.match(
       const TmdbCatalogItem(

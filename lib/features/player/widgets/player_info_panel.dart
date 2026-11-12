@@ -37,6 +37,7 @@ class _PlayerInfoPanelState extends State<PlayerInfoPanel> {
   static const int _epsGroupSize = 100;
 
   bool expanded = false;
+  bool _reversed = false;
   late Set<int> _expandedEpsGroups;
 
   int get _currentIndex =>
@@ -45,7 +46,7 @@ class _PlayerInfoPanelState extends State<PlayerInfoPanel> {
   @override
   void initState() {
     super.initState();
-    _expandedEpsGroups = {_groupOf(_currentIndex)};
+    _expandedEpsGroups = {_currentGroup};
   }
 
   @override
@@ -55,13 +56,21 @@ class _PlayerInfoPanelState extends State<PlayerInfoPanel> {
         oldWidget.current.id != widget.current.id ||
         oldWidget.current.name != widget.current.name ||
         oldWidget.video.episodes.length != widget.video.episodes.length) {
-      _expandedEpsGroups.add(_groupOf(_currentIndex));
+      _expandedEpsGroups.add(_currentGroup);
     }
   }
 
-  int _groupOf(int index) {
-    final last = math.max(widget.video.episodes.length - 1, 0);
-    return index.clamp(0, last) ~/ _epsGroupSize;
+  int _reverseIndexIfNeeded(int index) =>
+      _reversed ? widget.video.episodes.length - 1 - index : index;
+
+  int get _currentGroup =>
+      math.max(0, _reverseIndexIfNeeded(_currentIndex)) ~/ _epsGroupSize;
+
+  void _toggleOrder() {
+    setState(() {
+      _reversed = !_reversed;
+      _expandedEpsGroups = {_currentGroup};
+    });
   }
 
   @override
@@ -102,13 +111,26 @@ class _PlayerInfoPanelState extends State<PlayerInfoPanel> {
           onSaved: widget.onSkipSaved,
         ),
         const SizedBox(height: 16),
-        Text(
-          '选集（${video.episodes.length}）',
-          style: TextStyle(
-            color: colors.text,
-            fontSize: 16,
-            fontWeight: FontWeight.w700,
-          ),
+        Row(
+          children: [
+            Expanded(
+              child: Text(
+                '选集（${video.episodes.length}）',
+                style: TextStyle(
+                  color: colors.text,
+                  fontSize: 16,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+            ),
+            if (video.episodes.length > 1)
+              TextButton.icon(
+                onPressed: _toggleOrder,
+                style: TextButton.styleFrom(foregroundColor: colors.secondary),
+                icon: const Icon(Icons.swap_vert, size: 18),
+                label: Text(_reversed ? '正序' : '倒序'),
+              ),
+          ],
         ),
         const SizedBox(height: 12),
         if (video.episodes.length <= _epsGroupSize)
@@ -144,6 +166,8 @@ class _PlayerInfoPanelState extends State<PlayerInfoPanel> {
     final colors = context.appColors;
     final start = group * _epsGroupSize;
     final end = math.min(start + _epsGroupSize, total);
+    final first = _reverseIndexIfNeeded(start) + 1;
+    final last = _reverseIndexIfNeeded(end - 1) + 1;
     final isExpanded = _expandedEpsGroups.contains(group);
     return InkWell(
       onTap: () => setState(() {
@@ -159,7 +183,7 @@ class _PlayerInfoPanelState extends State<PlayerInfoPanel> {
           children: [
             Expanded(
               child: Text(
-                '第 ${start + 1}–$end 集',
+                '第 $first–$last 集',
                 style: TextStyle(
                   fontSize: 14,
                   fontWeight: FontWeight.w600,
@@ -179,10 +203,14 @@ class _PlayerInfoPanelState extends State<PlayerInfoPanel> {
   }
 
   Widget _episodeGrid(List<Episode> episodes, int start, int end) {
+    final displayed = [
+      for (var index = start; index < end; index++)
+        episodes[_reverseIndexIfNeeded(index)],
+    ];
     return EpisodeGrid(
-      episodes: episodes.sublist(start, end),
-      selectedIndex: _currentIndex - start,
-      onEpisodeTap: (index) => widget.onEpisodeTap(episodes[start + index]),
+      episodes: displayed,
+      selectedIndex: _reverseIndexIfNeeded(_currentIndex) - start,
+      onEpisodeTap: (index) => widget.onEpisodeTap(displayed[index]),
     );
   }
 }

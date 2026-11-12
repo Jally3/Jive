@@ -1,3 +1,14 @@
+enum AppUpdateDownloadMode { direct, pgyerPage, pgyerApi }
+
+bool isPinnedPgyerPage(Uri uri) =>
+    uri.scheme == 'https' &&
+    uri.host == 'www.pgyer.com' &&
+    uri.userInfo.isEmpty &&
+    (!uri.hasPort || uri.port == 443) &&
+    !uri.hasQuery &&
+    !uri.hasFragment &&
+    RegExp(r'^/(?:app/view/)?[a-fA-F0-9]{32}$').hasMatch(uri.path);
+
 class AppUpdateInfo {
   const AppUpdateInfo({
     required this.versionName,
@@ -6,6 +17,9 @@ class AppUpdateInfo {
     this.releaseNotes = const [],
     this.apkSha256,
     this.apkSizeBytes,
+    this.downloadPageUrl,
+    this.downloadMode = AppUpdateDownloadMode.direct,
+    this.pgyerApiKey,
   });
 
   final String versionName;
@@ -14,6 +28,13 @@ class AppUpdateInfo {
   final List<String> releaseNotes;
   final String? apkSha256;
   final int? apkSizeBytes;
+  final Uri? downloadPageUrl;
+  final AppUpdateDownloadMode downloadMode;
+  final String? pgyerApiKey;
+
+  bool get usesPgyerApi =>
+      downloadMode == AppUpdateDownloadMode.pgyerApi ||
+      downloadMode == AppUpdateDownloadMode.pgyerPage && pgyerApiKey != null;
 
   static AppUpdateInfo? tryParse(Object? value) {
     if (value is! Map) return null;
@@ -21,6 +42,35 @@ class AppUpdateInfo {
     final versionName =
         '${json['latestVersionName'] ?? json['versionName'] ?? ''}'.trim();
     final apkUrl = Uri.tryParse('${json['apkUrl'] ?? ''}'.trim());
+    final page = json['downloadPageUrl'];
+    final downloadPageUrl = page is String ? Uri.tryParse(page) : null;
+    final modeName = json['downloadMode'] ?? 'direct';
+    final mode = AppUpdateDownloadMode.values
+        .where((m) => m.name == modeName)
+        .firstOrNull;
+    final rawKey = json['_api_key'];
+    if (json.containsKey('_api_key') &&
+        (rawKey is! String ||
+            rawKey.trim().isEmpty ||
+            rawKey.length > 256 ||
+            RegExp(r'[\x00-\x20\x7f]').hasMatch(rawKey))) {
+      return null;
+    }
+    final apiKey = rawKey as String?;
+    if (mode == null ||
+        (mode == AppUpdateDownloadMode.pgyerPage ||
+                mode == AppUpdateDownloadMode.pgyerApi) &&
+            (downloadPageUrl == null || !isPinnedPgyerPage(downloadPageUrl))) {
+      return null;
+    }
+    if (mode == AppUpdateDownloadMode.pgyerApi && apiKey == null) return null;
+    if (json.containsKey('downloadPageUrl') &&
+        (downloadPageUrl == null ||
+            downloadPageUrl.scheme != 'https' ||
+            downloadPageUrl.host.isEmpty ||
+            downloadPageUrl.userInfo.isNotEmpty)) {
+      return null;
+    }
     final hash = json['apkSha256'];
     final size = json['apkSizeBytes'];
     if ((json.containsKey('apkSha256') &&
@@ -55,6 +105,9 @@ class AppUpdateInfo {
       releaseNotes: releaseNotes,
       apkSha256: (hash as String?)?.toLowerCase(),
       apkSizeBytes: size as int?,
+      downloadPageUrl: downloadPageUrl,
+      downloadMode: mode,
+      pgyerApiKey: apiKey,
     );
   }
 }

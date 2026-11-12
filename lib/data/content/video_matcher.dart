@@ -1,3 +1,4 @@
+import '../../domain/search_identity.dart';
 import '../../domain/tmdb_catalog.dart';
 import '../../domain/video.dart';
 import '../../domain/video_search_target.dart';
@@ -40,24 +41,28 @@ class VideoMatcher {
       matchTarget(VideoSearchTarget.fromCatalog(target), results).match;
 
   VideoMatchResult matchTarget(VideoSearchTarget target, List<Video> results) {
-    final strict = _matchStrict(target, results);
+    final explicitSeason = parseSeasonNumber(target.title);
+    final strict = _matchStrict(target, results, explicitSeason);
     if (strict.outcome != VideoMatchOutcome.notFound ||
-        target.category != 'variety') {
+        target.category != 'variety' ||
+        explicitSeason != null) {
       return strict;
     }
     return _matchVarietyLatestSeason(target, results);
   }
 
-  VideoMatchResult _matchStrict(VideoSearchTarget target, List<Video> results) {
+  VideoMatchResult _matchStrict(
+    VideoSearchTarget target,
+    List<Video> results,
+    int? explicitSeason,
+  ) {
     final scored = <({Video video, int score, int? season})>[];
     for (final candidate in results.take(10)) {
-      final score = _score(target, candidate);
+      final season = parseSeasonNumber(candidate.title);
+      if (explicitSeason != null && season != explicitSeason) continue;
+      final score = _score(target, candidate, season);
       if (score == null) continue;
-      scored.add((
-        video: candidate,
-        score: score,
-        season: parseSeasonNumber(candidate.title),
-      ));
+      scored.add((video: candidate, score: score, season: season));
     }
     if (scored.isEmpty) return const VideoMatchResult.notFound();
 
@@ -133,7 +138,7 @@ class VideoMatcher {
     );
   }
 
-  int? _score(VideoSearchTarget target, Video candidate) {
+  int? _score(VideoSearchTarget target, Video candidate, int? season) {
     final title = normalizeVideoTitle(candidate.title);
     if (title.isEmpty) return null;
     final localized = normalizeVideoTitle(target.title);
@@ -178,7 +183,6 @@ class VideoMatcher {
       }
     }
 
-    final season = parseSeasonNumber(candidate.title);
     final desiredSeason = target.latestSeasonNumber;
     if (desiredSeason != null && season != null) {
       if (desiredSeason == season) {
@@ -223,19 +227,26 @@ class VideoMatcher {
   }
 }
 
-String normalizeVideoTitle(String value) => value
+String _compactVideoTitle(String value) => value
     .toLowerCase()
     .replaceAll('Ⅱ', '2')
     .replaceAll('Ⅲ', '3')
     .replaceAll(RegExp(r'[\s·・—_\-:：/\\,.，。!！?？()（）\[\]【】]+'), '');
 
+String normalizeVideoTitle(String value) {
+  final parsed = parseSearchTitle(value);
+  final season = parsed.seasonNumber;
+  if (season == null || parsed.baseTitle.isEmpty) {
+    return _compactVideoTitle(value);
+  }
+  return '${_compactVideoTitle(parsed.baseTitle)}第$season季';
+}
+
 String baseVideoTitle(String value) {
-  var normalized = normalizeVideoTitle(value);
-  normalized = normalized.replaceAll(
-    RegExp(r'(?:第?[0-9一二三四五六七八九十]+季|season[0-9]+)$'),
-    '',
+  final parsed = parseSearchTitle(value);
+  return _compactVideoTitle(
+    parsed.seasonNumber == null ? value : parsed.baseTitle,
   );
-  return normalized;
 }
 
 int? parseSeasonNumber(String value) => parseVideoSeasonNumber(value);

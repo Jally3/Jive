@@ -125,7 +125,9 @@ abstract class PlayerStateBase extends ConsumerState<PlayerPage>
   bool _savedBeforePop = false;
   Future<void> _systemUiTransition = Future.value();
   int _lifecycleGeneration = 0;
-  PlaybackStatus playbackStatus = const PlaybackStatus.preparing();
+  final _playbackStatus = ValueNotifier(const PlaybackStatus.preparing());
+  PlaybackStatus get playbackStatus => _playbackStatus.value;
+  set playbackStatus(PlaybackStatus status) => _playbackStatus.value = status;
   bool playbackToggleInFlight = false;
   bool isSeeking = false;
   final ValueNotifier<Duration?> previewPosition = ValueNotifier(null);

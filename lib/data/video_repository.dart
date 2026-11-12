@@ -99,6 +99,7 @@ abstract interface class HealthAwareVideoRepository {
     int page = 1,
     int? categoryId,
     String? keyword,
+    int? pageSize,
     Duration? timeout,
     Future<void>? abortTrigger,
     bool automatic = false,
@@ -256,6 +257,7 @@ class VideoRepositoryImpl
     int page = 1,
     int? categoryId,
     String? keyword,
+    int? pageSize,
     Duration? timeout,
     Future<void>? abortTrigger,
     bool automatic = false,
@@ -266,6 +268,7 @@ class VideoRepositoryImpl
       page,
       categoryId,
       keyword,
+      pageSize,
       healthService?.networkSession,
     ]);
     var pending = _pageRequests[key];
@@ -280,6 +283,7 @@ class VideoRepositoryImpl
             page: page,
             categoryId: categoryId,
             keyword: keyword,
+            pageSize: pageSize,
             timeout: timeout,
             abortTrigger: request.abort.future,
             automatic: automatic,
@@ -323,6 +327,7 @@ class VideoRepositoryImpl
     int page = 1,
     int? categoryId,
     String? keyword,
+    int? pageSize,
     Duration? timeout,
     Future<void>? abortTrigger,
     bool automatic = false,
@@ -334,6 +339,16 @@ class VideoRepositoryImpl
           ? SourceCapability.search
           : SourceCapability.list,
       () {
+        if (pageSize != null && adapter is MacCmsV10Adapter) {
+          return adapter.fetchPageCancellable(
+            source,
+            page: page,
+            categoryId: categoryId,
+            keyword: keyword,
+            pageSize: pageSize,
+            abortTrigger: abortTrigger,
+          );
+        }
         if (abortTrigger != null && adapter is CancellableVodSourceAdapter) {
           return (adapter as CancellableVodSourceAdapter).fetchPageCancellable(
             source,

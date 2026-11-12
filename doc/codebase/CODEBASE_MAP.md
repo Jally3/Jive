@@ -11,8 +11,9 @@ lib/
     ├── app.dart                       # 根组件 JiveApp 与 AppShell：主题、启动闸门、三页导航、首页有效滚动距离转发、下载生命周期及追更前台检查
     ├── theme.dart                     # 「夜幕影院 / 暖昼」双主题：AppPalette 与 ThemeData
     └── widgets/
-        ├── floating_nav_bar.dart      # 悬浮玻璃导航：三个 Tab、追更红点、选中反馈、随机反光与可见性/前后台感知的呼吸背光生命周期
-        └── nav_reflection.dart        # 导航反光：受控随机配色、400ms 切换过渡、每 240dp 滚动换色、上沿柔光、全环绕彩色边框与动态模糊弥散背光绘制
+        ├── floating_nav_bar.dart      # 悬浮玻璃导航：三个 Tab、追更红点、随机反光、呼吸背光和抛球动效的触发与生命周期
+        ├── nav_reflection.dart        # 导航反光：受控随机配色、400ms 切换过渡、每 240dp 滚动换色、上沿柔光、全环绕彩色边框与动态模糊弥散背光绘制
+        └── nav_tab_shatter.dart       # 导航抛球：飞行轨迹、彩色碎片、图标回弹时间轴和日夜配色绘制
 ```
 
 ## 共享组件（`lib/shared/`）
@@ -46,12 +47,13 @@ lib/shared/
 ```text
 lib/domain/
 ├── device_status.dart                 # 设备状态值对象：网络类型、电量百分比与充电/低电量状态
-├── app_update_info.dart               # APK 版本清单模型：版本、HTTPS 地址、更新说明及可选 SHA-256/文件大小校验字段
+├── app_update_info.dart               # APK 清单：版本、直链/固定蒲公英页模式、说明及可选 SHA-256/文件大小
 ├── recommendation.dart                # 后端推荐候选、模式、会话、分页、元数据与缓存模型
 ├── video.dart                         # 核心模型：Video / VideoRef / Episode / PlaybackLine / VideoCategory / VideoPage
 ├── video_feed.dart                    # 首页内容维度：默认 / 猜你喜欢 / 最新 / 最热 / 高分
 ├── tmdb_catalog.dart                  # TMDB Catalog 模型：条目、媒体类型、五种筛选范围与快照解析
 ├── video_search_target.dart           # 跨源搜索目标：脱离 VideoRef 统一承载标题/别名/年份/媒体类型/季数
+├── search_identity.dart               # 搜索与跨源匹配共用的片名季号解析，以及搜索结果的去重身份
 ├── vod_source.dart                    # VOD 源模型 VodSource：JSON 解析、HTTPS 与启用状态校验
 ├── vod_source_customization.dart      # 来源个人设置：显示名/标签/备注、互斥的置顶与置底序列及版本化 JSON 容错
 ├── library.dart                       # 统一内容库记录 FavoriteRecord：收藏/追更状态、剧集版本、未读更新与兼容解析
@@ -117,8 +119,10 @@ lib/data/vod_source/
 
 ```text
 lib/data/update/
-├── app_update_service.dart            # Android APK 检查：自动静默/手动错误反馈，与用户主动选择的外部浏览器下载兜底
+├── app_update_service.dart            # Android APK 检查：自动静默/手动反馈，浏览器兜底优先使用公开蒲公英页
 ├── app_update_download.dart           # 独立 APK 流式下载：进度、取消重试、长度/哈希/包检查编排与确认安装状态
+├── pgyer_public_download.dart         # 可见蒲公英页寻址通道、临时下载上下文及跨域 Cookie 隔离
+├── pgyer_api_download.dart            # 手机直调蒲公英安装 API：从清单读取 Key，固定版本寻址后直接下载，无网页
 └── app_update_installer.dart          # Android 安装 MethodChannel：更新目录、包检查、安装授权和系统安装器结果
 ```
 
@@ -242,7 +246,6 @@ lib/features/
 │   ├── search_compact_bar.dart        # 结果滚动时的单行摘要：模式/来源、结果数量、加载和来源操作
 │   ├── multi_source_search_controller.dart  # 多源搜索编排：共享健康、固定范围、两槽请求、综合分页/刷新与聚合投影
 │   ├── search_group.dart              # 会话分组索引：稳定成员、来源计数与来源刷新投影
-│   ├── search_identity.dart           # 搜索标准身份：受控季号归一化、元数据冲突检测与年份/版本隔离
 │   ├── search_mode_preferences.dart   # 综合/按来源模式偏好：本机保存、默认综合、失败保留会话选择
 │   └── search_launch_request.dart      # 跨页面搜索请求与内存健康重试关键词：起始来源、当前源审阅模式、不落盘上下文
 ├── detail/
@@ -308,6 +311,8 @@ lib/features/
 tool/
 ├── check_flutter_sdk.sh               # 校验生成配置引用的 Flutter SDK 与 .fvmrc 一致
 ├── restore_fvm.sh                     # 恢复其他 Flutter 发行版命令运行后受影响的 FVM 生成配置
+├── prepare_pgyer_release.py           # 从同一最终 APK 校验包名/版本，生成静态清单、兼容 APK 与摘要文件
+├── run_public_page_acceptance.sh      # 仅允许专用模拟器执行公开页集成测试，避免 Flutter 测试结束卸载真机 App
 ├── playback_trace_report.html         # 离线静态报告：阶段排行/对比，并展示代理清单与前三个启动资源的缓存、TTFB、下载和下游耗时
 ├── run_with_playback_trace.sh          # 开启启动耗时诊断运行 App，并把追踪行实时写入 logs/playback_trace.log
 └── run_top10_playback_trace.sh         # 集成测试自动播放首页前 10 个不同视频，汇总写入 playback_trace_top10.log
@@ -342,3 +347,5 @@ test/
 - `android/app/src/main/kotlin/com/jive/app/jive/PlaybackCompatibility.kt`：原生偏好、当前启动模式、一次性续播快照、保存与重启通道。
 - `android/app/src/main/kotlin/com/jive/app/jive/PlaybackRestartActivity.kt`：私有独立进程的应用重启入口，确保引擎渲染后端重新初始化。
 - `third_party/video_player_android/`：固定 2.9.5 的 Android 实现；改动清单见 `JIVE_PATCH.md`。新增 `LegacySurfaceProducer.java` 使用公开 SurfaceTexture 接口；`SurfaceCompatibilityFailure.java` 识别可供用户尝试兼容路径的海思初始化失败。
+
+公开页集成验收入口：`integration_test/pgyer_public_download_test.dart` 验证可见页面下载交接、完整 APK 和包校验，不确认安装。仅通过 `bash tool/run_public_page_acceptance.sh` 在专用模拟器运行；Flutter 集成测试结束会卸载 App，不可直接用于私人手机。

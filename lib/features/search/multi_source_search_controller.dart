@@ -13,8 +13,11 @@ class SourceSearchState {
     this.total,
     this.hasMore = true,
     this.loading = false,
+    this.queued = false,
     this.queried = false,
     this.error,
+    this.limitedSearch = false,
+    this.limitReached = false,
   });
 
   final List<Video> items;
@@ -22,8 +25,13 @@ class SourceSearchState {
   final int? total;
   final bool hasMore;
   final bool loading;
+  final bool queued;
+  bool get pending => queued || loading;
   final bool queried;
   final String? error;
+  final bool limitedSearch;
+  final bool limitReached;
+  bool get hideTab => error != null && items.isEmpty;
 
   SourceSearchState copyWith({
     List<Video>? items,
@@ -31,6 +39,7 @@ class SourceSearchState {
     int? total,
     bool? hasMore,
     bool? loading,
+    bool? queued,
     bool? queried,
     String? error,
     bool clearError = false,
@@ -40,8 +49,11 @@ class SourceSearchState {
     total: total ?? this.total,
     hasMore: hasMore ?? this.hasMore,
     loading: loading ?? this.loading,
+    queued: queued ?? this.queued,
     queried: queried ?? this.queried,
     error: clearError ? null : (error ?? this.error),
+    limitedSearch: limitedSearch,
+    limitReached: limitReached,
   );
 }
 
@@ -76,13 +88,16 @@ bool canSupplementSearchSource(
   SourceSearchState? state, {
   required bool deferred,
 }) =>
-    state?.loading != true &&
+    state?.pending != true &&
     (state?.queried != true || state?.error != null || deferred);
 
 /// 数量降级展示：接口提供准确 total 时显示数字；只能从分页推断还有更多时
 /// 显示 N+；无 total 且分页也无法推断时显示“有结果”，不得用第一页条数冒充总数。
 String formatSourceCount(SourceSearchState? state) {
   if (state == null || !state.queried) return '';
+  if (state.limitedSearch && state.items.isNotEmpty) {
+    return '${state.items.length} 条';
+  }
   if (state.error != null) return '!';
   if (state.total != null) return '${state.total}';
   if (state.items.isEmpty) return '0';
@@ -99,10 +114,16 @@ class _CacheEntry {
 }
 
 class MultiSourceSearchController extends ChangeNotifier {
+  static const _stormSourceId = 'bfzy';
+  static const _stormPageSize = 10;
+  static const _stormPageLimit = 3;
+  static final _titleWhitespace = RegExp(r'\s+');
+
   MultiSourceSearchController({
     required this.repository,
     required this.globalSource,
     required this.allSources,
+    this.sourceOrder,
     this.health,
     @visibleForTesting Duration? requestTimeout,
   }) : _requestTimeout = requestTimeout ?? const Duration(seconds: 8),
@@ -110,6 +131,7 @@ class MultiSourceSearchController extends ChangeNotifier {
   final VideoRepository repository;
   VodSource globalSource;
   final List<VodSource> allSources;
+  final List<VodSource> Function()? sourceOrder;
   final SourceHealthService? health;
   final Duration _requestTimeout;
   SearchSessionState _state;
@@ -125,6 +147,15 @@ class MultiSourceSearchController extends ChangeNotifier {
   bool _disposed = false, _paging = false;
   String _anchor = '';
   List<VodSource> _automatic = [];
+  List<VodSource> _sourceRange = [];
+  bool _sourceViewRequested = false;
+  List<String> get sourceRangeIds =>
+      _sourceRange.map((source) => source.id).toList();
+  Set<String> get sourceTabIds => {
+    ...sourceRangeIds,
+    ..._state.sources.keys,
+    if (_state.activeSourceId.isNotEmpty) _state.activeSourceId,
+  };
   final Set<String> deferred = {};
   final Set<String> _scope = {};
   String? paginationNotice;
@@ -226,6 +257,7 @@ class MultiSourceSearchController extends ChangeNotifier {
     _groups.clear();
     deferred.clear();
     _scope.clear();
+    _sourceRange = [];
     _state = SearchSessionState(activeSourceId: globalSource.id);
     _notify();
   }
@@ -235,6 +267,7 @@ class MultiSourceSearchController extends ChangeNotifier {
     _groups.clear();
     deferred.clear();
     _scope.clear();
+    _sourceRange = [];
     _state = SearchSessionState(activeSourceId: _state.activeSourceId);
     _notify();
   }
@@ -243,9 +276,11 @@ class MultiSourceSearchController extends ChangeNotifier {
     String keyword, {
     bool immediate = false,
     bool includeBackups = true,
+    bool sourceView = false,
   }) {
     _debounce?.cancel();
     _backupDelay?.cancel();
+    _sourceViewRequested = sourceView;
     if (keyword.trim().isEmpty) {
       clear();
       return;
@@ -264,12 +299,71 @@ class MultiSourceSearchController extends ChangeNotifier {
     String keyword, {
     required String sourceId,
     bool includeBackups = true,
+    bool sourceView = false,
   }) {
     final id = _searchable.any((s) => s.id == sourceId)
         ? sourceId
         : globalSource.id;
     _state = _state.copyWith(activeSourceId: id);
-    search(keyword, immediate: true, includeBackups: includeBackups);
+    search(
+      keyword,
+      immediate: true,
+      includeBackups: includeBackups,
+      sourceView: sourceView,
+    );
+  }
+
+  void setSourceView(bool enabled) {
+    _sourceViewRequested = enabled;
+    if (!enabled ||
+        _state.keyword.isEmpty ||
+        _state.generation != _searchGeneration ||
+        _debounce?.isActive == true) {
+      return;
+    }
+    if (_sourceRange.isNotEmpty) {
+      _notify();
+      return;
+    }
+    _backupDelay?.cancel();
+    _sourceRange = _firstSearchableSources();
+    final active = _state.activeSourceId;
+    if (_state.sources[active]?.queried != true &&
+        !_sourceRange.any((source) => source.id == active)) {
+      _state = _state.copyWith(activeSourceId: _defaultSourceId);
+    }
+    unawaited(_queueSourceRange());
+  }
+
+  List<VodSource> _firstSearchableSources() =>
+      (sourceOrder?.call() ?? _searchable).take(10).toList();
+
+  String get _defaultSourceId =>
+      _sourceRange.any((source) => source.id == globalSource.id)
+      ? globalSource.id
+      : _sourceRange.firstOrNull?.id ?? globalSource.id;
+
+  Future<void> _queueSourceRange() {
+    final gen = _searchGeneration;
+    final active = _state.activeSourceId;
+    final missing = [
+      ..._sourceRange.where((source) => source.id == active),
+      ..._sourceRange.where((source) => source.id != active),
+    ].where((source) => _state.sources[source.id]?.queried != true).toList();
+    _state = _state.copyWith(
+      sources: {
+        ..._state.sources,
+        for (final source in missing)
+          source.id: const SourceSearchState(queued: true),
+      },
+    );
+    deferred.removeAll(missing.map((source) => source.id));
+    _notify();
+    return _pool(
+      missing,
+      (source) => _request(source, 1, gen, manual: true),
+      gen,
+    );
   }
 
   Future<void> _start(String keyword, bool backups) async {
@@ -281,6 +375,20 @@ class MultiSourceSearchController extends ChangeNotifier {
     _scope.clear();
     deferred.clear();
     paginationNotice = null;
+    _sourceRange = backups && _sourceViewRequested
+        ? _firstSearchableSources()
+        : [];
+    if (_sourceRange.isNotEmpty) {
+      _anchor = _defaultSourceId;
+      _automatic = [];
+      _state = SearchSessionState(
+        keyword: keyword,
+        activeSourceId: _anchor,
+        generation: generation,
+      );
+      await _queueSourceRange();
+      return;
+    }
     _anchor = _state.activeSourceId;
     _automatic = [
       if (_searchable.where((s) => s.id == _anchor).firstOrNull case final s?)
@@ -347,8 +455,50 @@ class MultiSourceSearchController extends ChangeNotifier {
   }
 
   Future<void> _probe(int gen) => _pool(_automatic.skip(1).toList(), (s) async {
-    if (_state.sources[s.id]?.queried != true) await _request(s, 1, gen);
+    final state = _state.sources[s.id];
+    if (state?.queried != true && state?.queued != true) {
+      await _request(s, 1, gen);
+    }
   }, gen);
+
+  Future<VideoPage> _fetchSearchPage(
+    VodSource source,
+    int page,
+    int gen, {
+    required bool manual,
+    int? pageSize,
+  }) async {
+    final keyword = _state.keyword;
+    final key = '${source.id}:$keyword:$page';
+    final cached = _cache[key];
+    if (cached != null && !cached.expired) return cached.page;
+    final abort = _abort.future;
+    final repo = repository;
+    final result = repo is HealthAwareVideoRepository
+        ? await (repo as HealthAwareVideoRepository).fetchPageWithHealth(
+            source,
+            page: page,
+            keyword: keyword,
+            pageSize: pageSize,
+            timeout: _requestTimeout,
+            abortTrigger: abort,
+            automatic: !manual,
+          )
+        : await Future.any<VideoPage>([
+            repo
+                .fetchPage(source, page: page, keyword: keyword)
+                .timeout(_requestTimeout),
+            abort.then<VideoPage>((_) => throw StateError('Search cancelled')),
+          ]);
+    if (gen == _searchGeneration && !_disposed) {
+      _cache[key] = _CacheEntry(result, DateTime.now());
+    }
+    return result;
+  }
+
+  String _searchTitle(String value) =>
+      value.toLowerCase().replaceAll(_titleWhitespace, '');
+
   Future<void> _request(
     VodSource source,
     int page,
@@ -374,9 +524,16 @@ class MultiSourceSearchController extends ChangeNotifier {
     final before = _state.sources[source.id] ?? const SourceSearchState();
     _update(
       source.id,
-      before.copyWith(loading: true, queried: true, clearError: true),
+      before.copyWith(
+        queued: false,
+        loading: true,
+        queried: true,
+        clearError: !before.hideTab,
+      ),
     );
     final abort = _abort.future;
+    final limitedSearch = source.id == _stormSourceId;
+    var requestedPage = page;
     Completer<void>? slot;
     try {
       while (_slots.length >= 2) {
@@ -385,50 +542,56 @@ class MultiSourceSearchController extends ChangeNotifier {
       }
       slot = Completer<void>();
       _slots.add(slot);
-      final key = '${source.id}:${_state.keyword}:$page';
-      final cached = _cache[key];
+      final keyword = limitedSearch ? _searchTitle(_state.keyword) : '';
       VideoPage result;
-      if (cached != null && !cached.expired) {
-        result = cached.page;
-      } else {
-        final repo = repository;
-        result = repo is HealthAwareVideoRepository
-            ? await (repo as HealthAwareVideoRepository).fetchPageWithHealth(
-                source,
-                page: page,
-                keyword: _state.keyword,
-                timeout: _requestTimeout,
-                abortTrigger: _abort.future,
-                automatic: !manual,
-              )
-            : await Future.any<VideoPage>([
-                repo
-                    .fetchPage(source, page: page, keyword: _state.keyword)
-                    .timeout(_requestTimeout),
-                abort.then<VideoPage>(
-                  (_) => throw StateError('Search cancelled'),
-                ),
-              ]);
-        if (gen != _searchGeneration || _disposed) return;
-        _cache[key] = _CacheEntry(result, DateTime.now());
+      List<Video> matches;
+      final known = <String>{
+        if (page > 1) ...before.items.map((video) => video.globalId),
+      };
+      while (true) {
+        result = await _fetchSearchPage(
+          source,
+          requestedPage,
+          gen,
+          manual: manual,
+          pageSize: limitedSearch ? _stormPageSize : null,
+        );
+        if (gen != _searchGeneration || _disposed || _seq[source.id] != seq) {
+          return;
+        }
+        matches = limitedSearch
+            ? result.items
+                  .take(_stormPageSize)
+                  .where((video) => _searchTitle(video.title).contains(keyword))
+                  .where((video) => known.add(video.globalId))
+                  .toList()
+            : result.items;
+        if (!limitedSearch ||
+            matches.isNotEmpty ||
+            !result.hasMore ||
+            requestedPage >= _stormPageLimit) {
+          break;
+        }
+        requestedPage++;
       }
-      if (gen != _searchGeneration || _disposed || _seq[source.id] != seq) {
-        return;
-      }
-      final known = <String>{};
+      final seen = <String>{};
       final items = [
         if (page > 1) ...before.items,
-        ...result.items,
-      ].where((v) => known.add(v.globalId)).toList();
+        ...matches,
+      ].where((v) => seen.add(v.globalId)).toList();
+      final limitReached =
+          limitedSearch && requestedPage >= _stormPageLimit && result.hasMore;
       _scope.add(source.id);
-      _groups.add(result.items);
+      _groups.add(matches);
       _update(
         source.id,
         SourceSearchState(
           items: items,
-          nextPage: page + 1,
-          total: result.total ?? before.total,
-          hasMore: result.hasMore,
+          nextPage: requestedPage + 1,
+          total: limitedSearch ? items.length : result.total ?? before.total,
+          hasMore: result.hasMore && !limitReached,
+          limitedSearch: limitedSearch,
+          limitReached: limitReached,
           queried: true,
         ),
       );
@@ -438,7 +601,13 @@ class MultiSourceSearchController extends ChangeNotifier {
       }
       _update(
         source.id,
-        before.copyWith(loading: false, queried: true, error: e.toString()),
+        before.copyWith(
+          queued: false,
+          loading: false,
+          queried: true,
+          nextPage: requestedPage,
+          error: e.toString(),
+        ),
       );
     } finally {
       if (slot != null) {
@@ -453,7 +622,10 @@ class MultiSourceSearchController extends ChangeNotifier {
     _state = _state.copyWith(activeSourceId: id);
     _notify();
     final s = _state.sources[id];
-    if (s?.loading == true || (s?.queried == true && s?.error == null)) return;
+    if (s?.pending == true ||
+        (s?.queried == true && (_sourceRange.isNotEmpty || s?.error == null))) {
+      return;
+    }
     await searchSingleSource(id);
   }
 
@@ -463,6 +635,7 @@ class MultiSourceSearchController extends ChangeNotifier {
     if (s == null) return;
     _scope.add(id);
     final current = _state.sources[id];
+    if (current?.queued == true) return;
     await _request(
       s,
       current?.error != null ? current!.nextPage : 1,
@@ -473,7 +646,7 @@ class MultiSourceSearchController extends ChangeNotifier {
 
   List<VodSource> get _remainingSources => _searchable.where((source) {
     final state = _state.sources[source.id];
-    return state?.queried != true && state?.loading != true;
+    return state?.queried != true && state?.pending != true;
   }).toList();
 
   int get remainingSourceCount => _remainingSources.length;
@@ -518,7 +691,7 @@ class MultiSourceSearchController extends ChangeNotifier {
     await _pool(_remainingSources, (source) async {
       // A source may have started while waiting for a request slot.
       final state = _state.sources[source.id];
-      if (state?.queried == true || state?.loading == true) return;
+      if (state?.queried == true || state?.pending == true) return;
       await searchSingleSource(source.id);
     }, gen);
   }
@@ -537,6 +710,7 @@ class MultiSourceSearchController extends ChangeNotifier {
 
   Future<void> retrySource(String id) async {
     if (_state.keyword.isEmpty) return;
+    if (_state.sources[id]?.queued == true) return;
     final source = _searchable.where((source) => source.id == id).firstOrNull;
     if (source == null) return;
     _scope.add(id);
@@ -547,6 +721,12 @@ class MultiSourceSearchController extends ChangeNotifier {
       manual: true,
     );
   }
+
+  Future<void> retryFailedSources() => searchSelectedSources(
+    _state.sources.entries
+        .where((entry) => entry.value.error != null)
+        .map((entry) => entry.key),
+  );
 
   Future<void> loadMore() async {
     final s = _searchable
@@ -614,6 +794,7 @@ class MultiSourceSearchController extends ChangeNotifier {
   Future<void> refresh() async {
     if (_state.keyword.isEmpty) return;
     final id = _state.activeSourceId;
+    if (_state.sources[id]?.pending == true) return;
     _cache.removeWhere((k, _) => k.startsWith('$id:${_state.keyword}:'));
     _seq[id] = (_seq[id] ?? 0) + 1;
     _groups.removeSource(id);
@@ -626,7 +807,9 @@ class MultiSourceSearchController extends ChangeNotifier {
     if (_state.keyword.isEmpty) return;
     final keyword = _state.keyword;
     final active = _state.activeSourceId;
-    final fixed = List<VodSource>.of(_automatic);
+    final fixed = List<VodSource>.of(
+      _sourceRange.isEmpty ? _automatic : _sourceRange,
+    );
     _cancel();
     _groups.clear();
     _scope.clear();
@@ -640,6 +823,10 @@ class MultiSourceSearchController extends ChangeNotifier {
       generation: _searchGeneration,
     );
     paginationNotice = '刷新当前范围，其他来源可补查';
+    if (_sourceRange.isNotEmpty) {
+      await _queueSourceRange();
+      return;
+    }
     _notify();
     final gen = _searchGeneration;
     await _pool(
@@ -661,7 +848,20 @@ class MultiSourceSearchController extends ChangeNotifier {
   }
 
   void _notify() {
-    if (!_disposed) notifyListeners();
+    if (_disposed) return;
+    if (_sourceViewRequested &&
+        _state.sources[_state.activeSourceId]?.hideTab == true) {
+      final ids = sourceTabIds.toList();
+      final index = ids.indexOf(_state.activeSourceId);
+      final replacement = [
+        ...ids.skip(index + 1),
+        ...ids.take(index).toList().reversed,
+      ].where((id) => _state.sources[id]?.hideTab != true).firstOrNull;
+      if (replacement != null) {
+        _state = _state.copyWith(activeSourceId: replacement);
+      }
+    }
+    notifyListeners();
   }
 
   @override

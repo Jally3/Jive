@@ -236,7 +236,7 @@ void main() {
     expect(find.text('追更剧集'), findsNothing);
   });
 
-  testWidgets('follow card overlays latest episode and unread count', (
+  testWidgets('follow badge leaves tab labels centered in their tap targets', (
     tester,
   ) async {
     final now = DateTime.utc(2026, 9, 8);
@@ -275,6 +275,21 @@ void main() {
       find.descendant(of: tabBadge, matching: find.text('1')),
       findsOneWidget,
     );
+    Finder tabLabel(String title) =>
+        find.descendant(of: find.byType(TabBar), matching: find.text(title));
+
+    for (final title in ['追更', '收藏', '最近观看']) {
+      final label = tabLabel(title);
+      final tapTarget = find.ancestor(
+        of: label,
+        matching: find.byType(InkWell),
+      );
+      expect(
+        tester.getCenter(label).dx,
+        closeTo(tester.getCenter(tapTarget).dx, 0.1),
+      );
+    }
+    final followLabelX = tester.getCenter(tabLabel('追更')).dx;
 
     final container = ProviderScope.containerOf(
       tester.element(find.byType(ProfilePage)),
@@ -287,6 +302,7 @@ void main() {
     expect(find.text('更新至 第12集'), findsOneWidget);
     expect(find.byKey(const ValueKey('video-card-badge')), findsNothing);
     expect(find.byKey(const ValueKey('follow-tab-update-badge')), findsNothing);
+    expect(tester.getCenter(tabLabel('追更')).dx, closeTo(followLabelX, 0.1));
   });
 
   testWidgets('follow check failure stays in subtitle without a badge', (

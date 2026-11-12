@@ -78,7 +78,7 @@ class WriteLease {
   Future<bool> ensureCapacity(int totalBytes) =>
       _manager._resizeLease(this, totalBytes);
 
-  Future<void> commitResource({
+  Future<bool> commitResource({
     required String resourceId,
     required int size,
     required String ext,
@@ -615,7 +615,7 @@ class CacheManager {
         _scheduleIndexSave();
       });
 
-  Future<void> _commitResource(
+  Future<bool> _commitResource(
     WriteLease lease, {
     required String resourceId,
     required int size,
@@ -623,10 +623,12 @@ class CacheManager {
   }) => _lock.synchronize(() async {
     _pending.remove(lease.id);
     final entry = _entries[lease.entryKey];
-    if (entry == null || entry.status == CacheEntryStatus.deleting) return;
+    if (entry == null || entry.status == CacheEntryStatus.deleting) {
+      return false;
+    }
     final records = _resources[lease.entryKey] ??= {};
     final existing = records[resourceId];
-    if (existing != null && existing.complete) return;
+    if (existing != null && existing.complete) return true;
     final partSize = existing != null && !existing.complete ? existing.size : 0;
     final committed = entry.committedResourceCount + 1;
     final offline =
@@ -650,6 +652,7 @@ class CacheManager {
     );
     await _persistState(lease.entryKey);
     _scheduleIndexSave();
+    return true;
   });
 
   Future<void> _cancelLease(WriteLease lease) => _lock.synchronize(() async {

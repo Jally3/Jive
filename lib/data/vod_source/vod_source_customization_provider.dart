@@ -27,6 +27,22 @@ class VodSourceCustomizationsNotifier
 
   Future<void> save(String id, VodSourceCustomization value) =>
       _update((current) => current.update(id, value));
+  Future<void> saveNoteAndTags(
+    String id, {
+    required String note,
+    required Set<VodContentTag> tags,
+  }) => _update((current) {
+    final source = current.forSource(id);
+    return current.update(
+      id,
+      VodSourceCustomization(
+        displayName: source.displayName,
+        tags: tags,
+        note: note,
+      ),
+    );
+  });
+
   Future<void> togglePinned(String id) =>
       _update((current) => current.togglePinned(id));
   Future<void> toggleDemoted(String id) =>

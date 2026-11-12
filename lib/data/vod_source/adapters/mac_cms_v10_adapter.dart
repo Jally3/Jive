@@ -22,15 +22,13 @@ class MacCmsV10Adapter
     int page = 1,
     int? categoryId,
     String? keyword,
-  }) async {
-    final query = <String, String>{'ac': 'detail', 'pg': '$page'};
-    if (categoryId != null) query['t'] = '$categoryId';
-    if (keyword != null && keyword.trim().isNotEmpty) {
-      query['wd'] = keyword.trim();
-    }
-    final json = await _request(source, query);
-    return _pageFromJson(source, json);
-  }
+  }) => fetchPageCancellable(
+    source,
+    page: page,
+    categoryId: categoryId,
+    keyword: keyword,
+    abortTrigger: null,
+  );
 
   @override
   Future<VideoPage> fetchPageCancellable(
@@ -38,13 +36,15 @@ class MacCmsV10Adapter
     int page = 1,
     int? categoryId,
     String? keyword,
-    required Future<void> abortTrigger,
+    int? pageSize,
+    required Future<void>? abortTrigger,
   }) async {
     final query = <String, String>{'ac': 'detail', 'pg': '$page'};
     if (categoryId != null) query['t'] = '$categoryId';
     if (keyword != null && keyword.trim().isNotEmpty) {
       query['wd'] = keyword.trim();
     }
+    if (pageSize != null) query['pagesize'] = '$pageSize';
     final json = await _request(source, query, abortTrigger: abortTrigger);
     return _pageFromJson(source, json);
   }

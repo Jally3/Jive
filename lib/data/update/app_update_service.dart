@@ -77,11 +77,12 @@ class AppUpdateService implements AppUpdateGateway {
 
   @override
   Future<bool> openDownload(AppUpdateInfo update) async {
-    if (update.apkUrl.scheme != 'https' || update.apkUrl.host.isEmpty) {
+    final uri = update.downloadPageUrl ?? update.apkUrl;
+    if (uri.scheme != 'https' || uri.host.isEmpty || uri.userInfo.isNotEmpty) {
       return false;
     }
     try {
-      return await _openExternalUrl(update.apkUrl);
+      return await _openExternalUrl(uri);
     } catch (_) {
       return false;
     }

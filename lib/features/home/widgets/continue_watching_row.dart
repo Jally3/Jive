@@ -38,7 +38,7 @@ class ContinueWatchingSection extends ConsumerWidget {
       child: record == null
           ? SizedBox(width: double.infinity)
           : Padding(
-              padding: EdgeInsets.fromLTRB(16, 0, 8, 8),
+              padding: EdgeInsets.fromLTRB(16, 0, 16, 8),
               child: _ContinueWatchingBar(record: record),
             ),
     );
@@ -77,8 +77,8 @@ class _ContinueWatchingBar extends ConsumerWidget {
             borderRadius: BorderRadius.circular(12),
             onTap: () =>
                 resumeWatchRecord(context: context, ref: ref, record: record),
-            child: SizedBox(
-              height: 72,
+            child: ConstrainedBox(
+              constraints: BoxConstraints(minHeight: 60),
               child: Row(
                 children: [
                   SizedBox(width: 4),
@@ -86,9 +86,10 @@ class _ContinueWatchingBar extends ConsumerWidget {
                   SizedBox(width: 10),
                   Expanded(
                     child: Padding(
-                      padding: EdgeInsets.symmetric(vertical: 8),
+                      padding: EdgeInsets.symmetric(vertical: 6),
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
+                        mainAxisSize: MainAxisSize.min,
                         children: [
                           Text(
                             record.video.title,
@@ -111,7 +112,7 @@ class _ContinueWatchingBar extends ConsumerWidget {
                               height: 1.3,
                             ),
                           ),
-                          Spacer(),
+                          SizedBox(height: 4),
                           ClipRRect(
                             borderRadius: BorderRadius.circular(1),
                             child: LinearProgressIndicator(
@@ -154,8 +155,8 @@ class _Poster extends StatelessWidget {
     return ClipRRect(
       borderRadius: BorderRadius.circular(8),
       child: SizedBox(
-        width: 48,
-        height: 64,
+        width: 36,
+        height: 48,
         child: ColoredBox(
           color: context.appColors.elevated,
           child: url.isEmpty

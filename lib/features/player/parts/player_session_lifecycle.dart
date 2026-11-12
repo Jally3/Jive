@@ -663,13 +663,18 @@ mixin PlayerSessionLifecycle on PlayerStateBase {
         cacheOnly: cacheOnly,
         startupTrace: _startupTrace,
         traceParent: traceParent,
-        onCacheBypass: (reason) {
-          _setPlaybackStatus(
-            PlaybackStatus(
-              mode: PlaybackMode.proxyWithoutCaching,
-              reason: reason,
-            ),
-            generation: generation,
+        onCacheWriteStatusChanged: (reason) {
+          if (!mounted || generation != setupGeneration) return;
+          final status = playbackStatus;
+          final hasCacheWarning = reason != null;
+          if (!status.isEdgeCaching ||
+              status.hasCacheWarning == hasCacheWarning) {
+            return;
+          }
+          playbackStatus = PlaybackStatus(
+            mode: status.mode,
+            reason: status.reason,
+            hasCacheWarning: hasCacheWarning,
           );
         },
         onStartupTraceEvent: _startupTrace?.recordStartupIoEvent,

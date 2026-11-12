@@ -16,6 +16,8 @@
 
 ## 文档职责
 
+DeepSeek 供应商迁移的增量需求见 [`DEEPSEEK_MIGRATION_REQUIREMENTS.md`](DEEPSEEK_MIGRATION_REQUIREMENTS.md)，涵盖改动范围、协议兼容、配置、验收、部署与回滚。已选定方案 B（轻量供应商适配），待实施，不表示生产已切换。
+
 | 文档 | 用途 | 是否作为生产实现依据 |
 | --- | --- | --- |
 | `CLIENT_RECOMMENDATION_DEVELOPMENT_REQUIREMENTS.md` | 客户端需求与验收 | 是 |

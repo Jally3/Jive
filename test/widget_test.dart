@@ -330,6 +330,7 @@ void main() {
     await tester.pump(const Duration(milliseconds: 500));
     await tester.tap(find.text('我的'));
     await tester.pump();
+    expect(find.text('我的'), findsOneWidget);
     expect(find.text('播放源'), findsOneWidget);
     expect(find.text('更多设置'), findsOneWidget);
     await tester.tap(find.text('播放源'));
@@ -582,6 +583,7 @@ void main() {
     await _pumpReadyApp(tester, container);
     await tester.tap(find.text('搜索'));
     await tester.pump(const Duration(milliseconds: 300));
+    expect(find.text('搜索'), findsOneWidget);
     expect(find.text('输入片名开始搜索'), findsOneWidget);
     await tester.enterText(find.byType(TextField), '测试');
     await tester.pump(const Duration(milliseconds: 599));
@@ -754,8 +756,13 @@ void main() {
     await _pumpReadyApp(tester, container);
     await tester.pump();
     await tester.pump();
-    expect(find.byKey(const ValueKey('continue-watching-bar')), findsOneWidget);
+    final bar = find.byKey(const ValueKey('continue-watching-bar'));
+    expect(tester.getSize(bar).height, 60);
     expect(find.text('继续 正片 · 1:05'), findsOneWidget);
+    expect(
+      find.descendant(of: bar, matching: find.byType(LinearProgressIndicator)),
+      findsOneWidget,
+    );
     await tester.tap(find.byKey(const ValueKey('continue-watching-dismiss')));
     await pumpNavigationFrames(tester);
     expect(find.byKey(const ValueKey('continue-watching-bar')), findsNothing);

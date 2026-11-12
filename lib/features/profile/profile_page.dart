@@ -32,18 +32,11 @@ class ProfilePage extends ConsumerWidget {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Padding(
-              padding: EdgeInsets.fromLTRB(16, 24, 16, 12),
-              child: Text(
-                '我的',
-                style: TextStyle(fontSize: 28, fontWeight: FontWeight.w700),
-              ),
-            ),
-            Padding(
-              padding: EdgeInsets.fromLTRB(16, 0, 16, 12),
+              padding: EdgeInsets.fromLTRB(16, 16, 16, 12),
               child: _QuickActions(),
             ),
             Align(
-              alignment: Alignment.centerLeft,
+              alignment: AlignmentDirectional.centerStart,
               child: ConstrainedBox(
                 constraints: BoxConstraints(
                   maxWidth: expanded ? 360 : double.infinity,
@@ -51,7 +44,6 @@ class ProfilePage extends ConsumerWidget {
                 child: TabBar(
                   isScrollable: true,
                   tabAlignment: TabAlignment.start,
-                  padding: EdgeInsets.only(left: 16),
                   labelColor: context.appColors.text,
                   unselectedLabelColor: context.appColors.tertiary,
                   labelStyle: TextStyle(
@@ -59,7 +51,7 @@ class ProfilePage extends ConsumerWidget {
                     fontWeight: FontWeight.w600,
                   ),
                   unselectedLabelStyle: TextStyle(fontSize: 15),
-                  labelPadding: EdgeInsets.only(right: 28),
+                  labelPadding: const EdgeInsets.symmetric(horizontal: 16),
                   indicatorColor: context.appColors.accentForeground,
                   indicatorSize: TabBarIndicatorSize.label,
                   indicatorWeight: 3,
@@ -103,39 +95,36 @@ class _TabLabelWithBadge extends StatelessWidget {
   Widget build(BuildContext context) => Semantics(
     label: badgeCount > 0 ? '$label，$badgeCount 部内容有更新' : label,
     excludeSemantics: true,
-    child: Padding(
-      padding: EdgeInsets.only(right: badgeCount > 0 ? 10 : 0),
-      child: Stack(
-        clipBehavior: Clip.none,
-        children: [
-          Text(label),
-          if (badgeCount > 0)
-            Positioned(
-              right: -16,
-              top: -7,
-              child: Container(
-                key: const ValueKey('follow-tab-update-badge'),
-                constraints: const BoxConstraints(minWidth: 16),
-                height: 16,
-                padding: const EdgeInsets.symmetric(horizontal: 4),
-                alignment: Alignment.center,
-                decoration: BoxDecoration(
-                  color: Colors.redAccent,
-                  borderRadius: BorderRadius.circular(8),
-                ),
-                child: Text(
-                  badgeCount > 99 ? '99+' : '$badgeCount',
-                  style: const TextStyle(
-                    color: Colors.white,
-                    fontSize: 9,
-                    fontWeight: FontWeight.w700,
-                    height: 1,
-                  ),
+    child: Stack(
+      clipBehavior: Clip.none,
+      children: [
+        Text(label),
+        if (badgeCount > 0)
+          PositionedDirectional(
+            end: -16,
+            top: -7,
+            child: Container(
+              key: const ValueKey('follow-tab-update-badge'),
+              constraints: const BoxConstraints(minWidth: 16),
+              height: 16,
+              padding: const EdgeInsets.symmetric(horizontal: 4),
+              alignment: Alignment.center,
+              decoration: BoxDecoration(
+                color: Colors.redAccent,
+                borderRadius: BorderRadius.circular(8),
+              ),
+              child: Text(
+                badgeCount > 99 ? '99+' : '$badgeCount',
+                style: const TextStyle(
+                  color: Colors.white,
+                  fontSize: 9,
+                  fontWeight: FontWeight.w700,
+                  height: 1,
                 ),
               ),
             ),
-        ],
-      ),
+          ),
+      ],
     ),
   );
 }

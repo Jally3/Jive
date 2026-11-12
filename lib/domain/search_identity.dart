@@ -1,6 +1,6 @@
 import 'dart:convert';
 
-import '../../domain/video.dart';
+import 'video.dart';
 
 /// A title's presentation identity; source fields are never rewritten.
 class SearchTitleIdentity {
@@ -36,7 +36,9 @@ String _compact(String value) => value.replaceAll(RegExp(r'\s+'), '');
 String safeSearchTitle(String value) => _compact(_titleText(value));
 
 const _numberText = r'[+\-]?[0-9零〇一二两三四五六七八九十百千万\s]+';
-final _chineseSeason = RegExp('第\\s*($_numberText)\\s*季');
+final _chineseSeason = RegExp(
+  '第\\s*($_numberText)\\s*季|(?<![0-9.])([+\\-]?\\d+)\\s*季',
+);
 final _englishSeason = RegExp(r'(?:season\s*|s)([+\-]?\d+)');
 final _seasonRange = RegExp(
   '第\\s*$_numberText(?:季)?\\s*[-–—~～至到、/及和与]\\s*(?:第)?\\s*$_numberText季',
@@ -101,7 +103,11 @@ class _SeasonEvidence {
 _SeasonEvidence _scanSeasons(String text) {
   final tokens = [
     for (final match in _chineseSeason.allMatches(text))
-      _SeasonToken(match.start, match.end, _seasonNumber(match.group(1)!)),
+      _SeasonToken(
+        match.start,
+        match.end,
+        _seasonNumber((match.group(1) ?? match.group(2))!),
+      ),
     for (final match in _englishSeason.allMatches(text))
       if (_englishLeftBoundary(text, match.start) &&
           _englishRightBoundary(text, match.end))

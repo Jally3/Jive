@@ -1,3 +1,4 @@
+import 'search_identity.dart';
 import 'tmdb_catalog.dart';
 import 'video.dart';
 
@@ -67,35 +68,8 @@ TmdbMediaType? _inferMediaType(Video video) {
   return null;
 }
 
-int? parseVideoSeasonNumber(String value) {
-  final normalized = value.toLowerCase();
-  final digit = RegExp(r'(?:第\s*|season\s*)(\d+)\s*季?').firstMatch(normalized);
-  if (digit != null) return int.tryParse(digit.group(1)!);
-  final chinese = RegExp(r'第\s*([一二三四五六七八九十]+)\s*季').firstMatch(normalized);
-  return chinese == null ? null : _parseChineseNumber(chinese.group(1)!);
-}
-
-int? _parseChineseNumber(String value) {
-  const digits = {
-    '一': 1,
-    '二': 2,
-    '三': 3,
-    '四': 4,
-    '五': 5,
-    '六': 6,
-    '七': 7,
-    '八': 8,
-    '九': 9,
-  };
-  if (value == '十') return 10;
-  if (value.startsWith('十')) return 10 + (digits[value.substring(1)] ?? 0);
-  if (value.endsWith('十')) return (digits[value.substring(0, 1)] ?? 0) * 10;
-  if (value.contains('十')) {
-    final parts = value.split('十');
-    return (digits[parts[0]] ?? 0) * 10 + (digits[parts[1]] ?? 0);
-  }
-  return digits[value];
-}
+int? parseVideoSeasonNumber(String value) =>
+    parseSearchTitle(value).seasonNumber;
 
 String _year(String value) =>
     RegExp(r'(19|20)\d{2}').firstMatch(value)?.group(0) ?? '';

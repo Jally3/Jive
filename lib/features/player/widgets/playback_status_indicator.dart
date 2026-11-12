@@ -18,7 +18,7 @@ class PlaybackStatusIndicator extends StatelessWidget {
   /// - 灰  preparing：会话建立中；
   /// - 绿  streamingAndCaching：走本地代理且分片正在写穿缓存（边下边播）；
   /// - 蓝  cachePlayback：命中完整缓存离线播放，零流量；
-  /// - 橙  proxyWithoutCaching：走代理但缓存不可用（如配额已满）；
+  /// - 橙  proxyWithoutCaching：走代理但会话未启用缓存；
   /// - 白灰 direct：回退直连（直播、加密流或 manifest 解析失败）。
   static Color colorFor(PlaybackMode mode) {
     switch (mode) {
@@ -128,6 +128,13 @@ class PlaybackStatusDetails extends StatelessWidget {
               status.description,
               style: const TextStyle(color: Colors.white70, height: 1.45),
             ),
+            if (status.hasCacheWarning) ...[
+              const SizedBox(height: 8),
+              const Text(
+                '有分片未能存入本地缓存，后续片段仍会尝试缓存。',
+                style: TextStyle(color: Colors.orangeAccent, height: 1.45),
+              ),
+            ],
             if (status.reasonText != null) ...[
               const SizedBox(height: 8),
               Text(

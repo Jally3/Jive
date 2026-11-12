@@ -2,6 +2,116 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:jive/domain/app_update_info.dart';
 
 void main() {
+  test('API key upgrades public page mode and validates API configuration', () {
+    final json = <String, Object?>{
+      'latestVersionName': '1.1.7',
+      'apkUrl': 'https://example.com/app.apk',
+      'downloadMode': 'pgyerPage',
+      'downloadPageUrl': 'https://www.pgyer.com/${'a' * 32}',
+      '_api_key': 'test-key',
+    };
+    final update = AppUpdateInfo.tryParse(json)!;
+    expect(update.usesPgyerApi, isTrue);
+    expect(update.pgyerApiKey, 'test-key');
+    expect(
+      AppUpdateInfo.tryParse({
+        ...json,
+        'downloadMode': 'pgyerApi',
+      })!.usesPgyerApi,
+      isTrue,
+    );
+    expect(
+      AppUpdateInfo.tryParse({
+        ...json,
+        'downloadMode': 'pgyerApi',
+        '_api_key': null,
+      }),
+      isNull,
+    );
+    expect(AppUpdateInfo.tryParse({...json, '_api_key': 'bad\r\nkey'}), isNull);
+    expect(
+      AppUpdateInfo.tryParse({
+        ...json,
+        'downloadPageUrl': 'https://www.pgyer.com/jive-android',
+      }),
+      isNull,
+    );
+    expect(
+      AppUpdateInfo.tryParse({...json, 'downloadMode': 'direct'})!.usesPgyerApi,
+      isFalse,
+    );
+  });
+  test(
+    'accepts a pinned public page mode and rejects invalid modes or pages',
+    () {
+      final manifest = {
+        'latestVersionName': '1.1.7',
+        'apkUrl': 'https://example.com/app.apk',
+        'downloadMode': 'pgyerPage',
+        'downloadPageUrl': 'https://www.pgyer.com/${'a' * 32}',
+      };
+      expect(
+        AppUpdateInfo.tryParse(manifest)!.downloadMode,
+        AppUpdateDownloadMode.pgyerPage,
+      );
+      expect(
+        AppUpdateInfo.tryParse({...manifest, 'downloadMode': 'unknown'}),
+        isNull,
+      );
+      expect(
+        AppUpdateInfo.tryParse({
+          ...manifest,
+          'downloadPageUrl': 'https://www.pgyer.com/jive-android',
+        }),
+        isNull,
+      );
+      expect(
+        AppUpdateInfo.tryParse({
+          ...manifest,
+          'downloadPageUrl': 'https://evil.example/${'a' * 32}',
+        }),
+        isNull,
+      );
+      expect(
+        AppUpdateInfo.tryParse({
+          'latestVersionName': '1.1.7',
+          'apkUrl': 'https://example.com/app.apk',
+        })!.downloadMode,
+        AppUpdateDownloadMode.direct,
+      );
+    },
+  );
+  test(
+    'parses a separate public download page without accepting insecure pages',
+    () {
+      final manifest = {
+        'latestVersionName': '1.1.7',
+        'apkUrl':
+            'https://hey-rickytse.com/api/updates/v1/download/${'a' * 32}',
+        'downloadPageUrl': 'https://www.pgyer.com/jive-android',
+      };
+      final update = AppUpdateInfo.tryParse(manifest)!;
+      expect(
+        update.downloadPageUrl.toString(),
+        'https://www.pgyer.com/jive-android',
+      );
+      expect(update.apkUrl.host, 'hey-rickytse.com');
+      expect(
+        AppUpdateInfo.tryParse({
+          ...manifest,
+          'downloadPageUrl': 'http://example.com',
+        }),
+        isNull,
+      );
+      expect(
+        AppUpdateInfo.tryParse({
+          ...manifest,
+          'downloadPageUrl': 'https://user:password@example.com',
+        }),
+        isNull,
+      );
+    },
+  );
   test('parses optional integrity metadata and rejects malformed values', () {
     final manifest = <String, Object?>{
       'latestVersionName': '1.2.0',

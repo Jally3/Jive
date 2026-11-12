@@ -6,6 +6,28 @@ import 'package:jive/domain/app_update_info.dart';
 
 void main() {
   final manifestUri = Uri.parse('https://example.com/version.json');
+  test(
+    'browser fallback uses the public Pgyer page instead of a transient download',
+    () async {
+      Uri? opened;
+      final service = AppUpdateService(
+        openExternalUrl: (uri) async {
+          opened = uri;
+          return true;
+        },
+      );
+      final update = AppUpdateInfo(
+        versionName: '1.1.7',
+        updatePromptEnabled: true,
+        apkUrl: Uri.parse(
+          'https://hey-rickytse.com/api/updates/v1/download/${'a' * 32}',
+        ),
+        downloadPageUrl: Uri.parse('https://www.pgyer.com/jive-android'),
+      );
+      expect(await service.openDownload(update), isTrue);
+      expect(opened.toString(), 'https://www.pgyer.com/jive-android');
+    },
+  );
 
   test(
     'manual failures are distinguishable while automatic checks stay silent',

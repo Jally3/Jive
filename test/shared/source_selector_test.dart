@@ -146,6 +146,89 @@ void main() {
   setUp(() => SharedPreferences.setMockInitialValues({}));
 
   testWidgets(
+    'selector shortcuts pin and edit notes without selecting a source',
+    (tester) async {
+      tester.view.physicalSize = const Size(320, 640);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      SharedPreferences.setMockInitialValues({
+        'selected_vod_source_id': 's0',
+        VodSourceCustomizationStore.storageKey:
+            '{"schemaVersion":1,"sources":{"s1":{"displayName":"别名","tags":["movie"],"note":"旧备注"}}}',
+      });
+      await _pumpSheet(
+        tester,
+        sources: _sources(3),
+        selectedId: 's0',
+        textScale: 1.3,
+      );
+      final pin = find.byKey(const ValueKey('source-pin-s1'));
+      final edit = find.byKey(const ValueKey('source-edit-note-s1'));
+      expect(tester.getSize(pin).width, greaterThanOrEqualTo(44));
+      expect(tester.getSize(edit).width, greaterThanOrEqualTo(44));
+      await tester.tap(pin);
+      await tester.pumpAndSettle();
+      expect(find.text('选择来源'), findsOneWidget);
+      expect(find.byTooltip('取消置顶别名'), findsOneWidget);
+      expect(
+        tester.getTopLeft(find.text('别名')).dy,
+        lessThan(tester.getTopLeft(find.text('源0')).dy),
+      );
+
+      await tester.tap(edit);
+      await tester.pumpAndSettle();
+      expect(find.text('编辑备注'), findsOneWidget);
+      expect(find.byKey(const ValueKey('source-display-name')), findsNothing);
+      expect(find.byType(FilterChip), findsNWidgets(4));
+      final movie = find.widgetWithText(FilterChip, '电影');
+      final variety = find.widgetWithText(FilterChip, '综艺');
+      expect(tester.widget<FilterChip>(movie).selected, isTrue);
+      expect(tester.widget<FilterChip>(variety).selected, isFalse);
+      await tester.tap(variety);
+      await tester.pumpAndSettle();
+      final note = find.byKey(const ValueKey('source-note'));
+      expect(tester.widget<TextField>(note).controller!.text, '旧备注');
+      await tester.enterText(note, '新备注');
+      await tester.tap(find.text('保存'));
+      await tester.pumpAndSettle();
+      expect(find.text('选择来源'), findsOneWidget);
+      expect(find.text('新备注'), findsOneWidget);
+      expect(find.byTooltip('取消置顶别名'), findsOneWidget);
+      final prefs = await SharedPreferences.getInstance();
+      expect(prefs.getString('selected_vod_source_id'), 's0');
+
+      await _openSourceMenu(tester, 's1');
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('编辑'));
+      await tester.pumpAndSettle();
+      expect(tester.widget<TextField>(note).controller!.text, '新备注');
+      expect(
+        tester
+            .widget<FilterChip>(find.widgetWithText(FilterChip, '电影'))
+            .selected,
+        isTrue,
+      );
+      expect(tester.widget<FilterChip>(variety).selected, isTrue);
+
+      await tester.tap(find.text('取消'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('完成'));
+      await tester.pumpAndSettle();
+      await tester.tap(edit);
+      await tester.pumpAndSettle();
+      await tester.enterText(note, '');
+      await tester.tap(find.text('保存'));
+      await tester.pumpAndSettle();
+      expect(find.text('api.s1.example.com'), findsOneWidget);
+      await tester.tap(pin);
+      await tester.pumpAndSettle();
+      expect(find.byTooltip('置顶别名'), findsOneWidget);
+      expect(prefs.getString('selected_vod_source_id'), 's0');
+    },
+  );
+
+  testWidgets(
     'single source menu opens an automatic diagnostic and can close back to its inline result',
     (tester) async {
       final repository = _CheckRepository();

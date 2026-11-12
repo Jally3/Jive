@@ -15,15 +15,21 @@ doc/
 ├── interview/
 │   └── PROJECT_TECHNICAL_HIGHLIGHTS.md       # 项目技术亮点、原理与面试问答
 ├── hot-update/
+│   ├── APK_DOWNLOAD_AND_RELEASE_GUIDE.md     # 下载模式配置、自有服务器/蒲公英发布部署与回滚指南
+│   ├── AUTOMATED_APK_RELEASE_DESIGN.md       # 自动构建、双通道上传、博客双入口与两项输入发布方案（待实现）
+│   ├── APP_UPDATE_ADMIN_AND_RELEASE_DESIGN.md # 后台统一管理更新配置、本机构建器与自动发布修订方案
 │   ├── APK_UPDATE_REMINDER_REQUIREMENTS.md   # Android 更新提醒、站内下载与确认安装需求
 │   ├── IN_APP_APK_UPDATE_DESIGN.md           # 站内下载、校验与确认安装设计
-│   └── IN_APP_APK_UPDATE_IMPLEMENTATION.md   # 实施计划、验证与真机验收边界
+│   ├── IN_APP_APK_UPDATE_IMPLEMENTATION.md   # 实施计划、验证与真机验收边界
+│   ├── PGYER_API_DOWNLOAD_IMPLEMENTATION.md # 清单提供 API Key，手机无网页解析与下载的实施记录
+│   └── PGYER_PUBLIC_PAGE_MIGRATION_PLAN.md   # 已确认：公开页寻址、后端清理与迁移验收记录
 ├── detail/
 │   ├── EPISODE_GRID_PLAN.md               # 两页共享选集胶囊、行对齐与验证记录
 │   ├── REALTIME_UNAVAILABLE_SOURCE_ORDER.md # 确认非资源结果实时置底、交互保护与滚动锚点
 │   └── SOURCE_SWITCH_IMPLEMENTATION.md       # 单击切源、三源并发与稳定来源弹窗
 ├── design/
-│   └── DESIGN_SYSTEM.md                      # 夜幕影院设计规范
+│   ├── DESIGN_SYSTEM.md                      # 夜幕影院设计规范
+│   └── BOTTOM_TAB_SHATTER_IMPLEMENTATION_PLAN.md # 底栏抛球、彩色碎片与图标回弹实施方案
 ├── player/
 │   ├── ANDROID_DEVICE_DEBUG.md             # 安卓真机来源/播放失败日志开关、抓取步骤与分类说明
 │   ├── PLAYER_GESTURES_AND_ORIENTATION_REQUIREMENTS.md # 双侧长按二倍速与横屏自动翻转需求
@@ -55,6 +61,7 @@ doc/
 ├── follow/
 │   └── FOLLOW_UPDATES_REQUIREMENTS.md        # 追更、更新检查与提醒需求
 ├── recommendation/
+│   ├── DEEPSEEK_MIGRATION_REQUIREMENTS.md   # DeepSeek 供应商迁移需求、兼容验收、部署与回滚（待实施）
 │   ├── ARK_DIRECT_SETUP.md                 # 方舟客户端直连验证配置与安全边界
 │   ├── CLIENT_RECOMMENDATION_API.md         # 推荐客户端 HTTP 接口与错误处理
 │   ├── CLIENT_RECOMMENDATION_DEVELOPMENT_REQUIREMENTS.md # 推荐客户端迁移、分页、匹配与验收需求
@@ -101,9 +108,15 @@ doc/
 | [`merge/2026-10-01_refactor-code-structure_into_playback-startup-trace.md`](merge/2026-10-01_refactor-code-structure_into_playback-startup-trace.md) | 待审查，未提交 | `refactor/code-structure` 合入播放追踪分支的冲突取舍、回归测试及既有测试问题对照 |
 | [`interview/PROJECT_TECHNICAL_HIGHLIGHTS.md`](interview/PROJECT_TECHNICAL_HIGHLIGHTS.md) | 持续生效 | 基于当前实现的项目介绍、技术原理、权衡、面试追问与 STAR 案例 |
 | [`hot-update/APK_UPDATE_REMINDER_REQUIREMENTS.md`](hot-update/APK_UPDATE_REMINDER_REQUIREMENTS.md) | 现行需求 | Android 更新提醒、站内下载、校验与用户确认安装，浏览器为主动选择的失败兜底 |
+| [`hot-update/APK_DOWNLOAD_AND_RELEASE_GUIDE.md`](hot-update/APK_DOWNLOAD_AND_RELEASE_GUIDE.md) | 发布操作指南 | version.json 下载模式选择、自有服务器/蒲公英配置、上传部署、兼容与回滚 |
+| [`hot-update/AUTOMATED_APK_RELEASE_DESIGN.md`](hot-update/AUTOMATED_APK_RELEASE_DESIGN.md) | 原方案，已修订 | 原本机独占配置与发布设计；后台统一管理方案替代其入口与配置归属 |
+| [`hot-update/APP_UPDATE_ADMIN_AND_RELEASE_DESIGN.md`](hot-update/APP_UPDATE_ADMIN_AND_RELEASE_DESIGN.md) | 待实现修订方案 | 独立 App 更新后台管理 Key/版本/产物，后台统一生成清单，本机构建器执行自动发布任务 |
 | [`hot-update/IN_APP_APK_UPDATE_DESIGN.md`](hot-update/IN_APP_APK_UPDATE_DESIGN.md) | 已确认实施 | 下载状态、文件与包身份校验、系统授权与安装器接入设计 |
 | [`hot-update/IN_APP_APK_UPDATE_IMPLEMENTATION.md`](hot-update/IN_APP_APK_UPDATE_IMPLEMENTATION.md) | 实施与验证记录 | 下载、Android 通道、弹窗与自动化验证；真机授权与覆盖安装单独验收 |
+| [`hot-update/PGYER_API_DOWNLOAD_IMPLEMENTATION.md`](hot-update/PGYER_API_DOWNLOAD_IMPLEMENTATION.md) | 现行补充 | 用户授权公开清单提供 Key，手机直调蒲公英安装 API，无网页下载 |
+| [`hot-update/PGYER_PUBLIC_PAGE_MIGRATION_PLAN.md`](hot-update/PGYER_PUBLIC_PAGE_MIGRATION_PLAN.md) | 已实施，生产待迁移 | 手机 WebView 公开页获取下载链接、复用站内下载器，以及后端更新接口清理与旧客户端迁移 |
 | [`design/DESIGN_SYSTEM.md`](design/DESIGN_SYSTEM.md) | 持续生效 | 「夜幕影院」深色主题设计规范（颜色/字号/组件 Token），UI 改动须遵守 |
+| [`design/BOTTOM_TAB_SHATTER_IMPLEMENTATION_PLAN.md`](design/BOTTOM_TAB_SHATTER_IMPLEMENTATION_PLAN.md) | 已实施，经模拟器验证 | 底栏抛球、九片翻转彩色碎片与图标回弹 |
 | [`player/PLAYER_GESTURES_AND_ORIENTATION_REQUIREMENTS.md`](player/PLAYER_GESTURES_AND_ORIENTATION_REQUIREMENTS.md) | 核心代码已实现，待真机验收 | 左右侧长按临时 2×、横屏 180° 自动翻转、旋转锁策略及交叉场景验收 |
 | [`player/PLAYER_GESTURES_AND_ORIENTATION_IMPLEMENTATION.md`](player/PLAYER_GESTURES_AND_ORIENTATION_IMPLEMENTATION.md) | 实施与验证记录 | 速度队列、转向拖动清理、自动化回归与既有测试问题 |
 | [`player/SKIP_SEGMENTS_USABILITY_REQUIREMENTS.md`](player/SKIP_SEGMENTS_USABILITY_REQUIREMENTS.md) | 核心代码与自动化验证完成，待真机验收 | P1：当前位置标记片头/片尾、设置撤销、自动片头撤销、片尾执行前取消窗口与自动连播开关 |
@@ -123,6 +136,7 @@ doc/
 | [`website/WEBSITE_INTRO.md`](website/WEBSITE_INTRO.md) | 持续生效 | 官网介绍文案底稿：主/副标语、四张截图逐图文案、功能亮点短句与重生成方式 |
 | [`follow/FOLLOW_UPDATES_REQUIREMENTS.md`](follow/FOLLOW_UPDATES_REQUIREMENTS.md) | 待实施 | 收藏与追更关系、详情页动态按钮、前台更新检查、红点提醒和卡片更新状态 |
 | [`recommendation/README.md`](recommendation/README.md) | 客户端核心链路已实现，待真机联调 | 后端推荐客户端开发与联调入口 |
+| [`recommendation/DEEPSEEK_MIGRATION_REQUIREMENTS.md`](recommendation/DEEPSEEK_MIGRATION_REQUIREMENTS.md) | 方案 B 已选定，待实施 | DeepSeek 服务端适配、配置、预算、客户端兼容验收与部署回滚 |
 | [`recommendation/CLIENT_RECOMMENDATION_API.md`](recommendation/CLIENT_RECOMMENDATION_API.md) | 可联调 | 推荐 HTTP 接口、数据模型、Cursor、事件与错误处理 |
 | [`recommendation/CLIENT_RECOMMENDATION_DEVELOPMENT_REQUIREMENTS.md`](recommendation/CLIENT_RECOMMENDATION_DEVELOPMENT_REQUIREMENTS.md) | 核心链路已实现，待真机联调 | 匿名主体持久化、后端迁移、VOD 匹配、分页状态机与验收清单 |
 | [`recommendation/ARK_DIRECT_SETUP.md`](recommendation/ARK_DIRECT_SETUP.md) | 历史过渡方案 | 仅供本地 Debug/Profile 验证，禁止作为生产链路 |

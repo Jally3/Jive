@@ -10,6 +10,10 @@
         android:icon="@mipmap/ic_launcher"
         android:banner="@drawable/banner"
         android:usesCleartextTraffic="true">
+        <activity android:name=".PgyerDownloadActivity"
+            android:exported="false"
+            android:configChanges="orientation|screenSize|keyboardHidden"
+            android:theme="@android:style/Theme.DeviceDefault.NoActionBar" />
         <provider
             android:name=".UpdateFileProvider"
             android:authorities="${applicationId}.updates"

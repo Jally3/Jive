@@ -1,6 +1,7 @@
 package com.jive.app.jive
 
 import android.content.pm.ActivityInfo
+import android.content.Intent
 import android.content.res.Configuration
 import android.os.Build
 import android.os.Bundle
@@ -16,6 +17,7 @@ import io.flutter.plugin.common.MethodChannel
 class MainActivity : FlutterActivity() {
     private lateinit var playbackCompatibility: PlaybackCompatibility
     private var appUpdateInstaller: AppUpdateInstaller? = null
+    private var pgyerPublicDownload: PgyerPublicDownloadBridge? = null
 
     override fun getFlutterShellArgs(): FlutterShellArgs {
         val args = super.getFlutterShellArgs()
@@ -43,6 +45,9 @@ class MainActivity : FlutterActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        pgyerPublicDownload = PgyerPublicDownloadBridge(this)
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "jive/pgyer_public_download")
+            .setMethodCallHandler(pgyerPublicDownload!!::handle)
         appUpdateInstaller = AppUpdateInstaller(this)
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "jive/app_update")
             .setMethodCallHandler(appUpdateInstaller!!::handle)
@@ -103,10 +108,20 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "jive/pgyer_public_download")
+            .setMethodCallHandler(null)
+        pgyerPublicDownload?.cancel()
+        pgyerPublicDownload = null
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "jive/app_update")
             .setMethodCallHandler(null)
         appUpdateInstaller?.dispose()
         appUpdateInstaller = null
         super.cleanUpFlutterEngine(flutterEngine)
+    }
+
+    @Deprecated("Activity result bridge")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        if (pgyerPublicDownload?.onActivityResult(requestCode, resultCode, data) == true) return
+        super.onActivityResult(requestCode, resultCode, data)
     }
 }

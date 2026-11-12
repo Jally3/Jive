@@ -1,6 +1,6 @@
 # Android APK 更新提醒、站内下载与确认安装
 
-> 更新日期：2026-11-02。现行范围以本文及 [设计](IN_APP_APK_UPDATE_DESIGN.md) 为准。
+> 更新日期：2026-11-04。现行范围以本文及 [公开页迁移方案](PGYER_PUBLIC_PAGE_MIGRATION_PLAN.md) 为准。
 > 一期“只跳转外部浏览器、不申请安装权限”的限制已被本次用户确认的新流程替代。
 > 实现与验证见 [实施记录](IN_APP_APK_UPDATE_IMPLEMENTATION.md)。
 
@@ -11,7 +11,9 @@
 ```text
 请求 HTTPS version.json → 有更新 → 展示版本与说明
   → 稍后：关闭
-  → 立即更新：App 内下载，显示大小和进度
+  → 立即更新：按模式直接下载、调用蒲公英 API 获取链接，或打开可见蒲公英固定版本页
+    → API 模式：手机请求蒲公英安装接口，获得临时 CDN 地址后直接下载，无网页
+    → 公开页模式：用户在页面点击下载，App 接管下载并显示大小和进度
     → 取消 / 返回：停止下载，清理半成品
     → 失败：展示原因，可重新下载或主动选择浏览器下载
     → 下载完成：校验长度、可选 SHA-256、APK 包名/版本/签名
@@ -32,6 +34,9 @@ Android 用户也可点击“更多设置 → 关于 → 版本号”主动检�
 | --- | --- |
 | `latestVersionName` | 必填，兼容旧 `versionName`；按数值分段比较版本名称 |
 | `apkUrl` | 必填 HTTPS APK 地址 |
+| `downloadMode` | 缺省 `direct` 直链；`pgyerPage` 未配置密钥时打开公开页，配置 `_api_key` 后直接请求 API；`pgyerApi` 显式指定 API 模式 |
+| `_api_key` | 可选账户 API Key；用户已明确授权放入公开清单，`pgyerApi` 模式必填；实际值不提交源码库 |
+| `downloadPageUrl` | 浏览器兜底优先使用；`pgyerPage` / `pgyerApi` 时必填 HTTPS 固定版本页 `https://www.pgyer.com/{32位buildKey}`，也兼容 `/app/view/{buildKey}`；API 模式从中取固定 buildKey |
 | `updatePromptEnabled` | 可选布尔值，缺省 true；false 禁止提示 |
 | `releaseNotes` | 可选字符串数组，最多显示 8 条，作为纯文本处理 |
 | `apkSha256` | 可选，最终 APK 的 64 位十六进制 SHA-256；存在但非法则拒绝清单 |
@@ -44,6 +49,8 @@ Android 用户也可点击“更多设置 → 关于 → 版本号”主动检�
 ## 下载与文件
 
 - 下载使用独立前台单任务，不能进入 HLS 视频队列或视频缓存淘汰流程。
+- 网页寻址使用独立状态，用户操作不计入 HTTP 超时；关闭页面即取消，重试重新打开。页面使用正常可见流程，不自动点击或绕过验证，不暴露 JS 原生接口。
+- 临时链接、UA、Referer、Cookie 仅驻留内存。Cookie 只附加到原下载来源，跨来源跳转不携带；只接受 HTTPS 蒲公英域名和已验证备用 CDN。
 - HTTP 流写入应用私有 `updates/jive-update.part`，不把整个文件载入内存；最多 512 MiB。
 - 首响应与流空闲超时分别为 30 秒，最多跟随 5 次 HTTPS 重定向，拒绝非整包响应与不完整文件。
 - 有总长度时展示百分比，无总长度时展示已下载大小和不确定进度。
@@ -62,6 +69,14 @@ Android 用户也可点击“更多设置 → 关于 → 版本号”主动检�
 
 ## 发布
 
+### 蒲公英分发（2026-11-04）
+
+Nginx 静态提供原 `/data/version.json`。2026-11-05 用户要求在清单中增加 `_api_key`，新客户端在手机请求蒲公英 `/apiv2/app/install` 获取临时 CDN 地址并直接下载，不展示网页，不使用 Jive 后端解析。保留 `pgyerPage` 原字段值可兼容之前的页面版客户端：旧页面版仍显示页面，新版有 Key 时改走 API。User Key 不使用，真实 API Key 不提交 Git。下载链接由蒲公英决定，不保证特定线路。
+
+旧客户端不认识新模式，继续使用 `apkUrl`；它必须指向与蒲公英完全相同的 APK。生产仍需按迁移方案先完成真机验收、部署兼容静态清单，再移除原后端 resolver，不能只删接口。
+
+### 原静态发布方式
+
 1. 使用与用户现有安装包一致的签名构建最终 APK；不要在此功能中直接切换签名。
 2. 上传 APK，确认最终 HTTPS 链接可用，再发布版本清单。
 3. 推荐用最终上传文件生成 `apkSha256` 和 `apkSizeBytes`，不要从旧 APK 复制。
@@ -72,6 +87,8 @@ wc -c < build/app/outputs/flutter-apk/app-release.apk
 ```
 
 将输出分别填入 JSON 的字符串哈希和整数字节数字段。`tool/version.example.json` 保持为不含可选校验字段的旧格式兼容示例，避免将占位哈希当成真实 APK 摘要上传。
+
+可使用 `python3 tool/prepare_pgyer_release.py --help` 准备同文件 APK 和静态 JSON。传入最终上传到蒲公英的 APK、实际版本、固定 buildKey 与永久 HTTPS 兼容地址；工具校验包名/版本、计算同一文件的大小和 SHA-256，拒绝覆盖已有目录。默认关闭更新提示，验收后加 `--enable-prompt` 生成正式清单；该工具不会上传或修改线上服务，需要 Python 3.11+ 和 Android SDK 的 aapt。生成 API 清单时，在环境中设置 API Key，并增加 `--api-key-env PGYER_API_KEY`；工具只往清单写入该值，不在命令输出中显示。
 
 当前项目 versionCode 持续为 5，新更新链路允许同 versionCode 且版本名称更新的侧载包；正式发布仍建议逐次提高构建号。当前 release 沿用原 debug 签名配置，本次不修改证书。
 

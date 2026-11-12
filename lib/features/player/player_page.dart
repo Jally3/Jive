@@ -218,6 +218,7 @@ class _PlayerPageState extends PlayerStateBase
       client?.close();
     }());
     previewPosition.dispose();
+    _playbackStatus.dispose();
     seekClock.dispose();
     seekCommitting.dispose();
     screenSeeking.dispose();

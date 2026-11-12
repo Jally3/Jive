@@ -11,20 +11,27 @@ class SourceEditSheet extends ConsumerStatefulWidget {
     super.key,
     required this.source,
     required this.initial,
+    this.includeDisplayName = true,
   });
 
   final VodSource source;
   final VodSourceCustomization initial;
+  final bool includeDisplayName;
 
   static Future<void> show(
     BuildContext context,
     VodSource source,
-    VodSourceCustomization initial,
-  ) => showModalBottomSheet<void>(
+    VodSourceCustomization initial, {
+    bool includeDisplayName = true,
+  }) => showModalBottomSheet<void>(
     context: context,
     isScrollControlled: true,
     constraints: const BoxConstraints(maxWidth: 600),
-    builder: (_) => SourceEditSheet(source: source, initial: initial),
+    builder: (_) => SourceEditSheet(
+      source: source,
+      initial: initial,
+      includeDisplayName: includeDisplayName,
+    ),
   );
 
   @override
@@ -52,16 +59,23 @@ class _SourceEditSheetState extends ConsumerState<SourceEditSheet> {
       _error = null;
     });
     try {
-      await ref
-          .read(vodSourceCustomizationsProvider.notifier)
-          .save(
-            widget.source.id,
-            VodSourceCustomization(
-              displayName: _name.text,
-              tags: _tags,
-              note: _note.text,
-            ),
-          );
+      final notifier = ref.read(vodSourceCustomizationsProvider.notifier);
+      if (!widget.includeDisplayName) {
+        await notifier.saveNoteAndTags(
+          widget.source.id,
+          note: _note.text,
+          tags: _tags,
+        );
+      } else {
+        await notifier.save(
+          widget.source.id,
+          VodSourceCustomization(
+            displayName: _name.text,
+            tags: _tags,
+            note: _note.text,
+          ),
+        );
+      }
       if (mounted && route?.isCurrent == true) Navigator.pop(context);
     } catch (_) {
       if (mounted) {
@@ -84,7 +98,7 @@ class _SourceEditSheetState extends ConsumerState<SourceEditSheet> {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Text(
-              '编辑来源',
+              widget.includeDisplayName ? '编辑来源' : '编辑备注',
               style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w600),
             ),
             const SizedBox(height: 8),
@@ -96,18 +110,20 @@ class _SourceEditSheetState extends ConsumerState<SourceEditSheet> {
               ),
             ),
             const SizedBox(height: 16),
-            TextField(
-              key: const ValueKey('source-display-name'),
-              controller: _name,
-              enabled: !_saving,
-              maxLength: 30,
-              decoration: InputDecoration(
-                labelText: '显示名（可选）',
-                hintText: widget.source.name,
-                helperText: '留空使用原名',
+            if (widget.includeDisplayName) ...[
+              TextField(
+                key: const ValueKey('source-display-name'),
+                controller: _name,
+                enabled: !_saving,
+                maxLength: 30,
+                decoration: InputDecoration(
+                  labelText: '显示名（可选）',
+                  hintText: widget.source.name,
+                  helperText: '留空使用原名',
+                ),
               ),
-            ),
-            const SizedBox(height: 12),
+              const SizedBox(height: 12),
+            ],
             const Text('我的内容标签', style: TextStyle(fontSize: 15)),
             const SizedBox(height: 8),
             Wrap(

@@ -35,18 +35,20 @@ class AppErrorView extends StatelessWidget {
     super.key,
     required this.message,
     required this.onRetry,
+    this.retryLabel = '重试',
     this.secondaryLabel,
     this.secondaryAction,
   });
   final String message;
   final VoidCallback onRetry;
+  final String retryLabel;
   final String? secondaryLabel;
   final VoidCallback? secondaryAction;
   @override
   Widget build(BuildContext context) => _StateContent(
     icon: Icons.wifi_off_rounded,
     message: message,
-    action: '重试',
+    action: retryLabel,
     onTap: onRetry,
     secondaryAction: secondaryLabel,
     onSecondaryTap: secondaryAction,

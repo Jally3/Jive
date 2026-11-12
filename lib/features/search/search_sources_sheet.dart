@@ -20,6 +20,7 @@ class SearchSourcesSheet extends ConsumerStatefulWidget {
     required this.activeSourceId,
     required this.onSearchSelected,
     required this.onViewResults,
+    this.onRetry,
     this.initialFilter = SearchSourcesFilter.all,
   });
 
@@ -29,6 +30,7 @@ class SearchSourcesSheet extends ConsumerStatefulWidget {
   final String activeSourceId;
   final Future<bool> Function(Set<String>) onSearchSelected;
   final ValueChanged<String> onViewResults;
+  final ValueChanged<String>? onRetry;
   final SearchSourcesFilter initialFilter;
 
   @override
@@ -40,10 +42,12 @@ class _SearchSourcesSheetState extends ConsumerState<SearchSourcesSheet> {
   final Set<String> _selected = {};
   bool _submitting = false;
 
-  bool _canSelect(String id) => canSupplementSearchSource(
-    widget.states[id],
-    deferred: widget.deferred.contains(id),
-  );
+  bool _canSelect(String id) =>
+      id != widget.activeSourceId &&
+      canSupplementSearchSource(
+        widget.states[id],
+        deferred: widget.deferred.contains(id),
+      );
 
   @override
   void didUpdateWidget(covariant SearchSourcesSheet oldWidget) {
@@ -72,7 +76,7 @@ class _SearchSourcesSheetState extends ConsumerState<SearchSourcesSheet> {
 
   bool _isDeferred(String id) =>
       widget.deferred.contains(id) &&
-      widget.states[id]?.loading != true &&
+      widget.states[id]?.pending != true &&
       widget.states[id]?.error == null;
 
   @override
@@ -85,7 +89,7 @@ class _SearchSourcesSheetState extends ConsumerState<SearchSourcesSheet> {
       return switch (_filter) {
         SearchSourcesFilter.all => true,
         SearchSourcesFilter.unsearched =>
-          state?.queried != true && state?.loading != true,
+          state?.queried != true && state?.pending != true,
         SearchSourcesFilter.queried =>
           state?.queried == true && state?.loading != true,
         SearchSourcesFilter.problems =>
@@ -284,10 +288,15 @@ class _SearchSourcesSheetState extends ConsumerState<SearchSourcesSheet> {
     final failed = state?.error != null;
     final deferred = _isDeferred(source.id);
     final queried = state?.queried == true;
+    final completed =
+        queried && state?.pending == false && !failed && !deferred;
     final hasResults = state?.items.isNotEmpty == true;
     final String status;
     final String? action;
-    if (loading) {
+    if (state?.queued == true) {
+      status = '排队中';
+      action = null;
+    } else if (loading) {
       status = '查询中';
       action = null;
     } else if (failed) {
@@ -297,10 +306,12 @@ class _SearchSourcesSheetState extends ConsumerState<SearchSourcesSheet> {
       status = '已暂缓自动搜索\n本次未自动查询，可手动尝试';
       action = null;
     } else if (queried) {
-      final count = state!.total != null
-          ? '${state.total}'
-          : '${state.items.length}${state.hasMore ? '+' : ''}';
-      status = hasResults ? '已查 · 找到 $count 条' : '已查 · 未找到结果';
+      final count = state!.items.length;
+      status = !hasResults
+          ? '已查 · 未找到结果'
+          : state.limitedSearch
+          ? formatSourceCount(state)
+          : '已查 · 找到 ${state.total ?? '$count${state.hasMore ? '+' : ''}'} 条';
       action = hasResults ? '查看结果' : null;
     } else {
       status = '未搜索';
@@ -317,7 +328,14 @@ class _SearchSourcesSheetState extends ConsumerState<SearchSourcesSheet> {
     final inlineAction =
         MediaQuery.sizeOf(context).width >= 360 &&
         MediaQuery.textScalerOf(context).scale(14) <= 18;
-    final actionButton = onView == null
+    final retry = failed && !loading ? widget.onRetry : null;
+    final actionButton = retry != null
+        ? TextButton(
+            key: ValueKey('retry-search-source-${source.id}'),
+            onPressed: () => retry(source.id),
+            child: const Text('重试'),
+          )
+        : onView == null
         ? null
         : TextButton(
             key: ValueKey('view-search-source-${source.id}'),
@@ -332,7 +350,7 @@ class _SearchSourcesSheetState extends ConsumerState<SearchSourcesSheet> {
       leading: Checkbox(
         key: ValueKey('select-search-source-${source.id}'),
         semanticLabel: displayName,
-        value: selected,
+        value: active || completed || selected,
         onChanged: selectable ? (_) => _toggle(source.id) : null,
       ),
       title: Wrap(
@@ -367,6 +385,8 @@ class _SearchSourcesSheetState extends ConsumerState<SearchSourcesSheet> {
               child: CircularProgressIndicator(strokeWidth: 2),
             ),
           Text(status, style: TextStyle(fontSize: 13, color: color)),
+          if (failed && widget.onRetry != null)
+            Text(state!.error!, style: TextStyle(fontSize: 12, color: color)),
           if (!inlineAction && actionButton != null) actionButton,
         ],
       ),

@@ -1,6 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:jive/domain/video.dart';
-import 'package:jive/features/search/search_identity.dart';
+import 'package:jive/domain/search_identity.dart';
 
 Video video(
   String title, {
@@ -43,6 +43,7 @@ void main() {
     });
     for (final pair in [
       ('现在就出发第四季', '现在就出发第4季'),
+      ('现在就出发第四季', '现在就出发4季'),
       ('X（第四季）', 'X[第04季]'),
       ('X Season 4', 'X S04'),
       ('X 第 ４ 季', 'X第4季 HD'),

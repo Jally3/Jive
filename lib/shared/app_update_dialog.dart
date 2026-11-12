@@ -136,6 +136,7 @@ class _AppUpdateDialogState extends State<_AppUpdateDialog> {
                           },
                     child: Text(switch (_download.stage) {
                       UpdateDownloadStage.idle => '立即更新',
+                      UpdateDownloadStage.resolving => '获取下载链接',
                       UpdateDownloadStage.downloading => '正在下载',
                       UpdateDownloadStage.validating => '正在校验',
                       UpdateDownloadStage.ready ||
@@ -175,6 +176,8 @@ class _AppUpdateDialogState extends State<_AppUpdateDialog> {
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
+        if (_download.stage == UpdateDownloadStage.resolving)
+          Text(widget.update.usesPgyerApi ? '正在获取下载链接…' : '请在蒲公英页面中点击下载，返回可取消'),
         if (downloading ||
             validating ||
             _download.stage == UpdateDownloadStage.installing) ...[

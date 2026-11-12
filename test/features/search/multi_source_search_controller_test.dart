@@ -16,6 +16,36 @@ VodSource _src(String id, String name) => VodSource(
 );
 
 void main() {
+  test('a new source-view keyword discards the old queued requests', () async {
+    final repository = _DelayedMultiRepository();
+    final sources = [
+      for (final id in ['a', 'b', 'c']) _src(id, id),
+    ];
+    final controller = MultiSourceSearchController(
+      repository: repository,
+      globalSource: sources.first,
+      allSources: sources,
+    );
+    addTearDown(controller.dispose);
+
+    controller.search('旧', immediate: true, sourceView: true);
+    await Future<void>.delayed(Duration.zero);
+    expect(repository.calls.keys, ['a:旧', 'b:旧']);
+    controller.search('新', immediate: true, sourceView: true);
+    await Future<void>.delayed(Duration.zero);
+    expect(repository.calls.keys, ['a:旧', 'b:旧', 'a:新', 'b:新']);
+    repository.completions['a:旧']!.complete(
+      _page([const Video(id: 'old', sourceId: 'a', title: '旧结果')], 1, 1),
+    );
+    repository.completions['a:新']!.complete(
+      _page([const Video(id: 'new', sourceId: 'a', title: '新结果')], 1, 1),
+    );
+    await Future<void>.delayed(Duration.zero);
+    expect(repository.calls.containsKey('c:旧'), isFalse);
+    expect(repository.calls['c:新'], 1);
+    expect(controller.groups.single.displayMember.title, '新结果');
+  });
+
   test(
     'selected batch retries the pending page and skips completed duplicates',
     () async {
@@ -475,6 +505,11 @@ void main() {
       await controller.searchSingleSource('s2');
       expect(repository.queriedSources, ['s1', 's2']);
       expect(controller.deferred, isNot(contains('s2')));
+
+      controller.search('其他', immediate: true, sourceView: true);
+      await Future<void>.delayed(Duration.zero);
+      expect(repository.queriedSources, ['s1', 's2', 's1', 's2']);
+      expect(controller.deferred, isEmpty);
     },
   );
 

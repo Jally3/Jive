@@ -66,10 +66,10 @@ class HomeCategoryHeader extends StatelessWidget {
   final VoidCallback onCollapsePanel;
 
   static double mainRowHeight(BuildContext context) =>
-      math.max(56, MediaQuery.textScalerOf(context).scale(14) + 28);
+      math.max(48, MediaQuery.textScalerOf(context).scale(14) + 28);
 
   static double subRowHeight(BuildContext context) =>
-      math.max(48, MediaQuery.textScalerOf(context).scale(13) + 24);
+      math.max(44, MediaQuery.textScalerOf(context).scale(13) + 24);
 
   static double leafRowHeight(BuildContext context) =>
       math.max(42, MediaQuery.textScalerOf(context).scale(12) + 22);
@@ -151,14 +151,14 @@ class HomeCategoryHeader extends StatelessWidget {
                           data: categoryChipTheme(context).copyWith(
                             padding: EdgeInsets.symmetric(
                               horizontal: 9,
-                              vertical: 7,
+                              vertical: 5,
                             ),
                           ),
                           child: ListView(
                             key: PageStorageKey<String>(
                               'home-feed-tabs-${source.id}',
                             ),
-                            padding: EdgeInsets.fromLTRB(16, 4, 8, 4),
+                            padding: EdgeInsets.fromLTRB(16, 2, 8, 2),
                             scrollDirection: Axis.horizontal,
                             physics: const BouncingScrollPhysics(
                               parent: AlwaysScrollableScrollPhysics(),
@@ -409,7 +409,11 @@ class HomeCategoryHeader extends StatelessWidget {
 
     Widget buildRow({required String? leadingLabel}) => Row(
       children: [
-        if (leadingLabel != null) _parentContext(context, leadingLabel),
+        if (leadingLabel != null)
+          Padding(
+            padding: const EdgeInsets.only(left: 8),
+            child: _parentContext(context, leadingLabel),
+          ),
         Expanded(child: child),
         _categoryToggleButton(context),
       ],
@@ -435,7 +439,6 @@ class HomeCategoryHeader extends StatelessWidget {
     return Container(
       key: const ValueKey('home-category-parent-context'),
       padding: const EdgeInsets.symmetric(horizontal: 8),
-      margin: const EdgeInsets.only(left: 12),
       alignment: Alignment.center,
       child: Text(
         label,
@@ -484,7 +487,7 @@ class HomeCategoryHeader extends StatelessWidget {
           fontSize: 13,
           fontWeight: FontWeight.w600,
         ),
-        padding: EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+        padding: EdgeInsets.symmetric(horizontal: 12, vertical: 4),
         color: WidgetStateProperty.resolveWith((states) {
           if (states.contains(WidgetState.selected)) {
             return context.appColors.accent.withValues(alpha: 0.16);

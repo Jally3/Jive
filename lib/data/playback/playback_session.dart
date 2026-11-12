@@ -77,8 +77,8 @@ class PlaybackSession {
   ///
   /// [proxy]/[parser]/[client] 分别负责本地服务、HLS 解析和远端请求；
   /// [cacheManager] 与 [store] 必须同时提供才启用缓存；[offlineOnly] 为 true
-  /// 时只尝试完整离线缓存；[timeout] 限制清单解析耗时；[onCacheBypass]
-  /// 用于上报因缓存异常而改走网络的原因。
+  /// 时只尝试完整离线缓存；[timeout] 限制清单解析耗时；
+  /// [onCacheWriteStatusChanged] 上报分片缓存失败及写入恢复。
   ///
   /// 执行顺序为：完整离线缓存 -> 离线模式回退 -> 在线 HLS 解析 ->
   /// 建立代理与可选缓存。任何未预期错误都安全回退直连。
@@ -93,7 +93,7 @@ class PlaybackSession {
     // Used by the unknown-format precheck: a miss must not fetch a manifest.
     bool cacheOnly = false,
     Duration timeout = const Duration(seconds: 15),
-    void Function(PlaybackFallbackReason reason)? onCacheBypass,
+    void Function(PlaybackFallbackReason? reason)? onCacheWriteStatusChanged,
     ResourceTraceEventCallback? onStartupTraceEvent,
     PlaybackStartupTrace? startupTrace,
     String traceParent = PlaybackTraceStage.hlsSessionPrepare,
@@ -135,7 +135,6 @@ class PlaybackSession {
             contentKey: contentKey,
             entry: cached,
             manifestBaseUrl: manifestBaseUrl,
-            onCacheBypass: onCacheBypass,
             onStartupTraceEvent: onStartupTraceEvent,
           );
           if (offline != null) {
@@ -271,7 +270,7 @@ class PlaybackSession {
           contentKeyHash: contentKey.hash,
           revisionKeyHash: revisionKeyHash,
           encryptedSegments: playlist.hasEncryption,
-          onCacheBypass: onCacheBypass,
+          onCacheWriteStatusChanged: onCacheWriteStatusChanged,
         );
       }
 
@@ -341,7 +340,6 @@ class PlaybackSession {
     required ContentKey contentKey,
     required CacheEntry entry,
     required String manifestBaseUrl,
-    void Function(PlaybackFallbackReason reason)? onCacheBypass,
     ResourceTraceEventCallback? onStartupTraceEvent,
   }) async {
     final raw = await store.loadProxyManifest(
@@ -380,7 +378,6 @@ class PlaybackSession {
       entryKey: entry.key,
       contentKeyHash: entry.contentKeyHash,
       revisionKeyHash: entry.revisionKeyHash,
-      onCacheBypass: onCacheBypass,
     );
     final route = ProxySessionRoute(
       token: token,

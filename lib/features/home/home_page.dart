@@ -914,33 +914,29 @@ class _HomePageState extends ConsumerState<HomePage> {
 
   Widget _introHeader() => Container(
     key: ValueKey('home-intro-header'),
-    constraints: BoxConstraints(minHeight: 94),
     color: context.appColors.background.withValues(alpha: 0.55),
-    padding: EdgeInsets.fromLTRB(16, 18, 8, 8),
+    padding: EdgeInsets.fromLTRB(16, 4, 8, 4),
     child: Row(
       children: [
         Expanded(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              GestureDetector(
-                behavior: HitTestBehavior.opaque,
-                onLongPress: _confirmToggleContentFilter,
-                child: Text(
-                  'Jive',
-                  style: TextStyle(fontSize: 28, fontWeight: FontWeight.w700),
+          child: Align(
+            alignment: Alignment.centerLeft,
+            child: GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onLongPress: _confirmToggleContentFilter,
+              child: ConstrainedBox(
+                constraints: BoxConstraints(minHeight: 48),
+                child: Align(
+                  widthFactor: 1,
+                  child: Text(
+                    'Jive',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(fontSize: 26, fontWeight: FontWeight.w700),
+                  ),
                 ),
               ),
-              SizedBox(height: 4),
-              Text(
-                '今晚，看点好内容',
-                style: TextStyle(
-                  color: context.appColors.secondary,
-                  fontSize: 15,
-                ),
-              ),
-            ],
+            ),
           ),
         ),
         SourceIndicatorButton(),
@@ -1033,7 +1029,7 @@ class _HomePageState extends ConsumerState<HomePage> {
                 ? null
                 : VideoCardOverlay(badgeLabel: '新增$added集');
           },
-          topPadding: 12,
+          topPadding: 8,
           bottomPadding: 96,
           controller: _scrollMemory.scrollController,
           physics: AlwaysScrollableScrollPhysics(),

@@ -402,7 +402,7 @@ void main() {
       entryKey: created.key,
       contentKeyHash: 'ck1',
       revisionKeyHash: 'rk1',
-      onCacheBypass: (reason) => bypassReason = reason,
+      onCacheWriteStatusChanged: (reason) => bypassReason = reason,
     );
     final id = 'sha256:${'a' * 64}';
     final result = await fetcher.fetch(
@@ -526,6 +526,53 @@ void main() {
     expect(originHits, 2);
   });
 
+  test('only a successful commit clears a cache write warning', () async {
+    final changes = <PlaybackFallbackReason?>[];
+    final client = MockClient((request) async {
+      return http.Response(
+        request.url.path == '/good.ts' ? 'Gsegment' : '<html>error</html>',
+        200,
+      );
+    });
+    final created = await manager.upsertEntry(entry('1'));
+    final fetcher = ResourceFetcher(
+      client: client,
+      sessionHeaders: const {},
+      manager: manager,
+      store: store,
+      entryKey: created.key,
+      contentKeyHash: 'ck1',
+      revisionKeyHash: 'rk1',
+      onCacheWriteStatusChanged: changes.add,
+    );
+
+    Future<CacheFetchResult> fetch(String name, String hashDigit) async {
+      final result = await fetcher.fetch(
+        origin: Uri.parse('https://cdn.example.com/$name.ts'),
+        resourceId: 'sha256:${hashDigit * 64}',
+        ext: 'ts',
+      );
+      await result.body.drain<void>();
+      return result;
+    }
+
+    await fetch('good', 'd');
+    expect(changes, isEmpty);
+    await fetch('bad', 'a');
+    expect(changes, [PlaybackFallbackReason.cacheWriteFailed]);
+    expect((await fetch('good', 'd')).fromCache, isTrue);
+    await fetch('bad', 'c');
+    expect(changes, [PlaybackFallbackReason.cacheWriteFailed]);
+    await fetch('good', 'b');
+    expect(changes, [PlaybackFallbackReason.cacheWriteFailed, null]);
+    await fetch('bad', 'c');
+    expect(changes, [
+      PlaybackFallbackReason.cacheWriteFailed,
+      null,
+      PlaybackFallbackReason.cacheWriteFailed,
+    ]);
+  });
+
   test('html error page for a media segment is not committed', () async {
     var originHits = 0;
     final client = MockClient((request) async {
@@ -603,7 +650,7 @@ void main() {
         entryKey: created.key,
         contentKeyHash: 'ck1',
         revisionKeyHash: 'rk1',
-        onCacheBypass: (reason) => bypassReason = reason,
+        onCacheWriteStatusChanged: (reason) => bypassReason = reason,
       );
       final id = 'sha256:${'a' * 64}';
       final result = await fetcher.fetch(

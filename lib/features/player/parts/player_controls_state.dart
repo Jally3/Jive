@@ -203,15 +203,21 @@ mixin PlayerControlsState on PlayerStateBase {
 
   Future<void> _showPlaybackStatusDetails() async {
     if (!mounted || playbackStatus.mode == PlaybackMode.preparing) return;
-    final status = playbackStatus;
-    final report = _activeSession?.adFilterReport;
     await showModalBottomSheet<void>(
       context: context,
       backgroundColor: const Color(0xFF202124),
-      builder: (context) => PlaybackStatusDetails(
-        status: status,
-        adFilterStatus: report?.statusText,
-        adFilterDebug: kDebugMode ? report?.debugLines ?? const [] : const [],
+      builder: (context) => ValueListenableBuilder<PlaybackStatus>(
+        valueListenable: _playbackStatus,
+        builder: (context, status, _) {
+          final report = _activeSession?.adFilterReport;
+          return PlaybackStatusDetails(
+            status: status,
+            adFilterStatus: report?.statusText,
+            adFilterDebug: kDebugMode
+                ? report?.debugLines ?? const []
+                : const [],
+          );
+        },
       ),
     );
   }

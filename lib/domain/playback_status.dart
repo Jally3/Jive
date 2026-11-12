@@ -24,14 +24,17 @@ enum PlaybackFallbackReason {
 }
 
 class PlaybackStatus {
-  const PlaybackStatus({required this.mode, this.reason});
+  const PlaybackStatus({
+    required this.mode,
+    this.reason,
+    this.hasCacheWarning = false,
+  });
 
-  const PlaybackStatus.preparing()
-    : mode = PlaybackMode.preparing,
-      reason = null;
+  const PlaybackStatus.preparing() : this(mode: PlaybackMode.preparing);
 
   final PlaybackMode mode;
   final PlaybackFallbackReason? reason;
+  final bool hasCacheWarning;
 
   bool get isEdgeCaching => mode == PlaybackMode.streamingAndCaching;
 
@@ -55,7 +58,7 @@ class PlaybackStatus {
       case PlaybackMode.preparing:
         return '正在检查播放地址和本地缓存能力。';
       case PlaybackMode.streamingAndCaching:
-        return '当前片段会在播放的同时写入本地缓存。';
+        return '播放时会尝试将视频片段写入本地缓存。';
       case PlaybackMode.cachePlayback:
         return '当前资源已完整缓存，不需要继续下载。';
       case PlaybackMode.proxyWithoutCaching:

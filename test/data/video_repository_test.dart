@@ -10,6 +10,7 @@ import 'package:jive/data/vod_source/vod_source_adapter.dart';
 import 'package:jive/data/vod_source/vod_source_health_service.dart';
 import 'package:jive/domain/video.dart';
 import 'package:jive/domain/vod_source.dart';
+import 'package:jive/features/search/multi_source_search_controller.dart';
 
 final _testSource = VodSource(
   id: 'storm',
@@ -21,6 +22,71 @@ final _testSource = VodSource(
 VideoRef _ref(String id) => VideoRef(sourceId: 'storm', sourceVideoId: id);
 
 void main() {
+  test(
+    '暴风资源 search filters titles and stops after three pages of ten',
+    () async {
+      final source = VodSource(
+        id: 'bfzy',
+        name: '暴风资源',
+        baseUri: _testSource.baseUri,
+        adapterType: _testSource.adapterType,
+      );
+      final requests = <Map<String, String>>[];
+      final adapter = MacCmsV10Adapter(
+        MockClient((request) async {
+          final query = request.url.queryParameters;
+          requests.add(query);
+          final page = int.parse(query['pg']!);
+          return http.Response.bytes(
+            utf8.encode(
+              jsonEncode({
+                'code': 1,
+                'page': page,
+                'pagecount': 100,
+                'total': 1000,
+                'list': [
+                  {'vod_id': 10 * page, 'vod_name': '不相关'},
+                  if (page == 2) {'vod_id': 21, 'vod_name': '现在就出发第二季'},
+                ],
+              }),
+            ),
+            200,
+          );
+        }),
+      );
+      final repository = VideoRepositoryImpl(adapterResolver: (_) => adapter);
+      addTearDown(repository.dispose);
+      final controller = MultiSourceSearchController(
+        repository: repository,
+        globalSource: source,
+        allSources: [source],
+      );
+      addTearDown(controller.dispose);
+      final initial = Completer<void>();
+      controller.addListener(() {
+        if (controller.state.sources[source.id]?.pending == false &&
+            !initial.isCompleted) {
+          initial.complete();
+        }
+      });
+      controller.search('现在就出发', immediate: true, sourceView: true);
+      await initial.future;
+      expect(controller.state.sources[source.id]!.error, isNull);
+      expect(requests.map((query) => query['pg']), ['1', '2']);
+      expect(controller.groups.single.displayMember.title, '现在就出发第二季');
+      expect(controller.state.sources[source.id]!.items.single.id, '21');
+      expect(controller.state.sources[source.id]!.total, 1);
+
+      await controller.loadMore();
+      await controller.loadMore();
+      expect(requests.map((query) => query['pg']), ['1', '2', '3']);
+      expect(requests.map((query) => query['pagesize']), ['10', '10', '10']);
+      expect(controller.state.sources[source.id]!.hasMore, isFalse);
+      await repository.fetchPage(source, keyword: '现在就出发');
+      expect(requests.last['pagesize'], isNull);
+    },
+  );
+
   test(
     'repository disposal is idempotent and preserves an injected shared health service',
     () {

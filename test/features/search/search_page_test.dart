@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -38,12 +40,16 @@ class Repository implements VideoRepository {
     this.includeSourceSpecificResults = false,
     this.seasonVariants = false,
     this.failingSources = const {},
+    this.emptySources = const {},
+    this.gates = const {},
     this.extraResults = 0,
   });
 
   final bool includeSourceSpecificResults;
   final bool seasonVariants;
   final Set<String> failingSources;
+  final Set<String> emptySources;
+  final Map<String, Future<void>> gates;
   final int extraResults;
   final List<String> queriedSources = [];
   int requests = 0, details = 0;
@@ -56,7 +62,12 @@ class Repository implements VideoRepository {
   }) async {
     requests++;
     queriedSources.add(source.id);
+    final gate = gates[source.id];
+    if (gate != null) await gate;
     if (failingSources.contains(source.id)) throw StateError('timeout');
+    if (emptySources.contains(source.id)) {
+      return VideoPage(items: [], page: 1, pageCount: 1);
+    }
     return VideoPage(
       items: [
         Video(
@@ -160,6 +171,190 @@ void main() {
     () =>
         SharedPreferences.setMockInitialValues({'selected_vod_source_id': 'a'}),
   );
+  testWidgets(
+    'source search queries the first ten and keeps zero tabs in place',
+    (tester) async {
+      SharedPreferences.setMockInitialValues({
+        'selected_vod_source_id': 'a',
+        SearchModePreferences.key: 'source',
+      });
+      final repository = Repository(emptySources: {'g'});
+      await launch(tester, repository, availableSources: moreSources(12));
+      expect(repository.queriedSources, [
+        'a',
+        'b',
+        'c',
+        'd',
+        'e',
+        'f',
+        'g',
+        'h',
+        'i',
+        'j',
+      ]);
+      final tabs = find.byKey(const ValueKey('search-source-tabs'));
+      final first = find.widgetWithText(FilterChip, '来源a 有结果');
+      final second = find.widgetWithText(FilterChip, '来源b 有结果');
+      expect(tester.getRect(second).left - tester.getRect(first).right, 6);
+      final target = find.widgetWithText(FilterChip, '来源g 0 条');
+      await tester.scrollUntilVisible(
+        target,
+        200,
+        scrollable: find.descendant(
+          of: tabs,
+          matching: find.byType(Scrollable),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final position = tester.getTopLeft(target);
+      await tester.tap(target);
+      await tester.pumpAndSettle();
+      expect(tester.widget<FilterChip>(target).selected, isTrue);
+      expect(tester.getTopLeft(target), position);
+      expect(find.text('该来源未找到结果'), findsOneWidget);
+      expect(repository.requests, 10);
+    },
+  );
+
+  testWidgets(
+    'source mode fills missing sources and summarizes all zero results',
+    (tester) async {
+      final repository = Repository(emptySources: {'a', 'b', 'c', 'd', 'e'});
+      await launch(tester, repository, availableSources: sources);
+      expect(repository.queriedSources, ['a', 'b', 'c', 'd']);
+      await tester.tap(find.text('按来源'));
+      await tester.pumpAndSettle();
+      expect(repository.queriedSources, ['a', 'b', 'c', 'd', 'e']);
+      expect(find.text('5 个来源均未找到结果'), findsOneWidget);
+      expect(find.widgetWithText(FilterChip, '来源a 0 条'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'a failed queued tab hides, selects its neighbor and can return',
+    (tester) async {
+      SharedPreferences.setMockInitialValues({
+        'selected_vod_source_id': 'a',
+        SearchModePreferences.key: 'source',
+      });
+      final gate = Completer<void>();
+      final repository = Repository(
+        gates: {'b': gate.future, 'c': gate.future},
+        failingSources: {'d'},
+      );
+      await launch(tester, repository, availableSources: sources);
+      expect(repository.queriedSources, ['a', 'b', 'c']);
+      final queued = find.widgetWithText(FilterChip, '来源d 排队中');
+      await tester.tap(queued);
+      await tester.pump();
+      expect(tester.widget<FilterChip>(queued).selected, isTrue);
+      expect(find.text('等待搜索…'), findsOneWidget);
+      expect(repository.queriedSources, ['a', 'b', 'c']);
+
+      gate.complete();
+      await tester.pumpAndSettle();
+      expect(find.widgetWithText(FilterChip, '来源d 失败'), findsNothing);
+      final neighbor = find.widgetWithText(FilterChip, '来源e 有结果');
+      expect(tester.widget<FilterChip>(neighbor).selected, isTrue);
+      expect(repository.queriedSources, ['a', 'b', 'c', 'd', 'e']);
+
+      repository.failingSources.clear();
+      await tester.tap(find.text('更多 ▾'));
+      await tester.pumpAndSettle();
+      final retry = find.byKey(const ValueKey('retry-search-source-d'));
+      await tester.ensureVisible(retry);
+      await tester.pumpAndSettle();
+      await tester.tap(retry);
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('关闭'));
+      await tester.pumpAndSettle();
+      final restored = find.widgetWithText(FilterChip, '来源d 有结果');
+      expect(
+        tester.getTopLeft(restored).dx,
+        lessThan(tester.getTopLeft(neighbor).dx),
+      );
+      expect(tester.widget<FilterChip>(neighbor).selected, isTrue);
+      expect(repository.queriedSources.last, 'd');
+    },
+  );
+
+  testWidgets('all failed sources offer retry without showing failed tabs', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({
+      'selected_vod_source_id': 'a',
+      SearchModePreferences.key: 'source',
+    });
+    final repository = Repository(failingSources: {'a', 'b'});
+    await launch(tester, repository);
+    expect(find.byType(FilterChip), findsNothing);
+    expect(find.text('本次搜索未完成'), findsOneWidget);
+    repository.failingSources.clear();
+    await tester.tap(find.text('重试失败来源'));
+    await tester.pumpAndSettle();
+    expect(find.byType(FilterChip), findsNWidgets(2));
+    expect(repository.requests, 4);
+  });
+
+  testWidgets('removing an earlier failed tab anchors the scrolled toolbar', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(400, 800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    SharedPreferences.setMockInitialValues({
+      'selected_vod_source_id': 'a',
+      SearchModePreferences.key: 'source',
+    });
+    final gate = Completer<void>();
+    await launch(
+      tester,
+      Repository(gates: {'b': gate.future}, failingSources: {'b'}),
+      availableSources: moreSources(12),
+    );
+    final tab = find.widgetWithText(FilterChip, '来源f 有结果');
+    await tester.ensureVisible(tab);
+    await tester.pumpAndSettle();
+    await tester.tap(tab);
+    await tester.pumpAndSettle();
+    final left = tester.getTopLeft(tab).dx;
+
+    gate.complete();
+    await tester.pumpAndSettle();
+    expect(find.widgetWithText(FilterChip, '来源b 失败'), findsNothing);
+    expect(tester.getTopLeft(tab).dx, closeTo(left, .5));
+    expect(tester.widget<FilterChip>(tab).selected, isTrue);
+  });
+
+  testWidgets('switching source tabs restores each results list scroll', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({
+      'selected_vod_source_id': 'a',
+      SearchModePreferences.key: 'source',
+    });
+    final repository = Repository(extraResults: 30);
+    await launch(tester, repository);
+    final grid = find.byType(CustomScrollView);
+    ScrollController scroll() =>
+        tester.widget<CustomScrollView>(grid).controller!;
+
+    scroll().jumpTo(240);
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(FilterChip, '来源b 有结果'));
+    await tester.pumpAndSettle();
+    expect(scroll().offset, 0);
+    scroll().jumpTo(120);
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(FilterChip, '来源a 有结果'));
+    await tester.pumpAndSettle();
+    expect(scroll().offset, 240);
+    await tester.tap(find.widgetWithText(FilterChip, '来源b 有结果'));
+    await tester.pumpAndSettle();
+    expect(scroll().offset, 120);
+    expect(repository.requests, 2);
+  });
   testWidgets(
     'multi-select waits for submit and combines source-view results',
     (tester) async {
@@ -434,7 +629,7 @@ void main() {
   testWidgets('nearly short source results keep their scroll range', (
     tester,
   ) async {
-    tester.view.physicalSize = const Size(320, 730);
+    tester.view.physicalSize = const Size(320, 668);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.resetPhysicalSize);
     addTearDown(tester.view.resetDevicePixelRatio);
@@ -552,11 +747,13 @@ void main() {
       await tester.pump(const Duration(milliseconds: 300));
       expect(find.text('请选择来源'), findsOneWidget);
       expect(tester.widget<Checkbox>(checkbox).onChanged, isNull);
+      expect(tester.widget<Checkbox>(checkbox).value, isFalse);
       states.value = {
         'b': const SourceSearchState(queried: true, hasMore: false),
       };
       await tester.pump(const Duration(milliseconds: 300));
       expect(tester.widget<Checkbox>(checkbox).onChanged, isNull);
+      expect(tester.widget<Checkbox>(checkbox).value, isTrue);
       expect(find.text('已查 · 未找到结果'), findsOneWidget);
     } finally {
       semantics.dispose();
@@ -593,12 +790,33 @@ void main() {
       await tester.tap(find.text('搜索来源'));
       await tester.pumpAndSettle();
       expect(find.text('当前查看'), findsNothing);
+      for (final id in ['a', 'b']) {
+        final checkbox = tester.widget<Checkbox>(
+          find.byKey(ValueKey('select-search-source-$id')),
+        );
+        expect(checkbox.value, isTrue);
+        expect(checkbox.onChanged, isNull);
+      }
       await tester.tap(find.byKey(const ValueKey('view-search-source-b')));
       await tester.pumpAndSettle();
       await tester.tap(find.text('更多 ▾'));
       await tester.pumpAndSettle();
       final row = find.byKey(const ValueKey('search-source-b'));
       expect(tester.widget<ListTile>(row).selected, isFalse);
+      final currentCheckbox = tester.widget<Checkbox>(
+        find.byKey(const ValueKey('select-search-source-b')),
+      );
+      expect(currentCheckbox.value, isTrue);
+      expect(currentCheckbox.onChanged, isNull);
+      expect(
+        tester
+            .widget<Checkbox>(
+              find.byKey(const ValueKey('select-search-source-a')),
+            )
+            .value,
+        isTrue,
+      );
+      expect(find.text('请选择来源'), findsOneWidget);
       expect(
         find.descendant(of: row, matching: find.text('当前查看')),
         findsOneWidget,

@@ -6,6 +6,7 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:jive/data/update/app_update_download.dart';
 import 'package:jive/data/update/app_update_installer.dart';
+import 'package:jive/data/update/pgyer_public_download.dart';
 import 'package:jive/domain/app_update_info.dart';
 
 class FakeInstaller implements AppUpdateInstaller {
@@ -54,6 +55,21 @@ AppUpdateInfo update({String? hash, int? size}) => AppUpdateInfo(
   apkSizeBytes: size,
 );
 
+class _PublicPage implements PgyerPublicDownload {
+  final result = Completer<ResolvedApkDownload?>();
+  int calls = 0, cancels = 0;
+  @override
+  Future<ResolvedApkDownload?> resolve(Uri page) {
+    calls++;
+    return result.future;
+  }
+
+  @override
+  Future<void> cancel() async {
+    cancels++;
+  }
+}
+
 void main() {
   late Directory directory;
   late FakeInstaller installer;
@@ -72,6 +88,7 @@ void main() {
     http.Client Function()? client,
     AppUpdateInfo? info,
     Duration timeout = const Duration(seconds: 30),
+    PgyerPublicDownload? publicPage,
   }) => download = AppUpdateDownload(
     update: info ?? update(),
     installer: installer,
@@ -79,6 +96,261 @@ void main() {
         client ??
         () => MockClient((_) async => http.Response.bytes([1, 2, 3], 200)),
     timeout: timeout,
+    publicPage: publicPage,
+  );
+
+  AppUpdateInfo publicUpdate() => AppUpdateInfo(
+    versionName: '1.1.7',
+    updatePromptEnabled: true,
+    apkUrl: Uri.parse('https://example.com/legacy.apk'),
+    apkSizeBytes: 3,
+    downloadMode: AppUpdateDownloadMode.pgyerPage,
+    downloadPageUrl: Uri.parse('https://www.pgyer.com/${'a' * 32}'),
+  );
+
+  AppUpdateInfo apiUpdate() => AppUpdateInfo(
+    versionName: '1.1.7',
+    apkUrl: Uri.parse('https://example.com/legacy.apk'),
+    updatePromptEnabled: true,
+    downloadMode: AppUpdateDownloadMode.pgyerPage,
+    downloadPageUrl: Uri.parse('https://www.pgyer.com/${'a' * 32}'),
+    pgyerApiKey: 'test-account-key',
+    apkSizeBytes: 3,
+  );
+
+  test(
+    'phone resolves install API without a page and keeps key off CDN',
+    () async {
+      final page = _PublicPage();
+      final requests = <http.Request>[];
+      create(
+        info: apiUpdate(),
+        publicPage: page,
+        client: () => MockClient((request) async {
+          requests.add(request);
+          if (request.url.path == '/apiv2/app/install') {
+            expect(request.url.host, 'www.pgyer.com');
+            expect(request.url.queryParameters['_api_key'], 'test-account-key');
+            expect(request.url.queryParameters['buildKey'], 'a' * 32);
+            expect(request.followRedirects, isFalse);
+            expect(request.headers['user-agent'], contains('Android'));
+            return http.Response(
+              '',
+              302,
+              headers: {
+                'location': 'https://oss.pgyer.com/app.apk?auth_key=temporary',
+              },
+            );
+          }
+          expect(request.url.host, 'oss.pgyer.com');
+          expect(request.url.toString(), isNot(contains('test-account-key')));
+          expect(
+            request.headers.values.join(),
+            isNot(contains('test-account-key')),
+          );
+          return http.Response.bytes([1, 2, 3], 200);
+        }),
+      );
+      await download.start();
+      expect(download.stage, UpdateDownloadStage.ready);
+      expect(page.calls, 0);
+      expect(requests.length, 2);
+      expect(installer.validations.length, 1);
+      expect(installer.installations, isEmpty);
+    },
+  );
+
+  test(
+    'API failure retries by resolving again and does not display upstream secrets',
+    () async {
+      var calls = 0;
+      create(
+        info: apiUpdate(),
+        client: () => MockClient((request) async {
+          if (request.url.host == 'www.pgyer.com') {
+            calls++;
+            if (calls == 1) {
+              return http.Response(
+                '{"code":1055,"message":"test-account-key"}',
+                200,
+              );
+            }
+            return http.Response(
+              '',
+              302,
+              headers: {'location': 'https://oss.pgyer.com/app.apk'},
+            );
+          }
+          return http.Response.bytes([1, 2, 3], 200);
+        }),
+      );
+      await download.start();
+      expect(download.stage, UpdateDownloadStage.failed);
+      expect(download.message, isNot(contains('test-account-key')));
+      await download.start();
+      expect(calls, 2);
+      expect(download.stage, UpdateDownloadStage.ready);
+    },
+  );
+
+  test('cancel during install API lookup ignores late CDN result', () async {
+    final response = Completer<http.Response>();
+    var calls = 0;
+    create(
+      info: apiUpdate(),
+      client: () => MockClient((_) {
+        calls++;
+        return response.future;
+      }),
+    );
+    final running = download.start();
+    await Future<void>.delayed(Duration.zero);
+    await download.cancel();
+    response.complete(
+      http.Response(
+        '',
+        302,
+        headers: {'location': 'https://oss.pgyer.com/app.apk'},
+      ),
+    );
+    await running;
+    expect(download.stage, UpdateDownloadStage.cancelled);
+    expect(calls, 1);
+    expect(installer.validations, isEmpty);
+  });
+
+  test(
+    'API rejects insecure or unknown redirects without downloading',
+    () async {
+      for (final target in [
+        'http://oss.pgyer.com/app.apk',
+        'https://evil.example/app.apk',
+        'https://oss.pgyer.com/app.apk?_api_key=test-account-key',
+      ]) {
+        var calls = 0;
+        create(
+          info: apiUpdate(),
+          client: () => MockClient((_) async {
+            calls++;
+            return http.Response('', 302, headers: {'location': target});
+          }),
+        );
+        await download.start();
+        expect(download.stage, UpdateDownloadStage.failed);
+        expect(calls, 1);
+        download.dispose();
+      }
+    },
+  );
+
+  test('waiting for a page is not subject to the HTTP idle timeout', () async {
+    final page = _PublicPage();
+    create(
+      info: publicUpdate(),
+      publicPage: page,
+      timeout: const Duration(milliseconds: 1),
+    );
+    final running = download.start();
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    expect(download.stage, UpdateDownloadStage.resolving);
+    await download.cancel();
+    await running;
+    expect(download.stage, UpdateDownloadStage.cancelled);
+  });
+
+  test(
+    'closing the public page cancels without HTTP and retry reopens it',
+    () async {
+      final page = _PublicPage();
+      var requests = 0;
+      create(
+        info: publicUpdate(),
+        publicPage: page,
+        client: () => MockClient((_) async {
+          requests++;
+          return http.Response.bytes([1, 2, 3], 200);
+        }),
+      );
+      final running = download.start();
+      page.result.complete(null);
+      await running;
+      expect(download.stage, UpdateDownloadStage.cancelled);
+      await download.start();
+      expect(page.calls, 2);
+      expect(requests, 0);
+      expect(installer.installations, isEmpty);
+    },
+  );
+
+  test(
+    'public page resolves on the phone before download and scopes session headers',
+    () async {
+      final page = _PublicPage();
+      final requests = <http.Request>[];
+      create(
+        info: publicUpdate(),
+        publicPage: page,
+        client: () => MockClient((request) async {
+          requests.add(request);
+          if (request.url.host == 'oss.pgyer.com') {
+            return http.Response(
+              '',
+              302,
+              headers: {
+                'location': 'https://pgyer-apps-cfw.appmeme.com/app.apk',
+              },
+            );
+          }
+          return http.Response.bytes([1, 2, 3], 200);
+        }),
+      );
+      final running = download.start();
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+      expect(download.stage, UpdateDownloadStage.resolving);
+      expect(requests, isEmpty);
+      page.result.complete(
+        ResolvedApkDownload.fromNative({
+          'url': 'https://oss.pgyer.com/app.apk',
+          'userAgent': 'Android WebView',
+          'cookie': 'session=private',
+          'referer': 'https://www.pgyer.com/${'a' * 32}',
+        }),
+      );
+      await running;
+      expect(download.stage, UpdateDownloadStage.ready);
+      expect(requests.first.headers['cookie'], 'session=private');
+      expect(requests.last.headers.containsKey('cookie'), isFalse);
+      expect(requests.last.headers['user-agent'], 'Android WebView');
+      expect(installer.validations, hasLength(1));
+    },
+  );
+
+  test(
+    'closing the public page invalidates late resolution without starting HTTP',
+    () async {
+      final page = _PublicPage();
+      var calls = 0;
+      create(
+        info: publicUpdate(),
+        publicPage: page,
+        client: () => MockClient((_) async {
+          calls++;
+          return http.Response.bytes([1, 2, 3], 200);
+        }),
+      );
+      final running = download.start();
+      await Future<void>.delayed(Duration.zero);
+      await download.cancel();
+      page.result.complete(
+        ResolvedApkDownload.fromNative({
+          'url': 'https://oss.pgyer.com/app.apk',
+        }),
+      );
+      await running;
+      expect(page.cancels, 1);
+      expect(calls, 0);
+      expect(download.stage, UpdateDownloadStage.cancelled);
+    },
   );
 
   test(
@@ -135,6 +407,44 @@ void main() {
     await download.install();
     expect(installer.installations, isEmpty);
   });
+
+  test(
+    'follows the backend redirect to Pgyer CDN while keeping in-app validation',
+    () async {
+      final urls = <Uri>[];
+      create(
+        info: AppUpdateInfo(
+          versionName: '1.1.7',
+          updatePromptEnabled: true,
+          apkUrl: Uri.parse(
+            'https://hey-rickytse.com/api/updates/v1/download/${'a' * 32}',
+          ),
+          apkSizeBytes: 3,
+        ),
+        client: () => MockClient((request) async {
+          urls.add(request.url);
+          if (request.url.host == 'hey-rickytse.com') {
+            return http.Response(
+              '',
+              302,
+              headers: {
+                'location': 'https://oss.pgyer.com/app.apk?auth_key=temporary',
+              },
+            );
+          }
+          return http.Response.bytes([1, 2, 3], 200);
+        }),
+      );
+      await download.start();
+      expect(download.stage, UpdateDownloadStage.ready);
+      expect(urls.map((uri) => uri.host), [
+        'hey-rickytse.com',
+        'oss.pgyer.com',
+      ]);
+      expect(installer.validations, hasLength(1));
+      expect(installer.installations, isEmpty);
+    },
+  );
 
   test('rejects truncated, empty and excessive payloads', () async {
     for (final size in [0, 2, 4]) {

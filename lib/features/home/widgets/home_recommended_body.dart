@@ -91,7 +91,7 @@ class HomeRecommendedBody extends StatelessWidget {
         child: VideoGrid(
           videos: c.items,
           onTap: onOpen,
-          topPadding: 12,
+          topPadding: 8,
           bottomPadding: 96,
           controller: scrollController,
           physics: const AlwaysScrollableScrollPhysics(),

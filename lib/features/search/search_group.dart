@@ -1,7 +1,7 @@
+import '../../domain/search_identity.dart';
 import '../../domain/video.dart';
-import 'search_identity.dart';
 
-export 'search_identity.dart' show safeSearchTitle, searchIdentity;
+export '../../domain/search_identity.dart' show safeSearchTitle, searchIdentity;
 
 /// Session-only presentation identity. Never use this key for business storage.
 class SearchGroup {
