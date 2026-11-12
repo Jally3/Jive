@@ -104,13 +104,13 @@ class FavoriteController extends AsyncNotifier<List<FavoriteRecord>> {
   static const maximumConcurrentSources = 3;
   DateTime? _lastAutomaticCheck;
   bool _checking = false;
+  Future<void> _mutationQueue = Future<void>.value();
 
   @override
   Future<List<FavoriteRecord>> build() =>
       ref.watch(libraryRepositoryProvider).loadFavorites();
 
-  Future<void> toggle(Video video) async {
-    final before = state.value ?? const <FavoriteRecord>[];
+  Future<void> toggle(Video video) => _update((before) {
     final index = _indexOf(before, video.globalId);
     final next = [...before];
     final now = DateTime.now();
@@ -122,11 +122,10 @@ class FavoriteController extends AsyncNotifier<List<FavoriteRecord>> {
     } else {
       next.removeAt(index);
     }
-    await _commit(before, next);
-  }
+    return next;
+  });
 
-  Future<void> follow(Video video) async {
-    final before = state.value ?? const <FavoriteRecord>[];
+  Future<void> follow(Video video) => _update((before) {
     final next = [...before];
     final index = _indexOf(next, video.globalId);
     final now = DateTime.now();
@@ -159,38 +158,34 @@ class FavoriteController extends AsyncNotifier<List<FavoriteRecord>> {
     } else {
       next[index] = updated;
     }
-    await _commit(before, next);
-  }
+    return next;
+  });
 
-  Future<void> stopFollowing(
-    String globalId, {
-    required bool keepFavorite,
-  }) async {
-    final before = state.value ?? const <FavoriteRecord>[];
+  Future<void> stopFollowing(String globalId, {required bool keepFavorite}) =>
+      _update((before) {
+        final next = [...before];
+        final index = _indexOf(next, globalId);
+        if (index < 0) return null;
+        if (!keepFavorite) {
+          next.removeAt(index);
+        } else {
+          next[index] = next[index].copyWith(
+            isFavorite: true,
+            isFollowing: false,
+            clearFollowedAt: true,
+            unreadAddedCount: 0,
+            updatedAt: DateTime.now(),
+            clearCheckError: true,
+            sourceUnavailable: false,
+          );
+        }
+        return next;
+      });
+
+  Future<void> markViewed(String globalId) => _update((before) {
     final next = [...before];
     final index = _indexOf(next, globalId);
-    if (index < 0) return;
-    if (!keepFavorite) {
-      next.removeAt(index);
-    } else {
-      next[index] = next[index].copyWith(
-        isFavorite: true,
-        isFollowing: false,
-        clearFollowedAt: true,
-        unreadAddedCount: 0,
-        updatedAt: DateTime.now(),
-        clearCheckError: true,
-        sourceUnavailable: false,
-      );
-    }
-    await _commit(before, next);
-  }
-
-  Future<void> markViewed(String globalId) async {
-    final before = state.value ?? const <FavoriteRecord>[];
-    final next = [...before];
-    final index = _indexOf(next, globalId);
-    if (index < 0 || !next[index].hasUnreadUpdate) return;
+    if (index < 0 || !next[index].hasUnreadUpdate) return null;
     final record = next[index];
     next[index] = record.copyWith(
       acknowledgedEpisodeSignature: record.remoteEpisodeSignature,
@@ -199,12 +194,11 @@ class FavoriteController extends AsyncNotifier<List<FavoriteRecord>> {
       unreadAddedCount: 0,
       updatedAt: DateTime.now(),
     );
-    await _commit(before, next);
-  }
+    return next;
+  });
 
-  Future<void> markAllViewed() async {
-    final before = state.value ?? const <FavoriteRecord>[];
-    if (!before.any((item) => item.hasUnreadUpdate)) return;
+  Future<void> markAllViewed() => _update((before) {
+    if (!before.any((item) => item.hasUnreadUpdate)) return null;
     final now = DateTime.now();
     final next = [
       for (final record in before)
@@ -219,20 +213,19 @@ class FavoriteController extends AsyncNotifier<List<FavoriteRecord>> {
         else
           record,
     ];
-    await _commit(before, next);
-  }
+    return next;
+  });
 
-  Future<void> refreshSnapshot(Video video) async {
-    final before = state.value ?? const <FavoriteRecord>[];
+  Future<void> refreshSnapshot(Video video) => _update((before) {
     final index = _indexOf(before, video.globalId);
-    if (index < 0) return;
+    if (index < 0) return null;
     final next = [...before]
       ..[index] = before[index].copyWith(
         video: _snapshot(video),
         updatedAt: DateTime.now(),
       );
-    await _commit(before, next);
-  }
+    return next;
+  });
 
   Future<void> checkForUpdates({bool force = false}) async {
     if (_checking) return;
@@ -245,7 +238,8 @@ class FavoriteController extends AsyncNotifier<List<FavoriteRecord>> {
     _checking = true;
     _lastAutomaticCheck = now;
     try {
-      final records = state.value ?? await future;
+      await _mutationQueue;
+      final records = await future;
       final followed = records
           .where((item) => item.isFollowing)
           .take(maximumChecksPerRun)
@@ -294,10 +288,11 @@ class FavoriteController extends AsyncNotifier<List<FavoriteRecord>> {
     }
   }
 
-  Future<void> _recordCheckSuccess(String globalId, Video remote) async {
-    final before = state.value ?? const <FavoriteRecord>[];
+  Future<void> _recordCheckSuccess(String globalId, Video remote) => _update((
+    before,
+  ) {
     final index = _indexOf(before, globalId);
-    if (index < 0 || !before[index].isFollowing) return;
+    if (index < 0 || !before[index].isFollowing) return null;
     final record = before[index];
     if (remote.episodes.isEmpty && record.acknowledgedEpisodeCount > 0) {
       throw const VideoDataException('上游详情未返回剧集，保留上次检查结果');
@@ -333,37 +328,44 @@ class FavoriteController extends AsyncNotifier<List<FavoriteRecord>> {
         clearCheckError: true,
         sourceUnavailable: false,
       );
-    await _commit(before, next);
-  }
+    return next;
+  });
 
   Future<void> _recordCheckFailure(
     String globalId,
     String message,
     bool sourceUnavailable,
-  ) async {
-    final before = state.value ?? const <FavoriteRecord>[];
+  ) => _update((before) {
     final index = _indexOf(before, globalId);
-    if (index < 0 || !before[index].isFollowing) return;
+    if (index < 0 || !before[index].isFollowing) return null;
     final next = [...before]
       ..[index] = before[index].copyWith(
         lastCheckedAt: DateTime.now(),
         checkError: message,
         sourceUnavailable: sourceUnavailable,
       );
-    await _commit(before, next);
-  }
+    return next;
+  });
 
-  Future<void> _commit(
-    List<FavoriteRecord> before,
-    List<FavoriteRecord> next,
-  ) async {
-    state = AsyncData(next);
-    try {
+  /// Serialize the entire read/change/save transaction, including follow checks.
+  /// Publish only saved snapshots: a failed operation cannot leak into the next
+  /// write or roll back a newer operation. Waiting for initialization also avoids
+  /// overwriting existing favorites when an action arrives during loading.
+  Future<void> _update(
+    List<FavoriteRecord>? Function(List<FavoriteRecord> before) change,
+  ) {
+    final operation = _mutationQueue.then<void>((_) async {
+      final before = await future;
+      final next = change(before);
+      if (next == null) return;
       await ref.read(libraryRepositoryProvider).saveAll(next);
-    } catch (error, stack) {
-      state = AsyncData(before);
-      Error.throwWithStackTrace(error, stack);
-    }
+      if (ref.mounted) state = AsyncData(next);
+    });
+    _mutationQueue = operation.then<void>(
+      (_) {},
+      onError: (Object _, StackTrace _) {},
+    );
+    return operation;
   }
 
   static int _indexOf(List<FavoriteRecord> records, String globalId) =>

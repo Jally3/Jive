@@ -29,7 +29,7 @@ VOD API / 本地存储
 多源切换数据流：
 
 ```text
-VodSourceRegistry（在线源列表，远端失败时使用最近一次成功缓存）
+VodSourceRegistry（成功缓存优先启动，后台刷新缓存供下次启动使用）
     ↓ 提供 VodSource + 对应 Adapter
 selectedVodSourceProvider（全局浏览源，持久化到 SharedPreferences）
     ↓
@@ -124,8 +124,8 @@ lib/domain/
 lib/data/
 ├── video_repository.dart    # VideoRepositoryImpl 统一入口，按 source/ref/feed 请求
 └── vod_source/
-    ├── vod_source_config.dart   # 在线加载源列表并缓存最近一次成功配置
-    ├── vod_source_registry.dart # 内置源列表 + adapter 映射；vodSourceRegistryProvider
+    ├── vod_source_config.dart   # 缓存优先启动、后台更新；逐条隔离异常配置
+    ├── vod_source_registry.dart # 配置源列表 + 内置 adapter 映射；vodSourceRegistryProvider
     ├── vod_source_adapter.dart  # VodSourceAdapter + 可选 VideoFeedSourceAdapter 能力
     ├── vod_source_preferences.dart   # selectedVodSourceProvider（持久化全局源）
     └── adapters/
@@ -149,11 +149,19 @@ lib/features/
 ### 3.2 Provider 结构
 
 ```text
-vodSourceConfigProvider        FutureProvider<List<VodSource>>      从 assets JSON 加载
-vodSourceRegistryProvider      FutureProvider<VodSourceRegistry>    内置源 + adapter 映射（丢弃未注册 adapterType）
+vodSourceConfigProvider        FutureProvider<List<VodSource>>      缓存优先；无缓存时请求在线 JSON
+vodSourceRegistryProvider      FutureProvider<VodSourceRegistry>    配置源 + 内置 adapter 映射（丢弃未注册 adapterType）
 selectedVodSourceProvider      NotifierProvider<AsyncValue<VodSource>>  全局浏览源（持久化）
 videoRepositoryProvider        Provider<VideoRepository>            统一访问入口
 ```
+
+### 3.3 启动配置与离线入口
+
+- `VodSourceConfig.load` 先读取最近成功缓存；命中后立即返回，并异步刷新远端缓存。新配置在下次启动生效，本次会话不替换来源注册表和 Adapter，避免中断搜索或播放请求。
+- 无有效缓存才等待远端（超时 10 秒）；请求失败、无有效来源或整体 JSON 损坏不会覆盖成功缓存。每条来源独立解析，坏条目不会使正常邻居失效。
+- 启动错误页“重试”使配置与注册表失效，重新执行配置加载；来源注册表错误透传到错误页，避免一直停留在启动画面。
+- 错误页提供“查看离线下载”，通过独立路由进入下载管理，返回仍可重试。`downloadManagerProvider` 仅依赖本地缓存初始化；来源注册表与视频仓库延迟到在线地址刷新时读取。已保存播放地址/清单的离线选择与 `offlineOnly` 播放不依赖来源可用性。
+- 后台刷新只持久化新配置，不强制切换用户选择；失败继续使用原缓存。首次安装且无缓存时仍需要在线配置才能进入浏览首页。
 
 ## 4. 分层职责
 
@@ -335,7 +343,15 @@ VideoRef
 - 收藏仍保存具体来源资源；详情页切源不会自动改变收藏。
 - 观看历史记录实际播放的来源和资源 ID，继续播放时从该来源刷新地址。
 
-### 6.1.2 内容源与播放线路分离
+### 6.1.2 本地修改与异步选集的一致性
+
+- 收藏与追更修改在控制器内串行执行完整的读取、修改、保存事务，等待初始加载完成，保存成功后才发布新状态；一次保存失败不回滚其他操作，也不进入后续操作的保存快照。
+- 详情页下载从打开选集弹层开始固定视频与剧集快照；解析地址、等待下载管理器和逐集入队均沿用该快照，期间切源不会改变已确认的下载内容。
+- 历史续播先定位记录中的线路，再按剧集身份、名称查找；只有没有名称的旧记录才按位置 ID 兜底。原线路或原剧集消失时提示进入详情页重新选集，不能把其他剧集与旧进度拼接。已定位线路通过完整播放选择传给播放器，完播转下一集时从零开始。
+
+- 下载任务换 HLS 清单版本时，先保存新版本引用，再回收同一内容下未被其他任务引用的旧下载版本。旧版本正在播放时撤销下载保护，保留播放引用，最后一个引用释放后删除。用户删除任务也回收同内容的遗留下载版本；当前版本正在播放时仍提示暂不可删除。不会全局删除任务索引中没有引用的所有下载，以免索引损坏导致误删。
+
+### 6.1.3 内容源与播放线路分离
 
 - `VodSource`：内容源（"暴风资源 / 来源 A / 来源 B"）。
 - `PlaybackLine`：同一资源 `vod_play_url` 中以 `$$$` 分隔的线路。解析模型保留全部有效线路，第一期界面只实现内容源切换。
@@ -358,7 +374,7 @@ abstract interface class PlayerRepository {
 
 ### 6.3 网络层
 
-当前使用 `http` 包按需发起请求，尚无统一网络层；如需拦截器、请求取消等能力，再评估迁移 Dio。网络层应统一处理：
+当前基于 `http` 包提供共享网络组件：`JsonHttpClient` 为自有后端 API 统一 URL、UTF-8 JSON 编解码、超时和可取消的流请求；`diagnostic_http_client.dart` 提供请求诊断与错误分类。VOD Adapter、播放代理和下载仍按业务管理客户端与超时，尚未全部统一。后续统一网络行为时应覆盖：
 
 - HTTPS
 - 连接、发送和接收超时
@@ -507,7 +523,7 @@ dev_dependencies:
 依赖选择原则：
 
 - `flutter_riverpod`：状态管理和依赖注入（手写 Provider，未引入 `riverpod_annotation` / `riverpod_generator`）
-- `http`：网络请求（当前无统一网络层；如需拦截器、请求取消等能力，再评估迁移 `dio`）
+- `http`：网络请求，自有 API 复用 `JsonHttpClient`，VOD/播放/下载各自管理请求并复用诊断组件
 - `video_player`：基础视频播放能力
 - `cached_network_image`：封面缓存
 - `shared_preferences`：简单本地配置或 MVP 观看记录

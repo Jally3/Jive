@@ -18,6 +18,7 @@ import 'package:jive/data/vod_source/adapters/mac_cms_v10_adapter.dart';
 import 'package:jive/data/vod_source/vod_source_registry.dart';
 import 'package:jive/data/vod_source/vod_source_health_provider.dart';
 import 'package:jive/domain/video.dart';
+import 'package:jive/domain/playback_selection.dart';
 import 'package:jive/domain/player_exit_result.dart';
 import 'package:jive/domain/vod_source.dart';
 import 'package:jive/domain/watch_record.dart';
@@ -128,14 +129,88 @@ class _FakeDetailRepository implements VideoRepository {
   }) => resolutionGate?.future ?? fetchDetail(source, ref);
 }
 
+class _DownloadSnapshotRepository extends _FakeDetailRepository {
+  _DownloadSnapshotRepository() : super(activeEpisodes: 3);
+  Completer<Video>? alternateResolutionGate;
+
+  @override
+  Future<Video> fetchDetail(
+    VodSource source,
+    VideoRef ref, {
+    bool forceRefresh = false,
+  }) async {
+    final original = await super.fetchDetail(source, ref);
+    var episodes = [
+      for (final episode in original.episodes)
+        Episode(
+          id: episode.id,
+          name: episode.name,
+          url: episode.url,
+          identity: '${source.id}:${episode.name}',
+        ),
+    ];
+    if (source.id == 'sa') episodes = episodes.reversed.toList();
+    return original.copyWith(
+      episodes: episodes,
+      playbackLines: [
+        PlaybackLine(
+          id: 'line',
+          name: 'm3u8',
+          identity: 'line',
+          episodes: episodes,
+        ),
+      ],
+    );
+  }
+
+  @override
+  Future<Video> resolvePlayback(
+    VodSource source,
+    VideoRef ref, {
+    bool forceRefresh = false,
+  }) => source.id == 'storm' && resolutionGate != null
+      ? resolutionGate!.future
+      : source.id == 'sa' && alternateResolutionGate != null
+      ? alternateResolutionGate!.future
+      : fetchDetail(source, ref);
+}
+
+class _RecordingDownloadManager implements DownloadTaskManager {
+  final enqueued = <PlaybackSelection>[];
+  Completer<void>? firstEnqueueGate;
+
+  @override
+  Future<DownloadTask> enqueue(PlaybackSelection selection) async {
+    enqueued.add(selection);
+    if (enqueued.length == 1) await firstEnqueueGate?.future;
+    return DownloadTask(
+      taskId: selection.episodeIdentity,
+      sourceId: selection.sourceId,
+      sourceVideoId: selection.sourceVideoId,
+      title: selection.title,
+      playbackLineIdentity: selection.playbackLineIdentity,
+      episodeIdentity: selection.episodeIdentity,
+      episodeId: selection.episode.id,
+      episodeName: selection.episode.name,
+      status: DownloadTaskStatus.queued,
+    );
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
 ProviderContainer _container(
   _FakeDetailRepository repository, {
   bool delayRegistry = false,
   bool isTv = false,
   List<DownloadTask> downloadTasks = const [],
+  DownloadTaskManager? downloadManager,
 }) => ProviderContainer(
   overrides: [
     videoRepositoryProvider.overrideWithValue(repository),
+    if (downloadManager != null)
+      downloadManagerProvider.overrideWith((_) async => downloadManager),
     vodSourceRegistryProvider.overrideWith((ref) async {
       if (delayRegistry) {
         await Future<void>.delayed(const Duration(milliseconds: 50));
@@ -697,6 +772,100 @@ void main() {
     expect(tester.takeException(), isNull);
     expect(find.text('暴风 正片'), findsOneWidget);
   });
+
+  testWidgets(
+    'download sheet retains its source when an in-flight switch completes',
+    (tester) async {
+      final repository = _DownloadSnapshotRepository();
+      final manager = _RecordingDownloadManager();
+      final container = _container(repository, downloadManager: manager);
+      addTearDown(container.dispose);
+      await container.read(vodSourceRegistryProvider.future);
+      await _pumpDetailPage(tester, container);
+      await tester.pumpAndSettle();
+      final section = tester.widget<DetailSourceSection>(
+        find.byType(DetailSourceSection),
+      );
+      section.controller.ensureSourceState(_sources[1]);
+      repository.alternateResolutionGate = Completer<Video>();
+      section.onChipTap(section.controller.stateFor('sa')!);
+      await tester.pump();
+      await tester.tap(find.byKey(const ValueKey('detail-download-button')));
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(find.text('选择下载剧集'), findsOneWidget);
+      repository.alternateResolutionGate!.complete(
+        await repository.fetchDetail(
+          _sources[1],
+          const VideoRef(sourceId: 'sa', sourceVideoId: '9'),
+        ),
+      );
+      await _pumpUntil(tester, () => section.controller.activeSourceId == 'sa');
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('confirm-download-button')));
+      await _pumpUntil(tester, () => manager.enqueued.isNotEmpty);
+      expect(manager.enqueued.single.sourceId, 'storm');
+      expect(manager.enqueued.single.episode.name, '第1集');
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
+  for (final switchDuringBatch in [false, true]) {
+    testWidgets(
+      'download keeps original episodes when switching source during ${switchDuringBatch ? 'enqueue' : 'resolution'}',
+      (tester) async {
+        final repository = _DownloadSnapshotRepository();
+        final manager = _RecordingDownloadManager();
+        final container = _container(repository, downloadManager: manager);
+        addTearDown(container.dispose);
+        await container.read(vodSourceRegistryProvider.future);
+        await _pumpDetailPage(tester, container);
+        await tester.pumpAndSettle();
+        final sourceSection = tester.widget<DetailSourceSection>(
+          find.byType(DetailSourceSection),
+        );
+        sourceSection.controller.ensureSourceState(_sources[1]);
+        if (switchDuringBatch) {
+          manager.firstEnqueueGate = Completer<void>();
+        } else {
+          repository.resolutionGate = Completer<Video>();
+        }
+        await tester.tap(find.byKey(const ValueKey('detail-download-button')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('全选'));
+        await tester.pump();
+        await tester.tap(find.byKey(const ValueKey('confirm-download-button')));
+        await tester.pump();
+        if (switchDuringBatch) {
+          await _pumpUntil(tester, () => manager.enqueued.length == 1);
+        }
+        sourceSection.onChipTap(sourceSection.controller.stateFor('sa')!);
+        await _pumpUntil(
+          tester,
+          () => sourceSection.controller.activeSourceId == 'sa',
+        );
+        expect(sourceSection.controller.activeVideo.episodes.first.name, '第3集');
+        if (switchDuringBatch) {
+          manager.firstEnqueueGate!.complete();
+        } else {
+          repository.resolutionGate!.complete(
+            await repository.fetchDetail(_sources.first, _entryVideo.ref),
+          );
+        }
+        await _pumpUntil(tester, () => manager.enqueued.length == 3);
+        expect(manager.enqueued.map((item) => item.sourceId), [
+          'storm',
+          'storm',
+          'storm',
+        ]);
+        expect(manager.enqueued.map((item) => item.episode.name), [
+          '第1集',
+          '第2集',
+          '第3集',
+        ]);
+        await tester.pumpWidget(const SizedBox.shrink());
+      },
+    );
+  }
 
   testWidgets('download action moves to app bar and sheet exposes management', (
     tester,

@@ -82,7 +82,7 @@ lib/data/
 │   ├── ark_recommendation_config.dart # 仅保留的旧本地调试配置（非生产默认链路）
 │   └── ark_recommendation_client.dart # 仅保留的旧方舟直连调试客户端
 ├── video_repository.dart              # 内容访问门面：详情请求合并、MacCMS 播放复用/强制刷新、源配置隔离与敏感内容过滤
-├── library_repository.dart            # 内容库 v2 与旧收藏兼容迁移；追更控制器负责分源限流检查、失败隔离及已读状态
+├── library_repository.dart            # 内容库 v2 与旧收藏兼容迁移；收藏/追更修改串行保存后发布，分源检查与已读状态
 ├── history_repository.dart            # 观看历史持久化 HistoryRepository：串行写入、按更新时间排序读取、单条删除、watchHistoryProvider
 ├── offline_progress_repository.dart   # 显式下载剧集的轻量逐集观看进度：稳定身份索引、串行写入、最多 100 条
 ├── theme_mode_preferences.dart         # 外观模式持久化：跟随系统/日间/夜间与 themeModeProvider
@@ -95,7 +95,7 @@ lib/data/
 
 ```text
 lib/data/vod_source/
-├── vod_source_config.dart             # 源列表加载：远端优先 → 最近成功缓存；无配置时返回空列表并由启动页提示重试
+├── vod_source_config.dart             # 源列表加载：缓存优先启动、后台刷新供下次启动；逐条隔离异常，无配置时允许重试/离线入口
 ├── vod_source_registry.dart           # 源注册表 VodSourceRegistry 与内置 Adapter 表、vodSourceRegistryProvider
 ├── vod_source_adapter.dart            # Adapter 接口，及可选详情播放复用、Feed 与剧集播放解析能力
 ├── video_detail_cache.dart            # 单模型详情缓存：两分钟自动到期、32 条 LRU、估算 8 MiB 容量限制与共享对象计量
@@ -164,7 +164,7 @@ lib/data/playback/
 
 ```text
 lib/data/cache/
-├── cache_manager.dart                 # 缓存核心 CacheManager：磁盘配额、下载保护的 LRU/TTL 淘汰、引用计数 CacheRef 与写租约 WriteLease
+├── cache_manager.dart                 # 缓存核心 CacheManager：磁盘配额、下载保护的 LRU/TTL 淘汰、旧下载版本延迟回收、引用计数 CacheRef 与写租约 WriteLease
 ├── cache_models.dart                  # 缓存记录模型：CacheEntry/RevisionState/CacheResourceRecord、统计视图与 JSON 序列化
 ├── cache_index.dart                   # 磁盘布局与 CacheIndexStore：index/state/manifest 文件 IO、state.json 探测、目录常量（re-export cache_models）
 ├── cache_io.dart                      # 资源抓取器 ResourceFetcher：读穿/写穿缓存、SingleFlight 合并、响应头白名单、取消清理、完整性校验及可选启动期 I/O 细分诊断
@@ -205,8 +205,8 @@ lib/data/download/
 ├── download_task.dart                 # 下载任务模型：DownloadTask、状态/失败原因枚举、失败文案与 JSON 解析
 ├── download_permit_pool.dart          # 分片并发许可池 DownloadPermitPool：限制同时抓取的网络分片数
 ├── download_task_store.dart           # 下载任务索引轻量读取：在缓存清理前恢复旧版离线条目保护集
-├── download_task_manager.dart         # 显式下载引擎 DownloadTaskManager：任务持久化、网络闸门、单次蜂窝授权、暂停/恢复/断点续与进度发布
-├── download_providers.dart            # 下载装配 downloadManagerProvider：注入缓存、剧集回解析与网络准入联动
+├── download_task_manager.dart         # 显式下载引擎 DownloadTaskManager：任务持久化、清单版本切换/删除时回收旧下载、网络闸门、暂停/恢复/断点续与进度发布
+├── download_providers.dart            # 下载装配 downloadManagerProvider：本地初始化不等待来源；在线回解析时读取来源，联动网络准入
 └── platform_disk_space.dart           # 磁盘空间通道 PlatformDiskSpaceProvider：MethodChannel(jive/cache) 读容量/可用空间
 ```
 
@@ -249,7 +249,7 @@ lib/features/
 │   ├── search_mode_preferences.dart   # 综合/按来源模式偏好：本机保存、默认综合、失败保留会话选择
 │   └── search_launch_request.dart      # 跨页面搜索请求与内存健康重试关键词：起始来源、当前源审阅模式、不落盘上下文
 ├── detail/
-│   ├── detail_page.dart               # 详情页壳 VideoDetailPage：详情加载/播放、追更收藏装配、下载创建与响应式动作行
+│   ├── detail_page.dart               # 详情页壳 VideoDetailPage：详情加载/播放、追更收藏装配、固定选集快照创建下载与响应式动作行
 │   ├── detail_layout.dart             # 详情页宽屏布局指标 DetailPageLayout：断点、封面宽度、内容与主按钮宽度上限
 │   ├── detail_source_controller.dart  # 详情页切源协调器：单击匹配/校验、最后意图优先、三源并发检测与逐源进度
 │   ├── detail_more_sources_sheet.dart # 「全部来源」底栏：逐行状态、检测后非资源结果实时置底、触摸/滚动/切源延后与可见行锚点
@@ -289,7 +289,7 @@ lib/features/
 ├── profile/
 │   └── profile_page.dart              # 「我的」页：追更与收藏/历史双 tab，更新置顶/已读；下载快捷入口含状态进度动画
 ├── watch_history/
-│   └── resume_watch.dart              # 按 WatchRecord 续播（离线优先）与单条历史删除确认
+│   └── resume_watch.dart              # 按 WatchRecord 严格匹配线路/剧集续播（离线优先、失效提示重选）与历史删除确认
 ├── cache/
 │   └── cache_management_page.dart     # 缓存管理页：用量统计、配额展示、单条删除与清空确认
 ├── download/
@@ -340,6 +340,10 @@ test/
 ├── features/                          # 页面与控制器测试，目录与 features/ 同名对应
 └── shared/                            # 共享组件测试（toast、进度滑杆、选源弹层、选集网格边界/字号/窄屏/长名称）；playback_loading_controller_test.dart 覆盖会话隔离/自动释放；playback_loading_view_test.dart 覆盖局部刷新/布局稳定/大字体/退出清理
 ```
+
+新增启动回归测试：`test/data/download/download_providers_test.dart` 验证来源服务未就绪时仍能加载本地任务与已保存的离线播放选择。
+
+续播回归测试：`test/features/watch_history/resume_watch_test.dart` 覆盖剧集重排、名称/身份匹配、失效拒绝、历史线路保留及完播续集。
 
 ## Android 视频输出兼容
 

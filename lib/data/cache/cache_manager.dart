@@ -110,6 +110,7 @@ class CacheManager {
   final Map<String, Map<String, CacheResourceRecord>> _resources = {};
   final Map<String, int> _refs = {};
   final Set<String> _downloadProtectedKeys = {};
+  final Set<String> _retiredDownloadKeys = {};
   final Map<int, int> _pending = {};
   int _nextLeaseId = 1;
   int _quotaBytes = 0;
@@ -193,8 +194,7 @@ class CacheManager {
           return;
         }
       }
-      _entries.remove(entryKey);
-      _resources.remove(entryKey);
+      _forgetEntry(entryKey);
       return;
     }
     // 幻影条目：索引/内存里有记录但磁盘上 state.json 已不存在
@@ -203,8 +203,7 @@ class CacheManager {
     if (!await store
         .stateFile(entry.contentKeyHash, entry.revisionKeyHash)
         .exists()) {
-      _entries.remove(entryKey);
-      _resources.remove(entryKey);
+      _forgetEntry(entryKey);
       return;
     }
     final records = _resources[entryKey] ??= {};
@@ -446,6 +445,7 @@ class CacheManager {
         );
     final entry = base.copyWith(downloadOrigin: true, updatedAtMs: nowMs);
     _downloadProtectedKeys.add(entry.key);
+    _retiredDownloadKeys.remove(entry.key);
     _entries[entry.key] = entry;
     await _persistState(entry.key);
     _refs[entry.key] = (_refs[entry.key] ?? 0) + 1;
@@ -746,6 +746,10 @@ class CacheManager {
     final count = _refs[entryKey] ?? 0;
     if (count <= 1) {
       _refs.remove(entryKey);
+      if (_retiredDownloadKeys.contains(entryKey)) {
+        final entry = _entries[entryKey];
+        if (entry != null) await _removeEntry(entry);
+      }
     } else {
       _refs[entryKey] = count - 1;
     }
@@ -771,6 +775,48 @@ class CacheManager {
         if ((_refs[entryKey] ?? 0) > 0) return DeleteResult.blocked;
         return _removeEntry(entry);
       });
+
+  /// 回收同一内容已不再由任务引用的下载版本。旧版本仍被播放引用时，
+  /// 先撤销下载保护，最后一个引用释放后再删除；不会影响当前播放。
+  /// [deletingEntryKey] 是用户正在删除的当前版本，仍被使用时保持原有
+  /// blocked 语义。普通播放缓存和其他任务的版本不在回收范围内。
+  Future<DeleteResult> retireDownloadRevisions(
+    String contentKeyHash, {
+    required Set<String> retainedEntryKeys,
+    String? deletingEntryKey,
+  }) => _lock.synchronize(() async {
+    if (deletingEntryKey != null &&
+        !retainedEntryKeys.contains(deletingEntryKey) &&
+        (_refs[deletingEntryKey] ?? 0) > 0) {
+      return DeleteResult.blocked;
+    }
+    final obsolete = _entries.values
+        .where(
+          (entry) =>
+              entry.contentKeyHash == contentKeyHash &&
+              !retainedEntryKeys.contains(entry.key) &&
+              (_isDownloadProtected(entry) ||
+                  _retiredDownloadKeys.contains(entry.key) ||
+                  entry.key == deletingEntryKey),
+        )
+        .toList();
+    for (final entry in obsolete) {
+      if ((_refs[entry.key] ?? 0) > 0) {
+        final retired = entry.copyWith(
+          downloadOrigin: false,
+          updatedAtMs: _now(),
+        );
+        _entries[entry.key] = retired;
+        _downloadProtectedKeys.remove(entry.key);
+        _retiredDownloadKeys.add(entry.key);
+        await _persistState(entry.key);
+        _scheduleIndexSave();
+      } else if (await _removeEntry(entry) == DeleteResult.failed) {
+        return DeleteResult.failed;
+      }
+    }
+    return obsolete.isEmpty ? DeleteResult.notFound : DeleteResult.deleted;
+  });
 
   /// 退出播放器时清理播放产生的缓存条目；用户主动下载的条目
   /// （downloadOrigin）不删，仍按显式下载的语义保留。
@@ -803,8 +849,7 @@ class CacheManager {
       await _persistState(entry.key);
       try {
         await store.deleteEntryDir(entry.contentKeyHash, entry.revisionKeyHash);
-        _entries.remove(entry.key);
-        _resources.remove(entry.key);
+        _forgetEntry(entry.key);
         _usedByDisk -= entry.completeBytes + entry.partialBytes;
         result.deleted++;
       } catch (_) {
@@ -864,8 +909,7 @@ class CacheManager {
           candidate.contentKeyHash,
           candidate.revisionKeyHash,
         );
-        _entries.remove(key);
-        _resources.remove(key);
+        _forgetEntry(key);
         _usedByDisk -= size;
         freed += size;
       } catch (_) {}
@@ -906,12 +950,20 @@ class CacheManager {
       return DeleteResult.failed;
     }
     final size = entry.completeBytes + entry.partialBytes;
-    _entries.remove(entry.key);
-    _resources.remove(entry.key);
-    _downloadProtectedKeys.remove(entry.key);
+    _forgetEntry(entry.key);
     _usedByDisk -= size;
     await _flushIndex();
     return DeleteResult.deleted;
+  }
+
+  /// Drop all per-entry metadata only after deletion succeeds or disk state is
+  /// confirmed missing. Byte totals are updated by the caller (or reconcile).
+  /// References remain owned by their holders until release.
+  void _forgetEntry(String entryKey) {
+    _entries.remove(entryKey);
+    _resources.remove(entryKey);
+    _downloadProtectedKeys.remove(entryKey);
+    _retiredDownloadKeys.remove(entryKey);
   }
 
   bool _isDownloadProtected(CacheEntry entry) =>

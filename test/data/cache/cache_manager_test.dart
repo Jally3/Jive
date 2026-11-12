@@ -22,6 +22,24 @@ class _FakeDiskSpace implements DiskSpaceProvider {
   Future<int?> totalCapacityBytes() async => total;
 }
 
+class _FailingDeleteStore extends CacheIndexStore {
+  _FailingDeleteStore(super.root);
+
+  int failedDeletesRemaining = 0;
+
+  @override
+  Future<void> deleteEntryDir(
+    String contentKeyHash,
+    String revisionKeyHash,
+  ) async {
+    if (failedDeletesRemaining > 0) {
+      failedDeletesRemaining--;
+      throw const FileSystemException('temporary deletion failure');
+    }
+    await super.deleteEntryDir(contentKeyHash, revisionKeyHash);
+  }
+}
+
 const _gb = 1 << 30;
 const _mb = 1 << 20;
 
@@ -400,6 +418,184 @@ void main() {
         DeleteResult.blocked,
       );
     });
+
+    test(
+      'retiring download revisions preserves readers and unrelated entries',
+      () async {
+        final manager = CacheManager(store: store, diskSpace: disk);
+        await manager.initialize();
+        CacheEntry revision(String name) => CacheEntry.fromJson({
+          ...entry(name).toJson(),
+          'contentKeyHash': 'same-content',
+        });
+        final old = await manager.upsertDownloadEntry(revision('old'));
+        final current = await manager.upsertDownloadEntry(revision('current'));
+        final otherTask = await manager.upsertDownloadEntry(
+          revision('other-task'),
+        );
+        final playbackOnly = await manager.upsertEntry(revision('playback'));
+        final unrelated = await manager.upsertDownloadEntry(entry('unrelated'));
+        await current.ref.dispose();
+        await otherTask.ref.dispose();
+        await unrelated.ref.dispose();
+
+        expect(
+          await manager.retireDownloadRevisions(
+            'same-content',
+            retainedEntryKeys: {current.entry.key, otherTask.entry.key},
+          ),
+          DeleteResult.deleted,
+        );
+        expect(
+          (await manager.getEntry(old.entry.key))?.downloadOrigin,
+          isFalse,
+        );
+        expect(await manager.deleteEntry(old.entry.key), DeleteResult.blocked);
+        expect(await manager.getEntry(playbackOnly.key), isNotNull);
+        expect(await manager.getEntry(unrelated.entry.key), isNotNull);
+        expect(
+          (await manager.getEntry(otherTask.entry.key))?.downloadOrigin,
+          isTrue,
+        );
+        await old.ref.dispose();
+        expect(await manager.getEntry(old.entry.key), isNull);
+        expect(await manager.getEntry(current.entry.key), isNotNull);
+        await manager.flush();
+      },
+    );
+
+    test('deleting current download remains blocked while playing', () async {
+      final manager = CacheManager(store: store, diskSpace: disk);
+      await manager.initialize();
+      final current = await manager.upsertDownloadEntry(entry('current'));
+      expect(
+        await manager.retireDownloadRevisions(
+          current.entry.contentKeyHash,
+          retainedEntryKeys: {},
+          deletingEntryKey: current.entry.key,
+        ),
+        DeleteResult.blocked,
+      );
+      expect(
+        (await manager.getEntry(current.entry.key))?.downloadOrigin,
+        isTrue,
+      );
+      await current.ref.dispose();
+      expect(
+        await manager.retireDownloadRevisions(
+          current.entry.contentKeyHash,
+          retainedEntryKeys: {},
+          deletingEntryKey: current.entry.key,
+        ),
+        DeleteResult.deleted,
+      );
+      await manager.flush();
+    });
+
+    test(
+      'new download ownership cancels pending revision retirement',
+      () async {
+        final manager = CacheManager(store: store, diskSpace: disk);
+        await manager.initialize();
+        final playing = await manager.upsertDownloadEntry(entry('reused'));
+        await manager.retireDownloadRevisions(
+          playing.entry.contentKeyHash,
+          retainedEntryKeys: {},
+        );
+        final downloading = await manager.upsertDownloadEntry(entry('reused'));
+        await playing.ref.dispose();
+        await downloading.ref.dispose();
+        expect(
+          (await manager.getEntry(playing.entry.key))?.downloadOrigin,
+          isTrue,
+        );
+        await manager.flush();
+      },
+    );
+
+    for (final recoverWithReconcile in [false, true]) {
+      test(
+        'retired metadata is cleared after ${recoverWithReconcile ? 'reconcile' : 'clearPlaybackCache'} recovers a failed deletion',
+        () async {
+          final failingStore = _FailingDeleteStore(tempDir);
+          final manager = CacheManager(store: failingStore, diskSpace: disk);
+          try {
+            await manager.initialize();
+            final candidate = entry('retired-rebuild');
+            final old = await manager.upsertDownloadEntry(candidate);
+            await manager.retireDownloadRevisions(
+              candidate.contentKeyHash,
+              retainedEntryKeys: {},
+            );
+            // Active playback is still protected from explicit cache clearing.
+            expect((await manager.clearPlaybackCache()).skippedActive, 1);
+            failingStore.failedDeletesRemaining = 1;
+            await old.ref.dispose();
+            expect(
+              (await manager.getEntry(candidate.key))?.status,
+              CacheEntryStatus.deleting,
+            );
+            if (recoverWithReconcile) {
+              await manager.reconcile();
+            } else {
+              final result = await manager.clearPlaybackCache();
+              expect(result.deleted, 1);
+              expect(result.failed, 0);
+            }
+            expect(await manager.getEntry(candidate.key), isNull);
+            expect(
+              await failingStore
+                  .entryDir(candidate.contentKeyHash, candidate.revisionKeyHash)
+                  .exists(),
+              isFalse,
+            );
+            await manager.upsertEntry(candidate);
+            final playback = await manager.acquire(candidate.key);
+            await playback.dispose();
+            expect(await manager.getEntry(candidate.key), isNotNull);
+            expect(
+              await failingStore
+                  .stateFile(
+                    candidate.contentKeyHash,
+                    candidate.revisionKeyHash,
+                  )
+                  .exists(),
+              isTrue,
+            );
+          } finally {
+            await manager.flush();
+          }
+        },
+      );
+    }
+
+    test(
+      'failed cache clearing preserves retirement for a later release retry',
+      () async {
+        final failingStore = _FailingDeleteStore(tempDir);
+        final manager = CacheManager(store: failingStore, diskSpace: disk);
+        try {
+          await manager.initialize();
+          final candidate = entry('retired-failure');
+          final old = await manager.upsertDownloadEntry(candidate);
+          await manager.retireDownloadRevisions(
+            candidate.contentKeyHash,
+            retainedEntryKeys: {},
+          );
+          failingStore.failedDeletesRemaining = 2;
+          await old.ref.dispose();
+          final result = await manager.clearPlaybackCache();
+          expect(result.failed, 1);
+          expect(result.deleted, 0);
+          expect(await manager.getEntry(candidate.key), isNotNull);
+          final retry = await manager.acquire(candidate.key);
+          await retry.dispose();
+          expect(await manager.getEntry(candidate.key), isNull);
+        } finally {
+          await manager.flush();
+        }
+      },
+    );
 
     test('touch updates lastAccess for LRU ordering', () async {
       final manager = CacheManager(store: store, diskSpace: disk);

@@ -97,6 +97,176 @@ PlaybackSelection _selectionFor(int index) {
 
 void main() {
   test(
+    'removing one task preserves a revision referenced by another task',
+    () async {
+      final directory = await Directory.systemTemp.createTemp(
+        'jive_shared_revision',
+      );
+      final store = CacheIndexStore(directory);
+      final cache = CacheManager(store: store, diskSpace: _FakeDiskSpace());
+      await cache.initialize();
+      final protected = await cache.upsertDownloadEntry(
+        const CacheEntry(
+          contentKeyVersion: 1,
+          contentKeyHash: 'shared',
+          revisionKeyHash: 'revision',
+          manifestFingerprint: 'fingerprint',
+          sourceId: 'source',
+          sourceVideoId: 'video',
+          title: '影片',
+          playbackLineIdentity: 'line',
+          playbackLineName: 'HLS',
+          episodeIdentity: 'episode',
+          episodeId: '1',
+          episodeName: '第1集',
+        ),
+      );
+      await protected.ref.dispose();
+      DownloadTask task(String id) => DownloadTask(
+        taskId: id,
+        sourceId: 'source',
+        sourceVideoId: 'video',
+        title: '影片',
+        playbackLineIdentity: 'line',
+        episodeIdentity: 'episode',
+        episodeId: '1',
+        episodeName: '第1集',
+        status: DownloadTaskStatus.paused,
+        contentKeyHash: 'shared',
+        revisionKeyHash: 'revision',
+      );
+      await File('${directory.path}/$downloadTaskFileName').writeAsString(
+        jsonEncode({
+          'tasks': [task('first').toJson(), task('second').toJson()],
+        }),
+      );
+      final client = MockClient(
+        (_) async => throw StateError('unexpected network'),
+      );
+      final manager = DownloadTaskManager(
+        store: store,
+        cacheManager: cache,
+        client: client,
+        resolveSelection: (_) async => null,
+      );
+      try {
+        await manager.initialize();
+        await manager.removeTask('first');
+        expect(manager.tasks.single.taskId, 'second');
+        expect(
+          (await cache.getEntry(protected.entry.key))?.downloadOrigin,
+          isTrue,
+        );
+        expect(await store.entryDir('shared', 'revision').exists(), isTrue);
+        await manager.removeTask('second');
+        expect(await cache.getEntry(protected.entry.key), isNull);
+        expect(await store.entryDir('shared', 'revision').exists(), isFalse);
+      } finally {
+        await manager.dispose();
+        await cache.flush();
+        client.close();
+        await directory.delete(recursive: true);
+      }
+    },
+  );
+
+  test(
+    'changed download revisions are reclaimed without interrupting playback',
+    () async {
+      final directory = await Directory.systemTemp.createTemp(
+        'jive_revision_cleanup',
+      );
+      final store = CacheIndexStore(directory);
+      final cache = CacheManager(store: store, diskSpace: _FakeDiskSpace());
+      await cache.initialize();
+      var newRevision = false;
+      final client = MockClient((request) async {
+        if (request.url.path.endsWith('.m3u8')) {
+          return http.Response(
+            newRevision
+                ? '#EXTM3U\n#EXTINF:4.0,\nnew.ts\n#EXT-X-ENDLIST\n'
+                : '#EXTM3U\n#EXTINF:4.0,\nold.ts\n#EXTINF:4.0,\nbroken.ts\n#EXT-X-ENDLIST\n',
+            200,
+          );
+        }
+        return http.Response(
+          request.url.path.endsWith('broken.ts')
+              ? '<html>invalid</html>'
+              : 'Gsegment',
+          200,
+        );
+      });
+      final manager = DownloadTaskManager(
+        store: store,
+        cacheManager: cache,
+        client: client,
+        concurrency: 1,
+        resolveSelection: (_) async => _selection(),
+      );
+      try {
+        await manager.initialize();
+        final initial = await manager.enqueue(_selection());
+        Future<DownloadTask> waitFor(DownloadTaskStatus status) async {
+          for (var i = 0; i < 200; i++) {
+            final current = manager.tasks.single;
+            if (current.status == status) return current;
+            await Future<void>.delayed(const Duration(milliseconds: 10));
+          }
+          fail('task did not reach $status: ${manager.tasks.single.status}');
+        }
+
+        final failed = await waitFor(DownloadTaskStatus.failed);
+        await manager.pause(initial.taskId, waitUntilPaused: true);
+        final oldKey = '${failed.contentKeyHash}|${failed.revisionKeyHash}';
+        expect((await cache.getEntry(oldKey))!.completeBytes, greaterThan(0));
+        final playerRef = await cache.acquire(oldKey);
+        newRevision = true;
+        await manager.resume(initial.taskId);
+        final completed = await waitFor(DownloadTaskStatus.completed);
+        expect(completed.revisionKeyHash, isNot(failed.revisionKeyHash));
+        expect((await cache.getEntry(oldKey))?.downloadOrigin, isFalse);
+        expect(await cache.deleteEntry(oldKey), DeleteResult.blocked);
+        await playerRef.dispose();
+        expect(await cache.getEntry(oldKey), isNull);
+        expect(
+          await store
+              .entryDir(failed.contentKeyHash!, failed.revisionKeyHash!)
+              .exists(),
+          isFalse,
+        );
+
+        // Old releases left protected revisions with no task pointer. An explicit
+        // deletion recovers those revisions of the same content too.
+        final currentKey =
+            '${completed.contentKeyHash}|${completed.revisionKeyHash}';
+        final currentEntry = (await cache.getEntry(currentKey))!;
+        final legacy = await cache.upsertDownloadEntry(
+          CacheEntry.fromJson({
+            ...currentEntry.toJson(),
+            'revisionKeyHash': 'legacy-orphan',
+          }),
+        );
+        await legacy.ref.dispose();
+        await manager.pause(initial.taskId, waitUntilPaused: true);
+        await manager.removeTask(initial.taskId);
+        expect(manager.tasks, isEmpty);
+        expect((await cache.stats()).entries, isEmpty);
+        expect(
+          await store
+              .entryDir(completed.contentKeyHash!, 'legacy-orphan')
+              .exists(),
+          isFalse,
+        );
+      } finally {
+        await manager.dispose();
+        await cache.flush();
+        client.close();
+        await directory.delete(recursive: true);
+      }
+    },
+  );
+
+  test(
     'download reports the source response and invalid segment precisely',
     () async {
       for (final scenario

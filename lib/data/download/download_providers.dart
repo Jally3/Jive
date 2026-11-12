@@ -13,8 +13,6 @@ final downloadManagerProvider = FutureProvider<DownloadTaskManager>((
   ref,
 ) async {
   final cache = await ref.watch(cacheManagerProvider.future);
-  final registry = await ref.watch(vodSourceRegistryProvider.future);
-  final repository = ref.read(videoRepositoryProvider);
   final client = http.Client();
   final manager = DownloadTaskManager(
     store: cache.store,
@@ -23,6 +21,9 @@ final downloadManagerProvider = FutureProvider<DownloadTaskManager>((
     taskClientFactory: http.Client.new,
     initialNetworkAccess: ref.read(downloadNetworkAccessProvider),
     resolveSelection: (task) async {
+      // 本地任务初始化与离线播放不依赖来源服务；仅刷新在线地址时加载。
+      final registry = await ref.read(vodSourceRegistryProvider.future);
+      final repository = ref.read(videoRepositoryProvider);
       final source = registry.findById(task.sourceId);
       if (source == null) return null;
       final fresh = await repository.resolvePlayback(

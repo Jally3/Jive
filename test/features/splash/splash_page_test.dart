@@ -9,6 +9,8 @@ import 'package:jive/data/download/download_task_manager.dart';
 import 'package:jive/data/update/app_update_service.dart';
 import 'package:jive/data/video_repository.dart';
 import 'package:jive/data/vod_source/vod_source_registry.dart';
+import 'package:jive/data/vod_source/vod_source_config.dart';
+import 'package:jive/features/download/download_management_page.dart';
 import 'package:jive/domain/video.dart';
 import 'package:jive/domain/vod_source.dart';
 import 'package:jive/domain/app_update_info.dart';
@@ -124,15 +126,43 @@ void main() {
     expect(find.byKey(const ValueKey('floating-nav-bar')), findsOneWidget);
   });
 
-  testWidgets('source failure shows retry and can recover', (tester) async {
-    var shouldFail = true;
+  testWidgets('retry reloads failed config through the real registry', (
+    tester,
+  ) async {
+    var calls = 0;
+    final container = ProviderContainer(
+      overrides: [
+        vodSourceConfigProvider.overrideWith((_) async {
+          calls++;
+          return calls == 1 ? <VodSource>[] : [_testSource];
+        }),
+        videoRepositoryProvider.overrideWithValue(_FakeRepository()),
+        downloadTasksProvider.overrideWith(
+          (_) => Stream.value(const <DownloadTask>[]),
+        ),
+        appUpdateGatewayProvider.overrideWithValue(_FakeUpdateGateway()),
+      ],
+    );
+    addTearDown(container.dispose);
+    await tester.pumpWidget(
+      UncontrolledProviderScope(container: container, child: const JiveApp()),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('没有可用的来源'), findsOneWidget);
+    expect(calls, 1);
+    await tester.tap(find.text('重试'));
+    await tester.pumpAndSettle();
+    expect(calls, 2);
+    await tester.pump(splashMinHold);
+    await tester.pump();
+    expect(find.byKey(const ValueKey('floating-nav-bar')), findsOneWidget);
+  });
+
+  testWidgets('registry errors expose retry and offline actions', (
+    tester,
+  ) async {
     final container = _container(
-      registry: () async {
-        if (shouldFail) {
-          return VodSourceRegistry(const [], const {});
-        }
-        return VodSourceRegistry([_testSource], const {});
-      },
+      registry: () async => throw StateError('来源加载失败'),
     );
     addTearDown(container.dispose);
     await tester.pumpWidget(
@@ -140,18 +170,29 @@ void main() {
     );
     await tester.pump();
     await tester.pump();
-
     expect(find.text('重试'), findsOneWidget);
-    expect(find.byKey(const ValueKey('splash-page')), findsNothing);
+    expect(find.text('查看离线下载'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
 
-    shouldFail = false;
-    await tester.tap(find.text('重试'));
-    await tester.pump();
-    await tester.pump();
-    expect(find.byKey(const ValueKey('splash-page')), findsOneWidget);
-
-    await tester.pump(splashMinHold);
-    expect(find.byKey(const ValueKey('floating-nav-bar')), findsOneWidget);
+  testWidgets('startup failure can open downloads and return to retry', (
+    tester,
+  ) async {
+    final container = _container(
+      registry: () async => VodSourceRegistry([], {}),
+    );
+    addTearDown(container.dispose);
+    await tester.pumpWidget(
+      UncontrolledProviderScope(container: container, child: const JiveApp()),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('查看离线下载'));
+    await tester.pumpAndSettle();
+    expect(find.byType(DownloadManagementPage), findsOneWidget);
+    expect(find.text('下载管理'), findsOneWidget);
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    expect(find.text('重试'), findsOneWidget);
   });
 
   testWidgets('checks for an update after the home shell appears', (

@@ -11,9 +11,14 @@ class SelectedVodSourceNotifier extends Notifier<AsyncValue<VodSource>> {
 
   @override
   AsyncValue<VodSource> build() {
-    final registry = ref
-        .watch(vodSourceRegistryProvider)
-        .maybeWhen(data: (r) => r, orElse: () => null);
+    final registryState = ref.watch(vodSourceRegistryProvider);
+    if (registryState.hasError) {
+      return AsyncValue.error(registryState.error!, registryState.stackTrace!);
+    }
+    final registry = registryState.maybeWhen(
+      data: (value) => value,
+      orElse: () => null,
+    );
     if (registry == null) return const AsyncValue.loading();
     _init(registry);
     return const AsyncValue.loading();

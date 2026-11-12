@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -81,6 +82,78 @@ void main() {
       final sources = await config.load(client: emptyClient);
 
       expect(sources.map((s) => s.id), ['remote-a', 'remote-b']);
+      await Future<void>.delayed(Duration.zero);
+      expect(
+        preferences.getString('vod_source_config_remote_cache'),
+        _remoteJson,
+      );
+    },
+  );
+
+  test('isolates malformed entries in remote and cached config', () async {
+    final raw = jsonEncode({
+      'sources': [
+        {'id': 'broken', 'baseUri': 'https://[invalid'},
+        {'id': 'valid', 'baseUri': 'https://example.com'},
+        42,
+      ],
+    });
+    final config = VodSourceConfig();
+    expect(
+      (await config.load(
+        client: MockClient((_) async => http.Response(raw, 200)),
+      )).map((source) => source.id),
+      ['valid'],
+    );
+    expect(
+      (await config.load(
+        client: MockClient((_) async => http.Response('', 500)),
+      )).map((source) => source.id),
+      ['valid'],
+    );
+  });
+
+  test(
+    'cached startup does not wait for remote and saves refresh for next launch',
+    () async {
+      final preferences = await SharedPreferences.getInstance();
+      await preferences.setString(
+        'vod_source_config_remote_cache',
+        _remoteJson,
+      );
+      final response = Completer<http.Response>();
+      final requested = Completer<void>();
+      final client = MockClient((_) {
+        requested.complete();
+        return response.future;
+      });
+      final config = VodSourceConfig(preferences: preferences);
+      final cached = await config.load(client: client);
+      expect(cached.map((source) => source.id), ['remote-a', 'remote-b']);
+      await requested.future;
+      expect(response.isCompleted, isFalse);
+      response.complete(
+        http.Response.bytes(
+          utf8.encode(_remoteJson.replaceAll('remote-a', 'new-a')),
+          200,
+        ),
+      );
+      await Future<void>.delayed(Duration.zero);
+      expect(
+        preferences.getString('vod_source_config_remote_cache'),
+        contains('new-a'),
+      );
+      // The active snapshot stays unchanged while the next launch uses the refresh.
+      expect(cached.first.id, 'remote-a');
+      final next = await config.load(
+        client: MockClient((_) async => http.Response('', 500)),
+      );
+      expect(next.first.id, 'new-a');
+      await Future<void>.delayed(Duration.zero);
+      expect(
+        preferences.getString('vod_source_config_remote_cache'),
+        contains('new-a'),
+      );
     },
   );
 

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -72,6 +73,142 @@ void main() {
     expect(records.single.isFavorite, isTrue);
     expect(records.single.isFollowing, isFalse);
   });
+
+  test(
+    'failed save does not roll back or leak into queued favorite changes',
+    () async {
+      final repository = _GatedLibraryRepository();
+      final container = ProviderContainer(
+        overrides: [libraryRepositoryProvider.overrideWithValue(repository)],
+      );
+      addTearDown(container.dispose);
+      await container.read(favoriteControllerProvider.future);
+      final controller = container.read(favoriteControllerProvider.notifier);
+      final failedSave = Completer<void>();
+      final saveStarted = Completer<void>();
+      repository.saveBarrier = failedSave.future;
+      repository.saveStarted = saveStarted;
+
+      final first = controller.toggle(video);
+      final firstResult = expectLater(first, throwsStateError);
+      final secondVideo = const Video(id: '2', title: '影片2');
+      final second = controller.toggle(secondVideo);
+      await saveStarted.future;
+      failedSave.completeError(StateError('disk unavailable'));
+      await firstResult;
+      await second;
+
+      expect(
+        container
+            .read(favoriteControllerProvider)
+            .requireValue
+            .map((item) => item.video.globalId),
+        [secondVideo.globalId],
+      );
+      expect(
+        (await repository.loadFavorites()).map((item) => item.video.globalId),
+        [secondVideo.globalId],
+      );
+      final thirdVideo = const Video(id: '3', title: '影片3');
+      await controller.toggle(thirdVideo);
+      expect(
+        (await repository.loadFavorites()).map((item) => item.video.globalId),
+        [thirdVideo.globalId, secondVideo.globalId],
+      );
+    },
+  );
+
+  test(
+    'queued toggles use the result of the preceding successful save',
+    () async {
+      final repository = _GatedLibraryRepository();
+      final container = ProviderContainer(
+        overrides: [libraryRepositoryProvider.overrideWithValue(repository)],
+      );
+      addTearDown(container.dispose);
+      await container.read(favoriteControllerProvider.future);
+      final controller = container.read(favoriteControllerProvider.notifier);
+      final save = Completer<void>();
+      final started = Completer<void>();
+      repository.saveBarrier = save.future;
+      repository.saveStarted = started;
+      final first = controller.toggle(video);
+      final second = controller.toggle(video);
+      await started.future;
+      save.complete();
+      await Future.wait([first, second]);
+      expect(container.read(favoriteControllerProvider).requireValue, isEmpty);
+      expect(await repository.loadFavorites(), isEmpty);
+    },
+  );
+
+  test('favorite action waits for initial persisted records', () async {
+    final repository = _GatedLibraryRepository();
+    await repository.saveFavorite(
+      FavoriteRecord(video: video, createdAt: now, updatedAt: now),
+    );
+    final load = Completer<void>();
+    repository.loadBarrier = load.future;
+    final container = ProviderContainer(
+      overrides: [libraryRepositoryProvider.overrideWithValue(repository)],
+    );
+    addTearDown(container.dispose);
+    final controller = container.read(favoriteControllerProvider.notifier);
+    final secondVideo = const Video(id: '2', title: '影片2');
+    final save = controller.toggle(secondVideo);
+    load.complete();
+    await save;
+    expect(
+      container
+          .read(favoriteControllerProvider)
+          .requireValue
+          .map((item) => item.video.globalId),
+      [secondVideo.globalId, video.globalId],
+    );
+    expect(
+      (await repository.loadFavorites()).map((item) => item.video.globalId),
+      [secondVideo.globalId, video.globalId],
+    );
+  });
+
+  test(
+    'in-flight follow check cannot restore a subsequently removed favorite',
+    () async {
+      final repository = LibraryRepository();
+      final remote = Completer<void>();
+      final started = Completer<void>();
+      final videos = _ChangingVideoRepository()
+        ..episodeCount = 3
+        ..fetchBarrier = remote.future
+        ..fetchStarted = started;
+      final source = VodSource(
+        id: 'storm',
+        name: '测试源',
+        baseUri: Uri.parse('https://example.com/api'),
+        adapterType: 'test',
+      );
+      final container = ProviderContainer(
+        overrides: [
+          libraryRepositoryProvider.overrideWithValue(repository),
+          videoRepositoryProvider.overrideWithValue(videos),
+          vodSourceRegistryProvider.overrideWith(
+            (_) async => VodSourceRegistry([source], {}),
+          ),
+        ],
+      );
+      addTearDown(container.dispose);
+      await container.read(favoriteControllerProvider.future);
+      final controller = container.read(favoriteControllerProvider.notifier);
+      await controller.follow(video.copyWith(episodes: _episodes(2)));
+      final check = controller.checkForUpdates(force: true);
+      await started.future;
+      await controller.stopFollowing(video.globalId, keepFavorite: false);
+      remote.complete();
+      await check;
+      expect(container.read(favoriteControllerProvider).requireValue, isEmpty);
+      expect(await repository.loadFavorites(), isEmpty);
+    },
+  );
 
   test('stopping follow can keep the independent favorite state', () async {
     final repository = LibraryRepository(
@@ -181,6 +318,8 @@ class _ChangingVideoRepository implements VideoRepository {
   int episodeCount = 2;
   String episodeNameSuffix = '';
   bool forceRefresh = false;
+  Future<void>? fetchBarrier;
+  Completer<void>? fetchStarted;
 
   @override
   Future<Video> fetchDetail(
@@ -189,6 +328,9 @@ class _ChangingVideoRepository implements VideoRepository {
     bool forceRefresh = false,
   }) async {
     this.forceRefresh = forceRefresh;
+    fetchStarted?.complete();
+    fetchStarted = null;
+    await fetchBarrier;
     return Video(
       id: ref.sourceVideoId,
       title: '影片',
@@ -223,4 +365,27 @@ class _ChangingVideoRepository implements VideoRepository {
     VideoRef ref, {
     bool forceRefresh = false,
   }) => fetchDetail(source, ref);
+}
+
+/// Gates one write before it reaches the real preference-backed repository.
+class _GatedLibraryRepository extends LibraryRepository {
+  Future<void>? loadBarrier;
+  Future<void>? saveBarrier;
+  Completer<void>? saveStarted;
+
+  @override
+  Future<List<FavoriteRecord>> loadFavorites() async {
+    await loadBarrier;
+    return super.loadFavorites();
+  }
+
+  @override
+  Future<void> saveAll(List<FavoriteRecord> records) async {
+    final barrier = saveBarrier;
+    saveBarrier = null;
+    saveStarted?.complete();
+    saveStarted = null;
+    await barrier;
+    await super.saveAll(records);
+  }
 }

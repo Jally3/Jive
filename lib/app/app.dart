@@ -13,6 +13,8 @@ import '../data/library_repository.dart';
 import '../data/theme_mode_preferences.dart';
 import '../data/update/app_update_service.dart';
 import '../data/vod_source/vod_source_preferences.dart';
+import '../data/vod_source/vod_source_config.dart';
+import '../features/download/download_management_page.dart';
 import '../data/vod_source/vod_source_registry.dart';
 import '../features/home/home_page.dart';
 import '../features/profile/profile_page.dart';
@@ -85,7 +87,16 @@ class _StartupGateState extends ConsumerState<_StartupGate> {
         backgroundColor: context.appColors.background,
         body: AppErrorView(
           message: '$error',
-          onRetry: () => ref.invalidate(vodSourceRegistryProvider),
+          onRetry: () {
+            ref.invalidate(vodSourceConfigProvider);
+            ref.invalidate(vodSourceRegistryProvider);
+          },
+          secondaryLabel: '查看离线下载',
+          secondaryAction: () => Navigator.of(context).push(
+            MaterialPageRoute<void>(
+              builder: (_) => const DownloadManagementPage(),
+            ),
+          ),
         ),
       ),
       data: (_) => (skipHold || _holdElapsed)

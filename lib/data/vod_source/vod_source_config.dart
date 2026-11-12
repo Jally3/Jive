@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:http/http.dart' as http;
@@ -32,15 +33,16 @@ class VodSourceConfig {
     return plugin != null && plugin.scheme == 'https' && plugin.host.isNotEmpty;
   }
 
-  /// 优先加载在线配置（源列表可随时更新）。远端不可用时使用最近一次
-  /// 成功的远端配置；全新安装且网络不可用时返回空列表，由启动页展示
-  /// “没有可用的来源”并允许重试。
+  /// 缓存命中立即启动，后台更新缓存供下次启动使用；本次会话保持
+  /// 来源快照稳定，避免替换 Adapter 时中断正在进行的播放/搜索请求。
+  /// 没有有效缓存时才等待远端，失败返回空列表供启动页重试。
   Future<List<VodSource>> load({http.Client? client}) async {
-    final remote = await _loadRemote(client);
-    if (remote != null) return remote;
     final cached = await _loadCachedRemote();
-    if (cached != null) return cached;
-    return const [];
+    if (cached != null) {
+      unawaited(_loadRemote(client));
+      return cached;
+    }
+    return await _loadRemote(client) ?? const [];
   }
 
   Future<List<VodSource>?> _loadRemote(http.Client? injected) async {
@@ -88,15 +90,19 @@ class VodSourceConfig {
       if (decoded is! Map<String, dynamic>) return [];
       final list = decoded['sources'];
       if (list is! List) return [];
-      return list
-          .whereType<Map<String, dynamic>>()
-          .map(VodSource.fromJson)
-          .where(isLoadable)
-          .toList()
-        ..sort((a, b) {
-          final cmp = a.priority.compareTo(b.priority);
-          return cmp != 0 ? cmp : a.id.compareTo(b.id);
-        });
+      final sources = <VodSource>[];
+      for (final item in list.whereType<Map<String, dynamic>>()) {
+        try {
+          final source = VodSource.fromJson(item);
+          if (isLoadable(source)) sources.add(source);
+        } catch (_) {
+          // 单条格式损坏不影响同一份配置中的有效来源。
+        }
+      }
+      return sources..sort((a, b) {
+        final cmp = a.priority.compareTo(b.priority);
+        return cmp != 0 ? cmp : a.id.compareTo(b.id);
+      });
     } catch (_) {
       return [];
     }
@@ -104,5 +110,7 @@ class VodSourceConfig {
 }
 
 final vodSourceConfigProvider = FutureProvider<List<VodSource>>((ref) async {
-  return VodSourceConfig().load();
+  final client = createDiagnosticClient('sourceConfig');
+  ref.onDispose(client.close);
+  return VodSourceConfig().load(client: client);
 });

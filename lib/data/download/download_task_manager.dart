@@ -11,6 +11,7 @@ import '../playback/ad_filter.dart';
 import '../cache/cache_index.dart';
 import '../cache/cache_io.dart';
 import '../cache/cache_manager.dart';
+import '../cache/single_flight.dart';
 import '../cache/content_key.dart';
 import '../playback/hls_parser.dart';
 import '../playback/playback_url_resolver.dart';
@@ -78,6 +79,7 @@ class DownloadTaskManager {
   Timer? _progressEmitTimer;
   DownloadNetworkAccess _networkAccess;
   Future<void> _persistTail = Future<void>.value();
+  final AsyncMutex _revisionLock = AsyncMutex();
   final StreamController<List<DownloadTask>> _changes =
       StreamController<List<DownloadTask>>.broadcast();
 
@@ -301,23 +303,39 @@ class DownloadTaskManager {
       final running = _running[taskId];
       if (running != null) await running;
     }
-    final latest = _tasks[taskId] ?? task;
-    if (latest.contentKeyHash != null && latest.revisionKeyHash != null) {
-      final result = await cacheManager.deleteDownloadEntry(
-        '${latest.contentKeyHash}|${latest.revisionKeyHash}',
-      );
-      if (result == DeleteResult.blocked || result == DeleteResult.failed) {
-        throw StateError('本地文件删除失败');
+    await _revisionLock.synchronize(() async {
+      final latest = _tasks[taskId];
+      if (latest == null) return;
+      if (latest.contentKeyHash != null) {
+        final result = await cacheManager.retireDownloadRevisions(
+          latest.contentKeyHash!,
+          retainedEntryKeys: _referencedEntryKeys(excludingTaskId: taskId),
+          deletingEntryKey: _entryKey(latest),
+        );
+        if (result == DeleteResult.blocked || result == DeleteResult.failed) {
+          throw StateError('本地文件删除失败');
+        }
       }
-    }
-    _tasks.remove(taskId);
-    _pendingSelections.remove(taskId);
-    _pauseRequested.remove(taskId);
-    _cancelRequested.remove(taskId);
-    _cellularOverrides.remove(taskId);
-    await _persist();
-    _emit();
+      _tasks.remove(taskId);
+      _pendingSelections.remove(taskId);
+      _pauseRequested.remove(taskId);
+      _cancelRequested.remove(taskId);
+      _cellularOverrides.remove(taskId);
+      await _persist();
+      _emit();
+    });
   }
+
+  static String? _entryKey(DownloadTask task) =>
+      task.contentKeyHash == null || task.revisionKeyHash == null
+      ? null
+      : '${task.contentKeyHash}|${task.revisionKeyHash}';
+
+  Set<String> _referencedEntryKeys({String? excludingTaskId}) => {
+    for (final task in _tasks.values)
+      if (task.taskId != excludingTaskId && _entryKey(task) != null)
+        _entryKey(task)!,
+  };
 
   Future<void> clearFinishedTasks() async {
     final ids = tasks
@@ -569,63 +587,78 @@ class DownloadTaskManager {
       final mapping = playlist.timelineMapping;
       final filterVersion = mapping == null ? 0 : downloadFilterVersion;
       final timelineVersion = mapping == null ? 0 : adTimelineVersion;
-      final protectedEntry = await cacheManager.upsertDownloadEntry(
-        CacheEntry(
-          contentKeyVersion: contentKey.version,
-          contentKeyHash: contentKey.hash,
-          revisionKeyHash: revisionKeyHash,
-          manifestFingerprint: fingerprint,
-          manifestBaseUrl: urlNormalizer.normalizeToString(
-            selection.playbackSource.url,
+      final currentSelection = selection;
+      final currentTask = task;
+      late CacheEntry entry;
+      await _revisionLock.synchronize(() async {
+        final protectedEntry = await cacheManager.upsertDownloadEntry(
+          CacheEntry(
+            contentKeyVersion: contentKey.version,
+            contentKeyHash: contentKey.hash,
+            revisionKeyHash: revisionKeyHash,
+            manifestFingerprint: fingerprint,
+            manifestBaseUrl: urlNormalizer.normalizeToString(
+              currentSelection.playbackSource.url,
+            ),
+            filterVersion: filterVersion,
+            timelineVersion: timelineVersion,
+            sourceId: currentSelection.sourceId,
+            sourceVideoId: currentSelection.sourceVideoId,
+            title: currentSelection.title,
+            playbackLineIdentity: currentSelection.playbackLineIdentity,
+            playbackLineName: '',
+            episodeIdentity: currentSelection.episodeIdentity,
+            episodeId: currentSelection.episode.id,
+            episodeName: currentSelection.episode.name,
           ),
-          filterVersion: filterVersion,
-          timelineVersion: timelineVersion,
-          sourceId: selection.sourceId,
-          sourceVideoId: selection.sourceVideoId,
-          title: selection.title,
-          playbackLineIdentity: selection.playbackLineIdentity,
-          playbackLineName: '',
-          episodeIdentity: selection.episodeIdentity,
-          episodeId: selection.episode.id,
-          episodeName: selection.episode.name,
-        ),
-      );
-      final entry = protectedEntry.entry;
-      ref = protectedEntry.ref;
-      await store.saveSourceManifest(
-        contentKey.hash,
-        revisionKeyHash,
-        sourcePlaylist.raw,
-      );
-      await store.saveProxyManifest(
-        contentKey.hash,
-        revisionKeyHash,
-        plan.proxyManifest,
-      );
-      if (mapping != null) {
-        await _saveTimeline(
+        );
+        entry = protectedEntry.entry;
+        ref = protectedEntry.ref;
+        await store.saveSourceManifest(
           contentKey.hash,
           revisionKeyHash,
-          fingerprint,
-          mapping,
-          decision.filterConfidence,
+          sourcePlaylist.raw,
         );
-      }
-      await cacheManager.setExpectations(
-        entry.key,
-        plan.expectedResourceCount,
-        requireFinalization: true,
-      );
-      task = await _set(
-        task.copyWith(
-          contentKeyHash: contentKey.hash,
-          revisionKeyHash: revisionKeyHash,
-          expectedResourceCount: plan.expectedResourceCount,
-          filterVersion: filterVersion,
-          mediaPlaylistUrl: playlist.baseUri.toString(),
-          playbackUrl: selection.playbackSource.url.toString(),
-        ),
-      );
+        await store.saveProxyManifest(
+          contentKey.hash,
+          revisionKeyHash,
+          plan.proxyManifest,
+        );
+        if (mapping != null) {
+          await _saveTimeline(
+            contentKey.hash,
+            revisionKeyHash,
+            fingerprint,
+            mapping,
+            decision.filterConfidence,
+          );
+        }
+        await cacheManager.setExpectations(
+          entry.key,
+          plan.expectedResourceCount,
+          requireFinalization: true,
+        );
+        await _set(
+          currentTask.copyWith(
+            contentKeyHash: contentKey.hash,
+            revisionKeyHash: revisionKeyHash,
+            expectedResourceCount: plan.expectedResourceCount,
+            filterVersion: filterVersion,
+            mediaPlaylistUrl: playlist.baseUri.toString(),
+            playbackUrl: currentSelection.playbackSource.url.toString(),
+          ),
+        );
+        // 先落盘新引用，再回收旧版本；与其他任务绑定/删除串行，避免
+        // 把另一个尚未保存引用的新版本误当成无主文件。
+        try {
+          await cacheManager.retireDownloadRevisions(
+            contentKey.hash,
+            retainedEntryKeys: _referencedEntryKeys(),
+          );
+        } catch (_) {
+          // 清理失败不阻断新版本下载；删除任务时仍会处理这些旧版本。
+        }
+      });
       final fetcher = ResourceFetcher(
         client: attempt.client,
         sessionHeaders: selection.playbackSource.headers,

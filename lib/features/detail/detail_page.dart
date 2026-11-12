@@ -311,19 +311,20 @@ class _VideoDetailPageState extends ConsumerState<VideoDetailPage> {
     if (sc == null || downloadResolving || sc!.activeVideo.episodes.isEmpty) {
       return;
     }
-    final source = _src(sc!.activeVideo.sourceId);
+    final active = sc!.activeVideo;
+    final source = _src(active.sourceId);
     if (source?.disablesDownload == true) {
       showAppToast(context, '该来源暂不支持下载');
       return;
     }
-    final current = selected.clamp(0, sc!.activeVideo.episodes.length - 1);
+    final current = selected.clamp(0, active.episodes.length - 1);
     final selectedIndexes = await showModalBottomSheet<List<int>>(
       context: context,
       isScrollControlled: true,
       // 宽屏（电视/平板横屏）下收敛宽度居中，不随屏幕拉满。
       constraints: BoxConstraints(maxWidth: 600),
       builder: (context) => DetailDownloadSheet(
-        video: sc!.activeVideo,
+        video: active,
         currentEpisodeIndex: current,
         onOpenManagement: () {
           if (!mounted) return;
@@ -334,26 +335,32 @@ class _VideoDetailPageState extends ConsumerState<VideoDetailPage> {
       ),
     );
     if (selectedIndexes == null || selectedIndexes.isEmpty || !mounted) return;
-    await _downloadEpisodes(selectedIndexes);
+    final requestedEpisodes = List<Episode>.unmodifiable([
+      for (final index in selectedIndexes)
+        if (index >= 0 && index < active.episodes.length)
+          active.episodes[index],
+    ]);
+    await _downloadEpisodes(active, requestedEpisodes);
   }
 
-  Future<void> _downloadEpisodes(List<int> indexes) async {
-    if (sc == null || downloadResolving) return;
+  Future<void> _downloadEpisodes(Video video, List<Episode> episodes) async {
+    if (downloadResolving || episodes.isEmpty) return;
     setState(() => downloadResolving = true);
     try {
-      final source = _src(sc!.activeVideo.sourceId);
+      // The sheet and this batch share one source/episode snapshot. Source
+      // switching while resolving or enqueueing must not change the intent.
+      final source = _src(video.sourceId);
       if (source == null) throw VideoDataException('未知来源');
       final fresh = await ref
           .read(videoRepositoryProvider)
-          .resolvePlayback(source, sc!.activeVideo.ref);
+          .resolvePlayback(source, video.ref);
       if (fresh.episodes.isEmpty) {
         throw VideoDataException('该视频暂时没有可下载剧集');
       }
+      if (!mounted) return;
       final manager = await ref.read(downloadManagerProvider.future);
       var created = 0;
-      for (final episodeIndex in indexes) {
-        if (episodeIndex >= sc!.activeVideo.episodes.length) continue;
-        final prior = sc!.activeVideo.episodes[episodeIndex];
+      for (final prior in episodes) {
         final episode = playbackEpisodeFor(fresh, prior);
         if (episode == null) continue;
         final selection = selectionFor(fresh, episode);
