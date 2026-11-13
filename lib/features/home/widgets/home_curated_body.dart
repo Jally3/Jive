@@ -15,6 +15,8 @@ class HomeCuratedBody extends StatelessWidget {
     required this.controller,
     required this.source,
     required this.headerSlivers,
+    this.gridKey,
+    this.sidebarWidth = 0,
     required this.scrollController,
     required this.showBackToTop,
     required this.onOpen,
@@ -25,6 +27,8 @@ class HomeCuratedBody extends StatelessWidget {
   final CuratedFeedController controller;
   final VodSource source;
   final List<Widget> headerSlivers;
+  final Key? gridKey;
+  final double sidebarWidth;
   final ScrollController scrollController;
   final ValueNotifier<bool> showBackToTop;
   final void Function(Video video) onOpen;
@@ -37,6 +41,7 @@ class HomeCuratedBody extends StatelessWidget {
     if (c.slots.isEmpty && c.catalogLoading) {
       return homeStateScrollView(
         headerSlivers: headerSlivers,
+        sidebarWidth: sidebarWidth,
         controller: scrollController,
         state: AppLoadingView(label: '正在获取榜单…'),
       );
@@ -44,6 +49,7 @@ class HomeCuratedBody extends StatelessWidget {
     if (c.slots.isEmpty && c.error != null) {
       return homeStateScrollView(
         headerSlivers: headerSlivers,
+        sidebarWidth: sidebarWidth,
         controller: scrollController,
         state: AppErrorView(
           message: c.error!,
@@ -56,6 +62,7 @@ class HomeCuratedBody extends StatelessWidget {
     if (c.slots.isEmpty) {
       return homeStateScrollView(
         headerSlivers: headerSlivers,
+        sidebarWidth: sidebarWidth,
         controller: scrollController,
         state: AppEmptyView(message: '当前榜单暂无影片'),
       );
@@ -73,9 +80,11 @@ class HomeCuratedBody extends StatelessWidget {
         onRefresh: onRefresh,
         child: CuratedVideoGrid(
           slots: c.slots,
+          gridKey: gridKey,
+          sidebarWidth: sidebarWidth,
           onTap: onSlotTap,
           topPadding: 8,
-          bottomPadding: 96,
+          bottomPadding: MediaQuery.paddingOf(context).bottom + 16,
           controller: scrollController,
           physics: AlwaysScrollableScrollPhysics(),
           headerSlivers: headerSlivers,

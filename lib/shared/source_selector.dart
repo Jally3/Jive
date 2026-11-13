@@ -558,20 +558,35 @@ class SourceIndicatorButton extends ConsumerWidget {
             SourceSelectorSheet.show(context, selectedId: overrideSelectedId),
         style: TextButton.styleFrom(
           foregroundColor: context.appColors.secondary,
+          padding: const EdgeInsets.symmetric(horizontal: 12),
         ),
         icon: const Icon(Icons.source_outlined, size: 16),
-        label: source == null
-            ? Text(sourceId ?? '加载中')
-            : SourceNameText(
-                source: source,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                format: (name) => '$name ▾',
-                style: const TextStyle(
-                  fontSize: 13,
-                  fontWeight: FontWeight.w500,
-                ),
-              ),
+        label: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Flexible(
+              child: source == null
+                  ? Text(
+                      sourceId ?? '加载中',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    )
+                  : SourceNameText(
+                      source: source,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w500,
+                      ),
+                    ),
+            ),
+            const SizedBox(width: 4),
+            const ExcludeSemantics(
+              child: Text('▾', style: TextStyle(fontSize: 13)),
+            ),
+          ],
+        ),
       ),
     );
   }

@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../app/theme.dart';
 import '../../shared/app_states.dart';
@@ -67,7 +68,6 @@ class _HomePageState extends ConsumerState<HomePage> {
 
   /// 顶级分类（tab 栏）与按父 id 分组的子分类（横滑栏）。
   /// MacCMS 的内容只挂在叶子分类上，所以两级导航：
-  /// 选中顶级分类后展示其子分类，实际查询使用叶子分类 id。
   List<VideoCategory>? _roots;
   Map<int, List<VideoCategory>> _children = {};
   int? _selectedRootId;
@@ -83,14 +83,13 @@ class _HomePageState extends ConsumerState<HomePage> {
 
   /// Feed/榜单分类分别保留滚动位置；切换 VOD 分类或来源时仍回到顶部。
   final _scrollMemory = FeedScrollMemory();
-  final _categoryHeaderCollapsed = ValueNotifier<bool>(false);
-  bool _categoryPanelExpanded = false;
+  bool _leafTabsExpanded = false;
+  bool _leafTabsHiddenByScroll = false;
+  bool _filterSidebarOpen = false;
+  final _filmGridKey = GlobalKey();
+  final _categoryHeaderKey = GlobalKey();
+  final _filterSidebarLink = LayerLink();
   bool _channelsPageOpen = false;
-  VodSource? _currentSource;
-  final Map<VideoFeed, GlobalKey> _feedTabKeys = {
-    for (final feed in VideoFeed.values)
-      feed: GlobalKey(debugLabel: 'home-feed-${feed.name}'),
-  };
   final Map<int, GlobalKey> _leafTabKeys = {};
   final Set<String> _crossSourceSearchingIds = {};
   final CuratedVodSearchPool _curatedSearchPool = CuratedVodSearchPool();
@@ -118,56 +117,153 @@ class _HomePageState extends ConsumerState<HomePage> {
     recommendedController?.dispose();
     _curatedSearchPool.close();
     _scrollMemory.dispose();
-    _categoryHeaderCollapsed.dispose();
     super.dispose();
   }
 
-  void _setCategoryHeaderCollapsed(bool collapsed) {
-    if (!mounted || _categoryHeaderCollapsed.value == collapsed) return;
-    _categoryHeaderCollapsed.value = collapsed;
-    if (!collapsed) _closeCategoryPanel();
+  void _toggleFilterSidebar() {
+    final anchor = _visibleFilmAnchor();
+    final position = _scrollMemory.scrollController.hasClients
+        ? _scrollMemory.scrollController.position
+        : null;
+    final opens = !_filterSidebarOpen;
+    setState(() => _filterSidebarOpen = opens);
+
+    if (anchor == null || position == null) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted ||
+          _filterSidebarOpen != opens ||
+          !_scrollMemory.scrollController.hasClients ||
+          _scrollMemory.scrollController.position != position) {
+        return;
+      }
+      final offset = _offsetForFilm(anchor);
+      if (offset == null) return;
+      position.jumpTo(
+        offset.clamp(position.minScrollExtent, position.maxScrollExtent),
+      );
+    });
   }
 
-  Future<void> _expandCategoryPanel() async {
-    final source = _currentSource;
-    if (!_categoryHeaderCollapsed.value ||
-        _categoryPanelExpanded ||
-        source == null) {
-      return;
+  // Keep the film row immediately below the pinned header in view on reflow.
+  ({int index, double inset})? _visibleFilmAnchor() {
+    final grid = _filmGridKey.currentContext?.findRenderObject();
+    final header = _categoryHeaderKey.currentContext?.size;
+    if (grid is! RenderSliverGrid ||
+        header == null ||
+        grid.firstChild == null) {
+      return null;
     }
-    _categoryPanelExpanded = true;
-    await showGeneralDialog<void>(
-      context: context,
-      barrierDismissible: true,
-      barrierLabel: '收起分类',
-      barrierColor: Colors.black.withValues(alpha: 0.16),
-      transitionDuration: const Duration(milliseconds: 200),
-      transitionBuilder: (context, animation, secondaryAnimation, child) {
-        final curved = CurvedAnimation(
-          parent: animation,
-          curve: Curves.easeOutCubic,
-          reverseCurve: Curves.easeInCubic,
-        );
-        return FadeTransition(
-          opacity: curved,
-          child: SlideTransition(
-            position: Tween<Offset>(
-              begin: const Offset(0, -0.05),
-              end: Offset.zero,
-            ).animate(curved),
-            child: child,
-          ),
-        );
-      },
-      pageBuilder: (dialogContext, _, _) => _categoryPanelOverlayView(source),
+    final constraints = grid.constraints;
+    if (constraints.scrollOffset <= 0) return null;
+    final layout = grid.gridDelegate.getLayout(constraints);
+    final visibleOffset = constraints.scrollOffset + header.height;
+    final index = layout.getMinChildIndexForScrollOffset(visibleOffset);
+    final lastChild = grid.lastChild;
+    if (lastChild != null && index > grid.indexOf(lastChild)) return null;
+    return (
+      index: index,
+      inset:
+          visibleOffset - layout.getGeometryForChildIndex(index).scrollOffset,
     );
-    _categoryPanelExpanded = false;
   }
 
-  void _closeCategoryPanel() {
-    if (!_categoryPanelExpanded || !mounted) return;
-    _categoryPanelExpanded = false;
-    Navigator.of(context, rootNavigator: true).pop();
+  double? _offsetForFilm(
+    ({int index, double inset}) anchor, {
+    double additionalWidth = 0,
+  }) {
+    final grid = _filmGridKey.currentContext?.findRenderObject();
+    final header = _categoryHeaderKey.currentContext?.size;
+    if (grid is! RenderSliverGrid || header == null) return null;
+    final constraints = grid.constraints;
+    final layout = grid.gridDelegate.getLayout(
+      constraints.copyWith(
+        crossAxisExtent: constraints.crossAxisExtent + additionalWidth,
+      ),
+    );
+    final tile = layout.getGeometryForChildIndex(anchor.index);
+    return constraints.precedingScrollExtent +
+        tile.scrollOffset +
+        anchor.inset.clamp(0.0, tile.mainAxisExtent) -
+        header.height;
+  }
+
+  double get _sidebarWidth =>
+      (MediaQuery.textScalerOf(context).scale(36) + 16).clamp(56.0, 104.0);
+
+  double get _reservedSidebarWidth => _filterSidebarOpen ? _sidebarWidth : 0;
+
+  Widget _filterSidebar(VodSource source) {
+    final colors = context.appColors;
+    return CompositedTransformFollower(
+      link: _filterSidebarLink,
+      showWhenUnlinked: false,
+      targetAnchor: Alignment.bottomLeft,
+      child: SizedBox(
+        width: _sidebarWidth,
+        child: Material(
+          key: const ValueKey('home-filter-sidebar'),
+          color: colors.background,
+          child: ConstrainedBox(
+            constraints: BoxConstraints(
+              maxHeight: MediaQuery.sizeOf(context).height * 0.48,
+            ),
+            child: ListView(
+              primary: false,
+              padding: EdgeInsets.zero,
+              shrinkWrap: true,
+              children: [
+                for (final feed in _visibleFeeds(source))
+                  ListTile(
+                    shape: const RoundedRectangleBorder(
+                      borderRadius: BorderRadius.all(Radius.circular(8)),
+                    ),
+                    contentPadding: const EdgeInsets.symmetric(horizontal: 4),
+                    title: Text(
+                      feed.label,
+                      textAlign: TextAlign.center,
+                      style: const TextStyle(fontSize: 13),
+                    ),
+                    selected: _selectedFeed == feed,
+                    selectedColor: colors.accentForeground,
+                    selectedTileColor: colors.accentForeground.withValues(
+                      alpha: 0.14,
+                    ),
+                    onTap: () => _selectFeed(source, feed),
+                  ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  double? _fullWidthFeedOffset() {
+    if (!_filterSidebarOpen) return null;
+    final anchor = _visibleFilmAnchor();
+    return anchor == null
+        ? null
+        : _offsetForFilm(anchor, additionalWidth: _sidebarWidth);
+  }
+
+  double _offsetForCurrentWidth(double fullWidthOffset) {
+    if (!_filterSidebarOpen) return fullWidthOffset;
+    final grid = _filmGridKey.currentContext?.findRenderObject();
+    final header = _categoryHeaderKey.currentContext?.size;
+    if (grid is! RenderSliverGrid || header == null) return fullWidthOffset;
+    final constraints = grid.constraints;
+    final gridStart = constraints.precedingScrollExtent;
+    if (fullWidthOffset <= gridStart) return fullWidthOffset;
+    final fullLayout = grid.gridDelegate.getLayout(
+      constraints.copyWith(
+        crossAxisExtent: constraints.crossAxisExtent + _sidebarWidth,
+      ),
+    );
+    final visibleOffset = fullWidthOffset - gridStart + header.height;
+    final index = fullLayout.getMinChildIndexForScrollOffset(visibleOffset);
+    final inset =
+        visibleOffset - fullLayout.getGeometryForChildIndex(index).scrollOffset;
+    return _offsetForFilm((index: index, inset: inset)) ?? fullWidthOffset;
   }
 
   void _changed() {
@@ -197,7 +293,6 @@ class _HomePageState extends ConsumerState<HomePage> {
         _activeSourceFingerprint != sourceFingerprint) {
       _curatedSearchPool.evictSource(_activeSourceFingerprint!);
     }
-    _closeCategoryPanel();
     _scrollMemory.resetAfterBuild();
     _scrollMemory.clear();
     controller?.removeListener(_changed);
@@ -245,6 +340,8 @@ class _HomePageState extends ConsumerState<HomePage> {
     _children = {};
     _selectedRootId = null;
     selectedCategoryId = null;
+    _leafTabsExpanded = false;
+    _filterSidebarOpen = false;
     _lastSelectedLeafByRoot.clear();
     _leafTabKeys.clear();
     categoryError = null;
@@ -302,6 +399,7 @@ class _HomePageState extends ConsumerState<HomePage> {
         _roots = nav.roots;
         _children = nav.children;
         if (selectionGone) {
+          _leafTabsExpanded = false;
           _selectedRootId = null;
           selectedCategoryId = null;
         }
@@ -312,21 +410,31 @@ class _HomePageState extends ConsumerState<HomePage> {
     }
   }
 
-  /// 选中顶级分类：有子分类时直接展开页内横向子分类栏，并恢复该分类
-  /// 上次选中的子分类；首次进入默认选择第一个可用子分类。
-  /// 无子分类时直接按该分类查询。rootId 为 null 表示“全部”。
-  Future<void> _selectRoot(VodSource source, int? rootId) async {
-    final children = _children[rootId] ?? <VideoCategory>[];
+  /// 有子分类时，首次点击恢复上次选择或选中第一项，并展开子分类。
+  Future<void> _selectRoot(int? rootId, {bool expandChildren = false}) async {
+    final children = _children[rootId] ?? const <VideoCategory>[];
     if (rootId != null && children.isNotEmpty) {
+      if (expandChildren && _selectedRootId == rootId) {
+        setState(() {
+          _leafTabsExpanded = !_leafTabsExpanded || _leafTabsHiddenByScroll;
+          _leafTabsHiddenByScroll = false;
+        });
+        final leafId = selectedCategoryId;
+        if (_leafTabsExpanded && leafId != null) {
+          _revealLeafTab(leafId);
+        }
+        return;
+      }
       final rememberedLeafId = _lastSelectedLeafByRoot[rootId];
       final leafId = children.any((child) => child.id == rememberedLeafId)
           ? rememberedLeafId!
           : children.first.id;
-      await _selectRootLeaf(rootId, leafId);
+      await _selectRootLeaf(rootId, leafId, expandChildren: expandChildren);
       return;
     }
     _scrollMemory.reset();
     setState(() {
+      _leafTabsExpanded = false;
       _selectedRootId = rootId;
       selectedCategoryId = rootId;
     });
@@ -336,16 +444,20 @@ class _HomePageState extends ConsumerState<HomePage> {
     );
   }
 
-  /// 直接选中子分类：同步所属主分类高亮并按子分类查询。
-  Future<void> _selectRootLeaf(int rootId, int leafId) async {
-    _closeCategoryPanel();
+  Future<void> _selectRootLeaf(
+    int rootId,
+    int leafId, {
+    bool expandChildren = false,
+  }) async {
     _scrollMemory.reset();
     setState(() {
+      _leafTabsExpanded = expandChildren;
+      _leafTabsHiddenByScroll = false;
       _selectedRootId = rootId;
       selectedCategoryId = leafId;
       _lastSelectedLeafByRoot[rootId] = leafId;
     });
-    _revealLeafTab(leafId);
+    if (expandChildren) _revealLeafTab(leafId);
     await controller?.loadInitial(
       category: leafId,
       selectedFeed: controller?.feed,
@@ -358,13 +470,15 @@ class _HomePageState extends ConsumerState<HomePage> {
       showAppToast(context, '当前来源不支持榜单资源检索');
       return;
     }
-    _scrollMemory.savePosition(_feedScrollKey(source));
+    _scrollMemory.savePosition(
+      _feedScrollKey(source),
+      offset: _fullWidthFeedOffset(),
+    );
     final scrollTransition = _scrollMemory.beginTransition();
     if (_selectedFeed == VideoFeed.recommended) {
       recommendedController?.setViewActive(false);
     }
     setState(() => _selectedFeed = feed);
-    _revealFeedTab(feed);
     if (feed == VideoFeed.updated) {
       await controller?.loadInitial(
         category: selectedCategoryId,
@@ -383,22 +497,9 @@ class _HomePageState extends ConsumerState<HomePage> {
       _scrollMemory.finishTransition(
         scrollTransition,
         currentKey: () => _feedScrollKey(source),
+        resolveOffset: _offsetForCurrentWidth,
       );
     }
-  }
-
-  void _revealFeedTab(VideoFeed feed) {
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted) return;
-      final tabContext = _feedTabKeys[feed]?.currentContext;
-      if (tabContext == null) return;
-      Scrollable.ensureVisible(
-        tabContext,
-        alignment: 0.5,
-        duration: const Duration(milliseconds: 240),
-        curve: Curves.easeOutCubic,
-      );
-    });
   }
 
   void _revealLeafTab(int leafId) {
@@ -406,11 +507,11 @@ class _HomePageState extends ConsumerState<HomePage> {
       if (!mounted) return;
       final tabContext = _leafTabKeys[leafId]?.currentContext;
       if (tabContext == null) return;
-      Scrollable.ensureVisible(
-        tabContext,
-        alignment: 0.5,
-        duration: const Duration(milliseconds: 240),
-        curve: Curves.easeOutCubic,
+      final target = tabContext.findRenderObject();
+      if (target == null) return;
+      Scrollable.maybeOf(tabContext)?.position.ensureVisible(
+        target,
+        alignmentPolicy: ScrollPositionAlignmentPolicy.keepVisibleAtEnd,
       );
     });
   }
@@ -437,7 +538,10 @@ class _HomePageState extends ConsumerState<HomePage> {
     TmdbCatalogScope scope,
   ) async {
     if (_catalogScope == scope) return;
-    _scrollMemory.savePosition(_feedScrollKey(source));
+    _scrollMemory.savePosition(
+      _feedScrollKey(source),
+      offset: _fullWidthFeedOffset(),
+    );
     final scrollTransition = _scrollMemory.beginTransition();
     setState(() => _catalogScope = scope);
     await curatedController?.selectScope(scope);
@@ -445,6 +549,7 @@ class _HomePageState extends ConsumerState<HomePage> {
       _scrollMemory.finishTransition(
         scrollTransition,
         currentKey: () => _feedScrollKey(source),
+        resolveOffset: _offsetForCurrentWidth,
       );
     }
   }
@@ -453,7 +558,6 @@ class _HomePageState extends ConsumerState<HomePage> {
   Future<void> _openChannelsPage(VodSource source) async {
     final roots = _roots;
     if (roots == null || roots.isEmpty || _channelsPageOpen) return;
-    _closeCategoryPanel();
     _channelsPageOpen = true;
     await Navigator.of(context).push(
       MaterialPageRoute(
@@ -463,7 +567,7 @@ class _HomePageState extends ConsumerState<HomePage> {
           myChannelIds: _myChannelIds,
           selectedRootId: _selectedRootId,
           selectedCategoryId: selectedCategoryId,
-          onSelectRoot: (id) => _selectRoot(source, id),
+          onSelectRoot: _selectRoot,
           onSelectLeaf: (rootId, leafId) => _selectRootLeaf(rootId, leafId),
           onAddRoot: (id) => _addMyChannel(source, id),
           onRemoveRoot: (id) => _removeMyChannel(source, id),
@@ -493,7 +597,7 @@ class _HomePageState extends ConsumerState<HomePage> {
     setState(() => _myChannelIds = next);
     await MyChannelsStore.save(source.id, next);
     // 移除的正是当前选中分类时回到「最新」。
-    if (_selectedRootId == rootId) await _selectRoot(source, null);
+    if (_selectedRootId == rootId) await _selectRoot(null);
   }
 
   Future<void> _reorderMyChannels(VodSource source, List<int> ids) async {
@@ -790,7 +894,6 @@ class _HomePageState extends ConsumerState<HomePage> {
           onRetry: () => ref.invalidate(selectedVodSourceProvider),
         ),
         data: (source) {
-          _currentSource = source;
           _ensureController(source);
           return _buildContent(source);
         },
@@ -798,14 +901,38 @@ class _HomePageState extends ConsumerState<HomePage> {
     );
   }
 
+  bool _onContentScroll(ScrollNotification notification) {
+    if (_selectedFeed == VideoFeed.updated &&
+        _leafTabsExpanded &&
+        notification is UserScrollNotification &&
+        notification.depth == 0 &&
+        notification.metrics.axis == Axis.vertical &&
+        notification.metrics.maxScrollExtent >
+            notification.metrics.minScrollExtent &&
+        notification.direction != ScrollDirection.idle) {
+      final hideLeafTabs = notification.direction == ScrollDirection.reverse;
+      if (_leafTabsHiddenByScroll != hideLeafTabs) {
+        setState(() => _leafTabsHiddenByScroll = hideLeafTabs);
+      }
+    }
+    return _scrollMemory.trackLoadingInteraction(notification);
+  }
+
   Widget _buildContent(VodSource source) => Stack(
     children: [
       Positioned.fill(
         child: NotificationListener<ScrollNotification>(
-          onNotification: _scrollMemory.trackLoadingInteraction,
+          onNotification: _onContentScroll,
           child: _body(source),
         ),
       ),
+      if (_filterSidebarOpen)
+        Positioned.fill(
+          child: Align(
+            alignment: Alignment.topLeft,
+            child: _filterSidebar(source),
+          ),
+        ),
       Positioned(
         right: 16,
         bottom: MediaQuery.paddingOf(context).bottom + 16,
@@ -817,129 +944,92 @@ class _HomePageState extends ConsumerState<HomePage> {
     ],
   );
 
-  Widget _categoryPanelOverlayView(VodSource source) {
-    final metrics = HomeCategoryHeader.metricsOf(
-      context: context,
-      selectedFeed: _selectedFeed,
-      selectedRootId: _selectedRootId,
-      children: _children,
-      visibleFeeds: _visibleFeeds(source),
-    );
-    return Material(
-      color: Colors.transparent,
-      child: SafeArea(
-        bottom: false,
-        child: Column(
-          key: const ValueKey('home-category-panel-overlay'),
-          children: [
-            Material(
-              elevation: 8,
-              shadowColor: Colors.black.withValues(alpha: 0.32),
-              child: SizedBox(
-                height: metrics.expandedHeight,
-                child: _categoryHeader(
-                  source,
-                  metrics: metrics,
-                  expandedOverlay: true,
-                ),
-              ),
-            ),
-            Expanded(
-              child: GestureDetector(
-                key: const ValueKey('home-category-panel-barrier'),
-                behavior: HitTestBehavior.opaque,
-                onTap: _closeCategoryPanel,
-                onVerticalDragStart: (_) => _closeCategoryPanel(),
-                child: const SizedBox.expand(),
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
   List<Widget> _homeHeaderSlivers(VodSource source) {
-    final visibleFeeds = _visibleFeeds(source);
-    final metrics = HomeCategoryHeader.metricsOf(
-      context: context,
-      selectedFeed: _selectedFeed,
-      selectedRootId: _selectedRootId,
-      children: _children,
-      visibleFeeds: visibleFeeds,
-    );
+    final expandedChildren =
+        _selectedFeed == VideoFeed.updated &&
+            _leafTabsExpanded &&
+            !_leafTabsHiddenByScroll
+        ? _children[_selectedRootId] ?? const <VideoCategory>[]
+        : const <VideoCategory>[];
+    final headerHeight =
+        HomeCategoryHeader.rowHeight(context) +
+        (expandedChildren.isEmpty
+            ? 0
+            : HomeCategoryHeader.childRowHeight(context)) +
+        1;
     return [
       SliverToBoxAdapter(child: _introHeader()),
       SliverToBoxAdapter(child: ContinueWatchingSection()),
       SliverPersistentHeader(
         pinned: true,
         delegate: HomePinnedHeaderDelegate(
-          minHeight: metrics.collapsedHeight,
-          maxHeight: metrics.expandedHeight,
-          onCollapsedChanged: _setCategoryHeaderCollapsed,
-          child: _categoryHeader(source, metrics: metrics),
+          height: headerHeight,
+          child: HomeCategoryHeader(
+            sourceId: source.id,
+            selectedFeed: _selectedFeed,
+            catalogScope: _catalogScope,
+            selectedRootId: _selectedRootId,
+            selectedCategoryId: selectedCategoryId,
+            visibleRoots: _visibleRoots,
+            children: _children,
+            expandedChildren: expandedChildren,
+            leafTabKeys: _leafTabKeys,
+            categoryError: categoryError,
+            filterSidebarOpen: _filterSidebarOpen,
+            onToggleFilterSidebar: _toggleFilterSidebar,
+            headerKey: _categoryHeaderKey,
+            sidebarLink: _filterSidebarLink,
+            onSelectCatalogScope: (scope) => _selectCatalogScope(source, scope),
+            onSelectRoot: (rootId) => _selectRoot(rootId, expandChildren: true),
+            onSelectRootLeaf: (rootId, leafId) =>
+                _selectRootLeaf(rootId, leafId, expandChildren: true),
+            onLoadCategories: () => _loadCategories(source),
+            onOpenChannelsPage: () => _openChannelsPage(source),
+          ),
         ),
       ),
     ];
   }
 
-  Widget _categoryHeader(
-    VodSource source, {
-    required HomeCategoryHeaderMetrics metrics,
-    bool expandedOverlay = false,
-  }) => HomeCategoryHeader(
-    source: source,
-    metrics: metrics,
-    expandedOverlay: expandedOverlay,
-    collapsed: _categoryHeaderCollapsed,
-    leafTabKeys: _leafTabKeys,
-    visibleFeeds: metrics.visibleFeeds,
-    selectedFeed: _selectedFeed,
-    catalogScope: _catalogScope,
-    selectedRootId: _selectedRootId,
-    selectedCategoryId: selectedCategoryId,
-    children: _children,
-    visibleRoots: _visibleRoots,
-    categoryError: categoryError,
-    feedTabKeys: _feedTabKeys,
-    onSelectFeed: (feed) => _selectFeed(source, feed),
-    onSelectCatalogScope: (scope) => _selectCatalogScope(source, scope),
-    onSelectRoot: (rootId) => _selectRoot(source, rootId),
-    onSelectRootLeaf: (rootId, leafId) => _selectRootLeaf(rootId, leafId),
-    onLoadCategories: () => _loadCategories(source),
-    onOpenChannelsPage: () => _openChannelsPage(source),
-    onExpandPanel: _expandCategoryPanel,
-    onCollapsePanel: _closeCategoryPanel,
-  );
-
   Widget _introHeader() => Container(
-    key: ValueKey('home-intro-header'),
+    key: const ValueKey('home-intro-header'),
     color: context.appColors.background.withValues(alpha: 0.55),
-    padding: EdgeInsets.fromLTRB(16, 4, 8, 4),
+    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
     child: Row(
       children: [
         Expanded(
-          child: Align(
-            alignment: Alignment.centerLeft,
-            child: GestureDetector(
-              behavior: HitTestBehavior.opaque,
-              onLongPress: _confirmToggleContentFilter,
-              child: ConstrainedBox(
-                constraints: BoxConstraints(minHeight: 48),
-                child: Align(
-                  widthFactor: 1,
-                  child: Text(
-                    'Jive',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(fontSize: 26, fontWeight: FontWeight.w700),
+          child: Padding(
+            padding: const EdgeInsetsDirectional.only(start: 8),
+            child: Align(
+              alignment: AlignmentDirectional.centerStart,
+              child: GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onLongPress: _confirmToggleContentFilter,
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(minHeight: 48),
+                  child: const Align(
+                    widthFactor: 1,
+                    child: Text(
+                      'Jive',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 26,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
                   ),
                 ),
               ),
             ),
           ),
         ),
-        SourceIndicatorButton(),
+        const Expanded(
+          child: Align(
+            alignment: AlignmentDirectional.centerEnd,
+            child: SourceIndicatorButton(),
+          ),
+        ),
       ],
     ),
   );
@@ -986,6 +1076,7 @@ class _HomePageState extends ConsumerState<HomePage> {
     if (c.items.isEmpty && c.error != null) {
       return homeStateScrollView(
         headerSlivers: _homeHeaderSlivers(source),
+        sidebarWidth: _reservedSidebarWidth,
         controller: _scrollMemory.scrollController,
         state: AppErrorView(
           message: c.error!,
@@ -998,6 +1089,7 @@ class _HomePageState extends ConsumerState<HomePage> {
     if (c.items.isEmpty) {
       return homeStateScrollView(
         headerSlivers: _homeHeaderSlivers(source),
+        sidebarWidth: _reservedSidebarWidth,
         controller: _scrollMemory.scrollController,
         state: AppEmptyView(message: '暂时没有内容'),
       );
@@ -1020,6 +1112,7 @@ class _HomePageState extends ConsumerState<HomePage> {
         onRefresh: c.refresh,
         child: VideoGrid(
           videos: c.items,
+          gridKey: _filmGridKey,
           onTap: (video) {
             _open(video);
           },
@@ -1030,10 +1123,11 @@ class _HomePageState extends ConsumerState<HomePage> {
                 : VideoCardOverlay(badgeLabel: '新增$added集');
           },
           topPadding: 8,
-          bottomPadding: 96,
+          bottomPadding: MediaQuery.paddingOf(context).bottom + 16,
           controller: _scrollMemory.scrollController,
           physics: AlwaysScrollableScrollPhysics(),
           headerSlivers: _homeHeaderSlivers(source),
+          sidebarWidth: _reservedSidebarWidth,
           footer: c.loading
               ? Padding(
                   padding: EdgeInsets.symmetric(vertical: 20),
@@ -1062,6 +1156,7 @@ class _HomePageState extends ConsumerState<HomePage> {
 
   Widget _loadingStateView(VodSource source) => homeStateScrollView(
     headerSlivers: _homeHeaderSlivers(source),
+    sidebarWidth: _reservedSidebarWidth,
     controller: _scrollMemory.scrollController,
     state: AppLoadingView(),
   );
@@ -1073,6 +1168,8 @@ class _HomePageState extends ConsumerState<HomePage> {
       controller: c,
       source: source,
       headerSlivers: _homeHeaderSlivers(source),
+      sidebarWidth: _reservedSidebarWidth,
+      gridKey: _filmGridKey,
       scrollController: _scrollMemory.scrollController,
       showBackToTop: _scrollMemory.showBackToTop,
       searchingIds: _crossSourceSearchingIds,
@@ -1089,6 +1186,8 @@ class _HomePageState extends ConsumerState<HomePage> {
       controller: c,
       source: source,
       headerSlivers: _homeHeaderSlivers(source),
+      sidebarWidth: _reservedSidebarWidth,
+      gridKey: _filmGridKey,
       scrollController: _scrollMemory.scrollController,
       showBackToTop: _scrollMemory.showBackToTop,
       onOpen: _open,

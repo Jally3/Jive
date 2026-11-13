@@ -18,10 +18,13 @@ import '../watch_history/resume_watch.dart';
 import '../settings/source_management_page.dart';
 
 class ProfilePage extends ConsumerWidget {
-  const ProfilePage({super.key});
+  const ProfilePage({super.key, this.onBrowse});
+
+  final VoidCallback? onBrowse;
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final expanded = MediaQuery.sizeOf(context).width > 600;
+    final tabHeight = MediaQuery.textScalerOf(context).scale(15) + 31;
     final unreadFollowCount = ref.watch(unreadFollowUpdateCountProvider);
     return DefaultTabController(
       length: 3,
@@ -45,7 +48,7 @@ class ProfilePage extends ConsumerWidget {
                   isScrollable: true,
                   tabAlignment: TabAlignment.start,
                   labelColor: context.appColors.text,
-                  unselectedLabelColor: context.appColors.tertiary,
+                  unselectedLabelColor: context.appColors.secondary,
                   labelStyle: TextStyle(
                     fontSize: 15,
                     fontWeight: FontWeight.w600,
@@ -58,13 +61,14 @@ class ProfilePage extends ConsumerWidget {
                   dividerColor: Colors.transparent,
                   tabs: [
                     Tab(
+                      height: tabHeight,
                       child: _TabLabelWithBadge(
                         label: '追更',
                         badgeCount: unreadFollowCount,
                       ),
                     ),
-                    Tab(text: '收藏'),
-                    Tab(text: '最近观看'),
+                    Tab(text: '收藏', height: tabHeight),
+                    Tab(text: '最近观看', height: tabHeight),
                   ],
                 ),
               ),
@@ -72,7 +76,7 @@ class ProfilePage extends ConsumerWidget {
             Expanded(
               child: TabBarView(
                 children: [
-                  _LibraryTab(mode: _LibraryMode.following),
+                  _LibraryTab(mode: _LibraryMode.following, onBrowse: onBrowse),
                   _LibraryTab(mode: _LibraryMode.favorite),
                   _HistoryTab(),
                 ],
@@ -134,76 +138,63 @@ class _QuickActions extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final width = MediaQuery.sizeOf(context).width;
-    final compact = width < 360;
-    final expanded = width > 600;
+    final size = MediaQuery.sizeOf(context);
+    final largeText = MediaQuery.textScalerOf(context).scale(13) > 16;
+    final stacked = size.width < 390 || largeText;
     final tasks = ref.watch(downloadTasksProvider);
     final source = ref.watch(selectedVodSourceProvider);
-    final downloadSubtitle = tasks.maybeWhen(
-      data: (items) =>
-          _downloadSubtitle(items, compact: compact, expanded: expanded),
-      orElse: () => '加载中',
-    );
-    final sourceSubtitle = source.when(
-      data: (item) => item.name,
-      loading: () => '加载中',
-      error: (_, _) => '来源异常',
-    );
-    return Align(
-      alignment: expanded ? Alignment.centerLeft : Alignment.centerLeft,
-      child: ConstrainedBox(
-        constraints: BoxConstraints(maxWidth: expanded ? 720 : double.infinity),
-        child: Row(
-          children: [
-            Expanded(
-              child: _QuickActionCard(
-                icon: Icons.download_outlined,
-                leading: _DownloadStatusIcon(
-                  tasks: tasks.value ?? const <DownloadTask>[],
-                ),
-                title: expanded ? '离线下载' : '下载',
-                subtitle: downloadSubtitle,
-                compact: compact,
-                onTap: () => Navigator.of(context).push(
-                  MaterialPageRoute(builder: (_) => DownloadManagementPage()),
-                ),
-              ),
-            ),
-            SizedBox(width: compact ? 8 : 12),
-            Expanded(
-              child: _QuickActionCard(
-                icon: Icons.source_outlined,
-                title: '播放源',
-                subtitle: sourceSubtitle,
-                compact: compact,
-                onTap: () => Navigator.of(context).push(
-                  MaterialPageRoute(builder: (_) => SourceManagementPage()),
-                ),
-              ),
-            ),
-            SizedBox(width: compact ? 8 : 12),
-            Expanded(
-              child: _QuickActionCard(
-                icon: Icons.settings_outlined,
-                title: expanded ? '更多设置' : '更多',
-                subtitle: expanded ? '播放与存储' : '播放设置',
-                compact: compact,
-                onTap: () => Navigator.of(
-                  context,
-                ).push(MaterialPageRoute(builder: (_) => MoreSettingsPage())),
-              ),
-            ),
-          ],
-        ),
+    final cards = [
+      _QuickActionCard(
+        icon: Icons.download_outlined,
+        leading: _DownloadStatusIcon(tasks: tasks.value ?? const []),
+        title: '离线下载',
+        subtitle: tasks.maybeWhen(data: _downloadSubtitle, orElse: () => '加载中'),
+        stacked: stacked,
+        onTap: () => Navigator.of(
+          context,
+        ).push(MaterialPageRoute(builder: (_) => DownloadManagementPage())),
       ),
+      _QuickActionCard(
+        icon: Icons.source_outlined,
+        title: '播放源',
+        subtitle: source.when(
+          data: (item) => item.name,
+          loading: () => '加载中',
+          error: (_, _) => '来源异常',
+        ),
+        stacked: stacked,
+        onTap: () => Navigator.of(
+          context,
+        ).push(MaterialPageRoute(builder: (_) => SourceManagementPage())),
+      ),
+      _QuickActionCard(
+        icon: Icons.settings_outlined,
+        title: '设置',
+        subtitle: '播放与存储',
+        stacked: stacked,
+        onTap: () => Navigator.of(
+          context,
+        ).push(MaterialPageRoute(builder: (_) => MoreSettingsPage())),
+      ),
+    ];
+    return ConstrainedBox(
+      constraints: const BoxConstraints(maxWidth: 720),
+      child: stacked
+          ? ConstrainedBox(
+              constraints: BoxConstraints(maxHeight: size.height * 0.35),
+              child: SingleChildScrollView(
+                primary: false,
+                child: Column(spacing: 6, children: cards),
+              ),
+            )
+          : Row(
+              spacing: 10,
+              children: [for (final card in cards) Expanded(child: card)],
+            ),
     );
   }
 
-  String _downloadSubtitle(
-    List<DownloadTask> tasks, {
-    required bool compact,
-    required bool expanded,
-  }) {
+  String _downloadSubtitle(List<DownloadTask> tasks) {
     final active = tasks
         .where(
           (task) =>
@@ -218,17 +209,16 @@ class _QuickActions extends ConsumerWidget {
         .where((task) => task.status == DownloadTaskStatus.completed)
         .length;
     if (active.isNotEmpty) {
-      if (compact) return '${active.length}个进行中';
       final progress = _overallProgress(active);
       return progress == null
           ? '${active.length} 个下载中'
           : '${active.length} 个下载中 · $progress%';
     }
     if (paused > 0) {
-      return compact ? '$paused个已暂停' : '$paused 个下载已暂停';
+      return '$paused 个下载已暂停';
     }
     if (completed > 0) return '已下载 $completed 部';
-    return expanded ? '暂无下载' : '无下载';
+    return '暂无下载';
   }
 
   int? _overallProgress(List<DownloadTask> active) {
@@ -248,7 +238,7 @@ class _QuickActionCard extends StatelessWidget {
     required this.title,
     required this.subtitle,
     required this.onTap,
-    required this.compact,
+    required this.stacked,
     this.leading,
   });
 
@@ -256,12 +246,12 @@ class _QuickActionCard extends StatelessWidget {
   final String title;
   final String subtitle;
   final VoidCallback onTap;
-  final bool compact;
+  final bool stacked;
   final Widget? leading;
 
   @override
-  Widget build(BuildContext context) => SizedBox(
-    height: compact ? 56 : 60,
+  Widget build(BuildContext context) => ConstrainedBox(
+    constraints: const BoxConstraints(minHeight: 56),
     child: Material(
       color: context.appColors.surface,
       shape: RoundedRectangleBorder(
@@ -274,38 +264,34 @@ class _QuickActionCard extends StatelessWidget {
         borderRadius: BorderRadius.circular(12),
         onTap: onTap,
         child: Padding(
-          padding: EdgeInsets.symmetric(horizontal: compact ? 10 : 12),
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
           child: Row(
             children: [
               leading ??
-                  Icon(
-                    icon,
-                    size: compact ? 18 : 20,
-                    color: context.appColors.secondary,
-                  ),
+                  Icon(icon, size: 18, color: context.appColors.secondary),
               SizedBox(width: 8),
               Expanded(
                 child: Column(
-                  mainAxisAlignment: MainAxisAlignment.center,
+                  mainAxisSize: MainAxisSize.min,
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
                       title,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
+                      maxLines: stacked ? null : 1,
+                      overflow: stacked ? null : TextOverflow.ellipsis,
                       style: TextStyle(
-                        fontSize: compact ? 12 : 13,
+                        fontSize: 14,
                         fontWeight: FontWeight.w600,
                       ),
                     ),
                     SizedBox(height: 2),
                     Text(
                       subtitle,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
+                      maxLines: stacked ? null : 1,
+                      overflow: stacked ? null : TextOverflow.ellipsis,
                       style: TextStyle(
-                        fontSize: compact ? 10 : 11,
-                        color: context.appColors.tertiary,
+                        fontSize: 12,
+                        color: context.appColors.secondary,
                       ),
                     ),
                   ],
@@ -530,9 +516,10 @@ class _DownloadStatusIconState extends State<_DownloadStatusIcon>
 enum _LibraryMode { following, favorite }
 
 class _LibraryTab extends ConsumerWidget {
-  const _LibraryTab({required this.mode});
+  const _LibraryTab({required this.mode, this.onBrowse});
 
   final _LibraryMode mode;
+  final VoidCallback? onBrowse;
 
   bool get _isFollowing => mode == _LibraryMode.following;
 
@@ -554,13 +541,21 @@ class _LibraryTab extends ConsumerWidget {
               )
               .toList();
           return visible.isEmpty
-              ? AppEmptyView(
-                  icon: _isFollowing
-                      ? Icons.notifications_none
-                      : Icons.favorite_outline,
-                  message: _isFollowing
-                      ? '还没有追更内容\n可在剧集详情页开启追更'
-                      : '还没有收藏内容\n可在详情页收藏喜欢的视频',
+              ? Padding(
+                  padding: EdgeInsets.only(
+                    bottom: MediaQuery.paddingOf(context).bottom,
+                  ),
+                  child: AppEmptyView(
+                    icon: _isFollowing
+                        ? Icons.notifications_none
+                        : Icons.favorite_outline,
+                    title: _isFollowing ? '还没有追更' : '还没有收藏',
+                    message: _isFollowing
+                        ? '在剧集详情页开启追更，更新会显示在这里。'
+                        : '在详情页收藏喜欢的视频，方便下次找到。',
+                    actionLabel: onBrowse == null ? null : '去首页找剧',
+                    onAction: onBrowse,
+                  ),
                 )
               : _libraryGrid(context, ref, visible);
         },
@@ -589,8 +584,9 @@ class _LibraryTab extends ConsumerWidget {
     };
     final unreadCount = sorted.where((item) => item.hasUnreadUpdate).length;
     final grid = VideoGrid(
+      key: PageStorageKey<_LibraryMode>(mode),
       videos: videos,
-      bottomPadding: 96,
+      bottomPadding: MediaQuery.paddingOf(context).bottom + 16,
       overlayBuilder: _isFollowing
           ? (video) => _followOverlay(recordsById[video.globalId])
           : null,
@@ -701,9 +697,14 @@ class _HistoryTab extends ConsumerWidget {
           ),
           data: (records) {
             if (records.isEmpty) {
-              return AppEmptyView(
-                icon: Icons.history,
-                message: '还没有观看记录\n播放视频后可以从这里继续',
+              return Padding(
+                padding: EdgeInsets.only(
+                  bottom: MediaQuery.paddingOf(context).bottom,
+                ),
+                child: const AppEmptyView(
+                  icon: Icons.history,
+                  message: '还没有观看记录\n播放视频后可以从这里继续',
+                ),
               );
             }
             return Column(
@@ -728,14 +729,24 @@ class _HistoryTab extends ConsumerWidget {
                       const crossAxisSpacing = 12.0;
                       // 海报为 4:5；其下为 VideoCard 信息区约 52，观看进度行约 20。
                       // 按实际卡宽计算单元格高度，避免固定比例把两段信息撑开。
-                      const infoHeight = 72.0;
+                      final scaler = MediaQuery.textScalerOf(context);
+                      final infoHeight =
+                          16 + 1.4 * (scaler.scale(16) + 2 * scaler.scale(12));
                       final cardWidth =
                           (constraints.maxWidth -
                               horizontalPadding -
                               crossAxisSpacing * (crossAxisCount - 1)) /
                           crossAxisCount;
                       return GridView.builder(
-                        padding: EdgeInsets.fromLTRB(16, 0, 16, 96),
+                        key: const PageStorageKey<String>(
+                          'profile-watch-history',
+                        ),
+                        padding: EdgeInsets.fromLTRB(
+                          16,
+                          0,
+                          16,
+                          MediaQuery.paddingOf(context).bottom + 16,
+                        ),
                         itemCount: records.length,
                         gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
                           crossAxisCount: crossAxisCount,

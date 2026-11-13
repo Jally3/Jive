@@ -2,41 +2,26 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:jive/app/theme.dart';
 import 'package:jive/app/widgets/floating_nav_bar.dart';
-import 'package:jive/app/widgets/nav_reflection.dart';
 
 import '../../support/navigation_frames.dart';
-
-NavReflectionColors _colors(WidgetTester tester) =>
-    (tester
-                .widget<CustomPaint>(
-                  find.byKey(const ValueKey('nav-reflection')),
-                )
-                .painter!
-            as NavReflectionPainter)
-        .controller
-        .colors;
-
-Animation<double> _breath(WidgetTester tester) =>
-    (tester
-                .widget<CustomPaint>(
-                  find.byKey(const ValueKey('nav-backlight')),
-                )
-                .painter!
-            as NavBacklightPainter)
-        .breath;
 
 Future<void> _pumpNav(
   WidgetTester tester, {
   required ValueNotifier<int> selected,
-  required ValueNotifier<double> distance,
   bool showUpdateDot = false,
   bool reducedMotion = false,
+  bool highContrast = false,
+  double textScale = 1,
   ValueChanged<int>? onSelect,
 }) => tester.pumpWidget(
   MaterialApp(
     theme: buildDarkTheme(),
     home: MediaQuery(
-      data: MediaQueryData(disableAnimations: reducedMotion),
+      data: MediaQueryData(
+        disableAnimations: reducedMotion,
+        highContrast: highContrast,
+        textScaler: TextScaler.linear(textScale),
+      ),
       child: Scaffold(
         bottomNavigationBar: ValueListenableBuilder<int>(
           valueListenable: selected,
@@ -44,7 +29,6 @@ Future<void> _pumpNav(
             selectedIndex: index,
             onSelect: onSelect ?? (value) => selected.value = value,
             showUpdateDot: showUpdateDot,
-            scrollDistance: distance,
           ),
         ),
       ),
@@ -58,17 +42,44 @@ void main() {
   const nearRecoilPeak = Duration(milliseconds: (htmlTiming ? 165 : 210) + 82);
   const farRecoilPeak = Duration(milliseconds: (htmlTiming ? 205 : 250) + 82);
 
+  testWidgets('high contrast uses a solid surface and exposes tap semantics', (
+    tester,
+  ) async {
+    final selected = ValueNotifier(0);
+    addTearDown(selected.dispose);
+    final semantics = tester.ensureSemantics();
+    await _pumpNav(
+      tester,
+      selected: selected,
+      highContrast: true,
+      textScale: 2,
+    );
+
+    expect(find.byKey(const ValueKey('nav-backlight')), findsNothing);
+    final surface = find.byKey(const ValueKey('floating-nav-surface'));
+    expect(tester.widget<Material>(surface).color, AppPalette.dark.surface);
+    expect(tester.getSize(surface).height, greaterThan(60));
+    expect(
+      tester.getSemantics(find.text('我的')),
+      matchesSemantics(
+        label: '我的',
+        isButton: true,
+        hasSelectedState: true,
+        hasTapAction: true,
+      ),
+    );
+    semantics.dispose();
+  });
+
   testWidgets(
     'resizing cancels the flight and the next tap uses the new layout',
     (tester) async {
       final selected = ValueNotifier(0);
-      final distance = ValueNotifier(0.0);
       addTearDown(selected.dispose);
-      addTearDown(distance.dispose);
       addTearDown(tester.view.resetPhysicalSize);
       addTearDown(tester.view.resetDevicePixelRatio);
       tester.view.devicePixelRatio = 1;
-      await _pumpNav(tester, selected: selected, distance: distance);
+      await _pumpNav(tester, selected: selected);
 
       await tester.tap(find.text('我的'));
       await tester.pump();
@@ -96,15 +107,13 @@ void main() {
     tester,
   ) async {
     final selected = ValueNotifier(0);
-    final distance = ValueNotifier(0.0);
     addTearDown(selected.dispose);
-    addTearDown(distance.dispose);
     addTearDown(
       () => tester.binding.handleAppLifecycleStateChanged(
         AppLifecycleState.resumed,
       ),
     );
-    await _pumpNav(tester, selected: selected, distance: distance);
+    await _pumpNav(tester, selected: selected);
 
     await tester.tap(find.text('搜索'));
     await tester.pump();
@@ -136,15 +145,8 @@ void main() {
     'direct taps switch immediately and recoil only the impact icon',
     (tester) async {
       final selected = ValueNotifier(0);
-      final distance = ValueNotifier(0.0);
       addTearDown(selected.dispose);
-      addTearDown(distance.dispose);
-      await _pumpNav(
-        tester,
-        selected: selected,
-        distance: distance,
-        showUpdateDot: true,
-      );
+      await _pumpNav(tester, selected: selected, showUpdateDot: true);
       final label = find.text('我的');
       final badge = find.byKey(const ValueKey('bottom-nav-update-dot'));
       await tester.tap(label);
@@ -171,14 +173,11 @@ void main() {
     'repeat and programmatic changes skip the effect and rapid taps retarget it',
     (tester) async {
       final selected = ValueNotifier(0);
-      final distance = ValueNotifier(0.0);
       addTearDown(selected.dispose);
-      addTearDown(distance.dispose);
       final tapped = <int>[];
       await _pumpNav(
         tester,
         selected: selected,
-        distance: distance,
         onSelect: (index) {
           tapped.add(index);
           selected.value = index;
@@ -209,170 +208,13 @@ void main() {
       expect(tapped, [0, 1, 0]);
       expect(scale(0), greaterThan(1.1));
       expect(scale(1), 1);
-      await _pumpNav(
-        tester,
-        selected: selected,
-        distance: distance,
-        reducedMotion: true,
-      );
+      await _pumpNav(tester, selected: selected, reducedMotion: true);
       expect(impact, findsNothing);
       expect(scale(0), 1);
       await tester.tap(find.text('我的'));
       await tester.pump();
       expect(selected.value, 2);
       expect(impact, findsNothing);
-    },
-  );
-
-  testWidgets('backlight breathes without changing the selected palette', (
-    tester,
-  ) async {
-    final selected = ValueNotifier(0);
-    final distance = ValueNotifier(0.0);
-    addTearDown(selected.dispose);
-    addTearDown(distance.dispose);
-    await _pumpNav(tester, selected: selected, distance: distance);
-    final backlight = find.byKey(const ValueKey('nav-backlight'));
-    expect(backlight, findsOneWidget);
-    final breath = _breath(tester);
-    final initialPhase = breath.value;
-    final initialColors = _colors(tester);
-    await tester.pump(const Duration(milliseconds: 900));
-    expect(breath.value, greaterThan(initialPhase));
-    expect(_colors(tester), initialColors);
-  });
-
-  testWidgets('backlight pauses while the app is in the background', (
-    tester,
-  ) async {
-    final selected = ValueNotifier(0);
-    final distance = ValueNotifier(0.0);
-    addTearDown(selected.dispose);
-    addTearDown(distance.dispose);
-    addTearDown(() {
-      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
-    });
-    await _pumpNav(tester, selected: selected, distance: distance);
-    await tester.pump(const Duration(milliseconds: 450));
-    final breath = _breath(tester);
-    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
-    final paused = breath.value;
-    await tester.pump(const Duration(seconds: 2));
-    expect(breath.value, paused);
-    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 450));
-    expect(breath.value, isNot(paused));
-  });
-
-  testWidgets('a covering route pauses backlight until navigation returns', (
-    tester,
-  ) async {
-    final selected = ValueNotifier(0);
-    final distance = ValueNotifier(0.0);
-    addTearDown(selected.dispose);
-    addTearDown(distance.dispose);
-    await _pumpNav(tester, selected: selected, distance: distance);
-    final breath = _breath(tester);
-    final navigator = Navigator.of(tester.element(find.text('首页')));
-    navigator.push<void>(
-      MaterialPageRoute(builder: (_) => const Scaffold(body: Text('覆盖页面'))),
-    );
-    await pumpNavigationFrames(tester);
-    final covered = breath.value;
-    await tester.pump(const Duration(seconds: 1));
-    expect(breath.value, covered);
-    expect((breath as AnimationController).isAnimating, isFalse);
-    navigator.pop();
-    await pumpNavigationFrames(tester);
-    final returned = breath.value;
-    await tester.pump(const Duration(milliseconds: 450));
-    expect(breath.value, isNot(returned));
-  });
-
-  testWidgets('a modal dialog pauses breathing until it closes', (
-    tester,
-  ) async {
-    final selected = ValueNotifier(0);
-    final distance = ValueNotifier(0.0);
-    addTearDown(selected.dispose);
-    addTearDown(distance.dispose);
-    await _pumpNav(tester, selected: selected, distance: distance);
-    final breath = _breath(tester) as AnimationController;
-    final context = tester.element(find.text('首页'));
-    showDialog<void>(
-      context: context,
-      builder: (_) => const AlertDialog(content: Text('确认操作')),
-    );
-    await pumpNavigationFrames(tester);
-    expect(breath.isAnimating, isFalse);
-    final paused = breath.value;
-    await tester.pump(const Duration(seconds: 1));
-    expect(breath.value, paused);
-    Navigator.of(context).pop();
-    await pumpNavigationFrames(tester);
-    expect(breath.isAnimating, isTrue);
-  });
-
-  testWidgets('rebuilds and tapping the active tab preserve the reflection', (
-    tester,
-  ) async {
-    final selected = ValueNotifier(0);
-    final distance = ValueNotifier(0.0);
-    addTearDown(selected.dispose);
-    addTearDown(distance.dispose);
-    await _pumpNav(tester, selected: selected, distance: distance);
-    final initial = _colors(tester);
-    await _pumpNav(
-      tester,
-      selected: selected,
-      distance: distance,
-      showUpdateDot: true,
-    );
-    expect(find.byKey(const ValueKey('bottom-nav-update-dot')), findsOneWidget);
-    expect(_colors(tester), initial);
-    await tester.tap(find.text('首页'));
-    await pumpNavigationFrames(tester);
-    expect(_colors(tester), initial);
-
-    await tester.tap(find.text('我的'));
-    await pumpNavigationFrames(tester);
-    expect(selected.value, 2);
-    expect(_colors(tester), isNot(initial));
-    final inProfile = _colors(tester);
-    distance.value = 120;
-    await tester.pump();
-    expect(_colors(tester), inProfile);
-  });
-
-  testWidgets(
-    'reduced motion keeps scrolling static and switches tabs at once',
-    (tester) async {
-      final selected = ValueNotifier(0);
-      final distance = ValueNotifier(0.0);
-      addTearDown(selected.dispose);
-      addTearDown(distance.dispose);
-      await _pumpNav(
-        tester,
-        selected: selected,
-        distance: distance,
-        reducedMotion: true,
-      );
-      final initial = _colors(tester);
-      final breath = _breath(tester);
-      expect((breath as AnimationController).isAnimating, isFalse);
-      distance.value = 120;
-      await tester.pump();
-      expect(_colors(tester), initial);
-      await tester.tap(find.text('我的'));
-      await tester.pump();
-      final switched = _colors(tester);
-      expect(switched, isNot(initial));
-      await tester.pump(const Duration(milliseconds: 200));
-      expect(_colors(tester), switched);
-      await pumpNavigationFrames(tester);
-      expect(_colors(tester), switched);
-      expect(breath.value, 0);
     },
   );
 }

@@ -124,7 +124,7 @@ void main() {
     expect(find.text('1 个下载中 · 40%'), findsOneWidget);
     expect(find.text('播放源'), findsOneWidget);
     expect(find.text('测试源'), findsOneWidget);
-    expect(find.text('更多设置'), findsOneWidget);
+    expect(find.text('设置'), findsOneWidget);
     expect(find.text('播放与存储'), findsOneWidget);
     expect(find.text('追更'), findsOneWidget);
     expect(find.text('收藏'), findsOneWidget);

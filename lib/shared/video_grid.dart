@@ -1,4 +1,7 @@
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import '../domain/video.dart';
 import 'video_card.dart';
 
@@ -14,6 +17,9 @@ class VideoGrid extends StatelessWidget {
     this.headerSlivers = const [],
     this.physics,
     this.overlayBuilder,
+    this.gridKey,
+    this.sidebarWidth = 0,
+    this.contentSlivers = const [],
   });
   final List<Video> videos;
   final ValueChanged<Video> onTap;
@@ -24,20 +30,17 @@ class VideoGrid extends StatelessWidget {
   final List<Widget> headerSlivers;
   final ScrollPhysics? physics;
   final VideoCardOverlay? Function(Video video)? overlayBuilder;
+  final Key? gridKey;
+  final double sidebarWidth;
+  final List<Widget> contentSlivers;
   @override
-  Widget build(BuildContext context) {
-    final width = MediaQuery.sizeOf(context).width;
-    final crossAxisCount = width >= 700 ? 4 : 2;
-    // 卡片信息区固定高度：海报→标题 8 + 标题(16×1.3) + 间距 4 + meta(12×1.3) ≈ 48.4。
-    // CJK 回退字体行高略大于理论值（实测溢出 1.2px），预留约 4px 余量。
-    // 海报 4:5，按实际卡宽动态算比例，避免固定比例在窄屏溢出、宽屏留白。
-    const infoHeight = 56.0;
-    final cardWidth = (width - 32 - 12 * (crossAxisCount - 1)) / crossAxisCount;
-    return CustomScrollView(
-      controller: controller,
-      physics: physics,
-      slivers: [
-        ...headerSlivers,
+  Widget build(BuildContext context) => CustomScrollView(
+    controller: controller,
+    physics: physics,
+    slivers: [
+      ...headerSlivers,
+      withVideoGridSidebar(sidebarWidth, [
+        ...contentSlivers,
         SliverPadding(
           padding: EdgeInsets.fromLTRB(
             16,
@@ -46,6 +49,7 @@ class VideoGrid extends StatelessWidget {
             footer == null ? bottomPadding : 0,
           ),
           sliver: SliverGrid(
+            key: gridKey,
             delegate: SliverChildBuilderDelegate(
               (context, index) => VideoCard(
                 video: videos[index],
@@ -54,11 +58,8 @@ class VideoGrid extends StatelessWidget {
               ),
               childCount: videos.length,
             ),
-            gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-              crossAxisCount: crossAxisCount,
-              crossAxisSpacing: 12,
-              mainAxisSpacing: 24,
-              childAspectRatio: cardWidth / (cardWidth * 5 / 4 + infoHeight),
+            gridDelegate: VideoCardGridDelegate(
+              MediaQuery.textScalerOf(context),
             ),
           ),
         ),
@@ -69,7 +70,47 @@ class VideoGrid extends StatelessWidget {
               child: footer,
             ),
           ),
-      ],
+      ]),
+    ],
+  );
+}
+
+/// 保持页头全宽，只在影片和列表底部区域为侧栏留出空间。
+Widget withVideoGridSidebar(double sidebarWidth, List<Widget> content) =>
+    SliverPadding(
+      padding: EdgeInsets.only(left: sidebarWidth),
+      sliver: SliverMainAxisGroup(slivers: content),
+    );
+
+/// 用网格实际宽度决定列数与卡片高度，保持海报 4:5。
+class VideoCardGridDelegate extends SliverGridDelegate {
+  const VideoCardGridDelegate(this.textScaler);
+
+  final TextScaler textScaler;
+
+  @override
+  SliverGridRegularTileLayout getLayout(SliverConstraints constraints) {
+    final width = constraints.crossAxisExtent;
+    final minCardWidth = math.max(100.0, textScaler.scale(64));
+    final columns = switch (width) {
+      >= 668 when width >= 4 * minCardWidth + 36 => 4,
+      _ when width >= 2 * minCardWidth + 12 => 2,
+      _ => 1,
+    };
+    final infoHeight = 14 + 1.5 * (textScaler.scale(16) + textScaler.scale(12));
+    final cardWidth = (width - 12 * (columns - 1)) / columns;
+    final cardHeight = cardWidth * 5 / 4 + infoHeight;
+    return SliverGridRegularTileLayout(
+      crossAxisCount: columns,
+      mainAxisStride: cardHeight + 24,
+      crossAxisStride: cardWidth + 12,
+      childMainAxisExtent: cardHeight,
+      childCrossAxisExtent: cardWidth,
+      reverseCrossAxis: axisDirectionIsReversed(constraints.crossAxisDirection),
     );
   }
+
+  @override
+  bool shouldRelayout(VideoCardGridDelegate oldDelegate) =>
+      textScaler != oldDelegate.textScaler;
 }

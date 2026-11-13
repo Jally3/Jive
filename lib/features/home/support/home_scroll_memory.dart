@@ -25,9 +25,9 @@ class FeedScrollMemory {
     });
   }
 
-  void savePosition(String key) {
+  void savePosition(String key, {double? offset}) {
     if (_disposed || !scrollController.hasClients) return;
-    _offsets[key] = scrollController.offset;
+    _offsets[key] = offset ?? scrollController.offset;
   }
 
   /// 切换 VOD 分类/来源时丢弃全部记忆（此时应回到顶部）。
@@ -43,7 +43,11 @@ class FeedScrollMemory {
 
   /// 过渡收尾：用户已手动滚动则放弃恢复；否则等下一帧把
   /// [currentKey] 对应的记忆位置恢复回来（帧内 key 可能已再变）。
-  void finishTransition(int epoch, {required String Function() currentKey}) {
+  void finishTransition(
+    int epoch, {
+    required String Function() currentKey,
+    double Function(double)? resolveOffset,
+  }) {
     if (_active != epoch) return;
     if (_userScrolled) {
       _active = null;
@@ -62,7 +66,7 @@ class FeedScrollMemory {
         return;
       }
       final position = scrollController.position;
-      final restoredOffset = offset
+      final restoredOffset = (resolveOffset?.call(offset) ?? offset)
           .clamp(0.0, position.maxScrollExtent)
           .toDouble();
       scrollController.jumpTo(restoredOffset);

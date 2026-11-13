@@ -22,12 +22,27 @@ class AppEmptyView extends StatelessWidget {
     super.key,
     required this.message,
     this.icon = Icons.video_library_outlined,
+    this.title,
+    this.actionLabel,
+    this.onAction,
+    this.alignment = Alignment.center,
   });
   final String message;
   final IconData icon;
+  final String? title;
+  final String? actionLabel;
+  final VoidCallback? onAction;
+  final Alignment alignment;
+
   @override
-  Widget build(BuildContext context) =>
-      _StateContent(icon: icon, message: message);
+  Widget build(BuildContext context) => _StateContent(
+    icon: icon,
+    title: title,
+    message: message,
+    action: actionLabel,
+    onTap: onAction,
+    alignment: alignment,
+  );
 }
 
 class AppErrorView extends StatelessWidget {
@@ -63,15 +78,20 @@ class _StateContent extends StatelessWidget {
     this.onTap,
     this.secondaryAction,
     this.onSecondaryTap,
+    this.title,
+    this.alignment = Alignment.center,
   });
   final IconData icon;
   final String message;
+  final String? title;
+  final Alignment alignment;
   final String? action;
   final VoidCallback? onTap;
   final String? secondaryAction;
   final VoidCallback? onSecondaryTap;
   @override
-  Widget build(BuildContext context) => Center(
+  Widget build(BuildContext context) => Align(
+    alignment: alignment,
     child: SingleChildScrollView(
       padding: EdgeInsets.all(32),
       child: Column(
@@ -79,6 +99,14 @@ class _StateContent extends StatelessWidget {
         children: [
           Icon(icon, size: 48, color: context.appColors.tertiary),
           SizedBox(height: 12),
+          if (title case final title?) ...[
+            Text(
+              title,
+              textAlign: TextAlign.center,
+              style: Theme.of(context).textTheme.titleMedium,
+            ),
+            const SizedBox(height: 4),
+          ],
           Text(
             message,
             textAlign: TextAlign.center,

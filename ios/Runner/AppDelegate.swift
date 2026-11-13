@@ -13,6 +13,11 @@ import UIKit
   func didInitializeImplicitFlutterEngine(_ engineBridge: FlutterImplicitEngineBridge) {
     GeneratedPluginRegistrant.register(with: engineBridge.pluginRegistry)
 
+    let transparencyChannel = FlutterEventChannel(
+      name: "jive/reduce_transparency",
+      binaryMessenger: engineBridge.applicationRegistrar.messenger())
+    transparencyChannel.setStreamHandler(ReduceTransparencyStream())
+
     let deviceChannel = FlutterMethodChannel(
       name: "jive/device_status",
       binaryMessenger: engineBridge.applicationRegistrar.messenger())
@@ -59,5 +64,40 @@ import UIKit
         result(FlutterMethodNotImplemented)
       }
     }
+  }
+}
+
+private final class ReduceTransparencyStream: NSObject, FlutterStreamHandler {
+  private var observer: NSObjectProtocol?
+
+  func onListen(withArguments arguments: Any?, eventSink events: @escaping FlutterEventSink)
+    -> FlutterError?
+  {
+    stopObserving()
+    observer = NotificationCenter.default.addObserver(
+      forName: UIAccessibility.reduceTransparencyStatusDidChangeNotification,
+      object: nil,
+      queue: .main
+    ) { _ in
+      events(UIAccessibility.isReduceTransparencyEnabled)
+    }
+    events(UIAccessibility.isReduceTransparencyEnabled)
+    return nil
+  }
+
+  func onCancel(withArguments arguments: Any?) -> FlutterError? {
+    stopObserving()
+    return nil
+  }
+
+  private func stopObserving() {
+    if let observer {
+      NotificationCenter.default.removeObserver(observer)
+      self.observer = nil
+    }
+  }
+
+  deinit {
+    stopObserving()
   }
 }

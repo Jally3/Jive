@@ -94,12 +94,14 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   setUp(() => SharedPreferences.setMockInitialValues({}));
 
-  Future<void> pumpHome(WidgetTester tester) async {
+  Future<void> pumpHome(WidgetTester tester, {VodSource? source}) async {
     final container = ProviderContainer(
       overrides: [
         vodSourceRegistryProvider.overrideWith(
-          (ref) async =>
-              VodSourceRegistry([_testSource], {'mac_cms_v10': _FakeAdapter()}),
+          (ref) async => VodSourceRegistry(
+            [source ?? _testSource],
+            {'mac_cms_v10': _FakeAdapter()},
+          ),
         ),
       ],
     );
@@ -150,16 +152,28 @@ void main() {
     expect(find.text('正常影片0'), findsOneWidget);
   });
 
-  testWidgets('source without search still shows the product feed row', (
+  testWidgets('source without search keeps the filter sidebar reachable', (
     tester,
   ) async {
-    await pumpHome(tester);
+    await pumpHome(
+      tester,
+      source: VodSource(
+        id: _testSource.id,
+        name: _testSource.name,
+        baseUri: _testSource.baseUri,
+        adapterType: _testSource.adapterType,
+        search: false,
+      ),
+    );
 
-    expect(find.widgetWithText(ChoiceChip, '综合'), findsOneWidget);
-    expect(find.widgetWithText(ChoiceChip, '新片'), findsOneWidget);
-    expect(find.widgetWithText(ChoiceChip, '热门'), findsOneWidget);
-    expect(find.widgetWithText(ChoiceChip, '高分'), findsOneWidget);
     expect(find.widgetWithText(ChoiceChip, '全部'), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('home-filter-button')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    for (final label in ['综合', '新片', '热门', '高分']) {
+      expect(find.widgetWithText(ListTile, label), findsOneWidget);
+    }
+    expect(find.widgetWithText(ListTile, '推荐'), findsNothing);
   });
 
   testWidgets('long-press Jive title toggles the content filter', (

@@ -25,6 +25,9 @@ import 'search_sources_sheet.dart';
 import 'search_mode_preferences.dart';
 import '../../data/vod_source/vod_source_health_service.dart';
 
+double _bottomContentPadding(BuildContext context) =>
+    (MediaQuery.paddingOf(context).bottom + 16).clamp(96.0, double.infinity);
+
 class SearchPage extends ConsumerStatefulWidget {
   /// 外部传入的焦点节点：搜索页在 IndexedStack 中预建但默认隐藏，
   /// 不能用 autofocus（会在启动时抢焦点弹键盘），由 AppShell 在
@@ -937,7 +940,7 @@ class _SearchPageState extends ConsumerState<SearchPage> {
           key: const PageStorageKey('aggregated-search'),
           controller: _aggregateScroll,
           physics: const AlwaysScrollableScrollPhysics(),
-          padding: const EdgeInsets.only(bottom: 96),
+          padding: EdgeInsets.only(bottom: _bottomContentPadding(context)),
           children: [
             Padding(
               padding: const EdgeInsets.symmetric(horizontal: 4),
@@ -1261,7 +1264,8 @@ class _SearchPageState extends ConsumerState<SearchPage> {
                 ? null
                 : VideoCardOverlay(badgeLabel: '新增$added集');
           },
-          bottomPadding: activeState.loading ? 168 : 96,
+          bottomPadding:
+              _bottomContentPadding(context) + (activeState.loading ? 72 : 0),
         ),
       ),
     );
@@ -1280,7 +1284,7 @@ class _SearchIdleView extends ConsumerWidget {
       return AppEmptyView(icon: Icons.search, message: '输入片名开始搜索');
     }
     return ListView(
-      padding: EdgeInsets.fromLTRB(0, 8, 0, 96),
+      padding: EdgeInsets.fromLTRB(0, 8, 0, _bottomContentPadding(context)),
       children: [
         Row(
           children: [

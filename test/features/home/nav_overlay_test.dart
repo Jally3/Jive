@@ -4,7 +4,6 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:jive/app/app.dart';
-import 'package:jive/app/widgets/nav_reflection.dart';
 import 'package:jive/data/catalog/tmdb_catalog_repository.dart';
 import 'package:jive/data/recommendation/recommendation_client.dart';
 import 'package:jive/data/recommendation/recommendation_repository.dart';
@@ -356,79 +355,65 @@ Future<void> _closeChannelsPage(WidgetTester tester) async {
   await tester.pump(const Duration(milliseconds: 350));
 }
 
+Future<void> _toggleFilterSidebar(WidgetTester tester) async {
+  await tester.tap(find.byKey(const ValueKey('home-filter-button')));
+  await pumpNavigationFrames(tester);
+}
+
+Future<void> _selectHomeFeed(WidgetTester tester, String label) async {
+  if (find.byKey(const ValueKey('home-filter-sidebar')).evaluate().isEmpty) {
+    await _toggleFilterSidebar(tester);
+  }
+  await tester.tap(find.widgetWithText(ListTile, label));
+  await pumpNavigationFrames(tester);
+}
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   setUp(() => SharedPreferences.setMockInitialValues({}));
 
-  testWidgets('home scrolling changes the reflection and stopping holds it', (
-    tester,
-  ) async {
-    await _pumpHome(tester);
-    final reflection = find.byKey(const ValueKey('nav-reflection'));
-    expect(reflection, findsOneWidget);
-    Object colors() {
-      final painter =
-          tester.widget<CustomPaint>(reflection).painter!
-              as NavReflectionPainter;
-      return painter.controller.colors;
-    }
+  testWidgets(
+    'filter sidebar switches filters and restores the library selection',
+    (tester) async {
+      await _pumpHome(tester, repository: _ManyNestedCategoryRepository());
+      final findButton = find.byKey(const ValueKey('home-filter-button'));
+      final movie = find.widgetWithText(ChoiceChip, '电影');
+      final leaf = find.widgetWithText(ChoiceChip, '子分类1');
+      expect(findButton.hitTestable(), findsOneWidget);
+      expect(find.text('综合').hitTestable(), findsOneWidget);
+      expect(leaf, findsNothing);
 
-    final initial = colors();
-    _homeScrollState(tester).position.jumpTo(120);
-    await tester.pump();
-    final afterScroll = colors();
-    expect(afterScroll, isNot(initial));
-    await tester.pump(const Duration(seconds: 1));
-    expect(colors(), afterScroll);
+      await tester.tap(movie);
+      await pumpNavigationFrames(tester);
+      await tester.tap(leaf);
+      await pumpNavigationFrames(tester);
+      expect(tester.widget<ChoiceChip>(leaf).selected, isTrue);
 
-    _homeScrollState(tester).position.jumpTo(240);
-    await tester.pump();
-    expect(colors(), isNot(afterScroll));
-    final afterForward = colors();
-    _homeScrollState(tester).position.jumpTo(120);
-    await tester.pump();
-    expect(colors(), isNot(afterForward));
-  });
-
-  testWidgets('home reflection ignores horizontal movement and edge bounce', (
-    tester,
-  ) async {
-    await _pumpHome(tester, repository: _ManyCategoryRepository());
-    final painter =
+      await _selectHomeFeed(tester, '热门');
+      expect(find.byKey(const ValueKey('home-filter-sidebar')), findsOneWidget);
+      final hot = find.widgetWithText(ListTile, '热门');
+      expect(tester.widget<ListTile>(hot).selected, isTrue);
+      await tester.tap(hot);
+      await pumpNavigationFrames(tester);
+      expect(hot.hitTestable(), findsOneWidget);
+      await tester.tap(find.widgetWithText(ChoiceChip, '动漫'));
+      await pumpNavigationFrames(tester);
+      expect(
         tester
-                .widget<CustomPaint>(
-                  find.byKey(const ValueKey('nav-reflection')),
-                )
-                .painter!
-            as NavReflectionPainter;
-    final initial = painter.controller.colors;
-    _rootTabScrollState(tester).position.jumpTo(100);
-    await tester.pump();
-    expect(painter.controller.colors, initial);
+            .widget<ChoiceChip>(find.widgetWithText(ChoiceChip, '动漫'))
+            .selected,
+        isTrue,
+      );
 
-    final context = _homeScrollState(tester).context;
-    for (final (pixels, delta) in [
-      (-30.0, -30.0),
-      (-10.0, 20.0),
-      (1030.0, 30.0),
-    ]) {
-      ScrollUpdateNotification(
-        metrics: FixedScrollMetrics(
-          minScrollExtent: 0,
-          maxScrollExtent: 1000,
-          pixels: pixels,
-          viewportDimension: 600,
-          axisDirection: AxisDirection.down,
-          devicePixelRatio: 1,
-        ),
-        context: context,
-        scrollDelta: delta,
-      ).dispatch(context);
-    }
-    // 底部通知也会触发首页原有分页，等待测试仓库的请求完成。
-    await tester.pump(const Duration(milliseconds: 200));
-    expect(painter.controller.colors, initial);
-  });
+      await _selectHomeFeed(tester, '新片');
+      expect(leaf, findsNothing);
+
+      await _selectHomeFeed(tester, '综合');
+      expect(movie.hitTestable(), findsOneWidget);
+      expect(leaf.hitTestable(), findsOneWidget);
+      expect(tester.widget<ChoiceChip>(leaf).selected, isTrue);
+    },
+  );
 
   testWidgets('home grid extends behind the floating nav bar', (tester) async {
     await _pumpHome(tester);
@@ -496,7 +481,28 @@ void main() {
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 500));
 
-      await tester.tap(find.widgetWithText(ChoiceChip, '猜你喜欢'));
+      await _selectHomeFeed(tester, '推荐');
+      final titleBar = find.byKey(const ValueKey('home-intro-header'));
+      final source = find.byKey(const ValueKey('source-indicator-button'));
+      expect(
+        tester.getRect(titleBar).right - tester.getRect(source).right,
+        closeTo(8, 0.01),
+      );
+      expect(
+        find.descendant(of: titleBar, matching: find.text('推荐')),
+        findsNothing,
+      );
+      final title = find.descendant(
+        of: find.byKey(const ValueKey('home-category-header')),
+        matching: find.text('推荐'),
+      );
+      expect(title, findsOneWidget);
+      await _toggleFilterSidebar(tester);
+      final toggle = find.byKey(const ValueKey('home-filter-button'));
+      expect(find.descendant(of: toggle, matching: title), findsOneWidget);
+      expect(find.byTooltip('展开栏目筛选'), findsOneWidget);
+      expect(find.byType(ChoiceChip), findsNothing);
+      expect(find.byKey(const ValueKey('home-filter-divider')), findsNothing);
       await tester.pump();
       await streamClient.waitUntilListened();
       streamClient.add(
@@ -545,7 +551,7 @@ void main() {
     },
   );
 
-  testWidgets('home uses a compact intro and an explicit channels icon', (
+  testWidgets('home aligns the source arrow with the channels icon', (
     tester,
   ) async {
     await _pumpHome(tester);
@@ -563,208 +569,75 @@ void main() {
     final expandButton = find.byKey(
       const ValueKey('home-category-expand-button'),
     );
-    expect(
-      find.descendant(
-        of: expandButton,
-        matching: find.byIcon(Icons.grid_view_rounded),
-      ),
-      findsOneWidget,
+    final channelsIcon = find.descendant(
+      of: expandButton,
+      matching: find.byIcon(Icons.grid_view_rounded),
+    );
+    expect(find.byTooltip('全部频道'), findsOneWidget);
+    final sourceArrow = find.descendant(
+      of: find.byKey(const ValueKey('source-indicator-button')),
+      matching: find.text('▾'),
     );
     expect(
-      find.byKey(const ValueKey('home-category-panel-expand-button')),
-      findsNothing,
-    );
-  });
-
-  testWidgets('category trailing slot swaps without reserving a blank button', (
-    tester,
-  ) async {
-    await _pumpHome(tester);
-
-    expect(
-      find.byKey(const ValueKey('home-category-expand-button')),
-      findsOneWidget,
+      tester.getRect(sourceArrow).right,
+      closeTo(tester.getRect(channelsIcon).right, 0.01),
     );
     expect(
       find.byKey(const ValueKey('home-category-panel-expand-button')),
       findsNothing,
-    );
-
-    final scrollState = _homeScrollState(tester);
-    scrollState.position.jumpTo(500);
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 200));
-
-    expect(
-      find.byKey(const ValueKey('home-category-expand-button')),
-      findsNothing,
-    );
-    expect(
-      find.byKey(const ValueKey('home-category-panel-expand-button')),
-      findsOneWidget,
-    );
-  });
-
-  testWidgets('collapsed root row shows a transparent primary feed label', (
-    tester,
-  ) async {
-    tester.view.devicePixelRatio = 1;
-    tester.view.physicalSize = const Size(390, 844);
-    addTearDown(tester.view.resetDevicePixelRatio);
-    addTearDown(tester.view.resetPhysicalSize);
-    await _pumpHome(tester, repository: _ManyCategoryRepository());
-
-    final scrollState = _homeScrollState(tester);
-    scrollState.position.jumpTo(500);
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 200));
-
-    final parentContext = find.byKey(
-      const ValueKey('home-category-parent-context'),
-    );
-    expect(parentContext, findsOneWidget);
-    final primaryFeedLabel = find.descendant(
-      of: parentContext,
-      matching: find.text('综合'),
-    );
-    expect(primaryFeedLabel, findsOneWidget);
-    final parentContainer = tester.widget<Container>(parentContext);
-    expect(parentContainer.color, isNull);
-    expect(parentContainer.decoration, isNull);
-    expect(parentContainer.padding, const EdgeInsets.symmetric(horizontal: 8));
-    expect(
-      tester.getSize(parentContext).width,
-      closeTo(tester.getSize(primaryFeedLabel).width + 16, 0.01),
-    );
-
-    final expandButton = find.byKey(
-      const ValueKey('home-category-panel-expand-button'),
-    );
-    final toggleSlot = find.byKey(
-      const ValueKey('home-category-toggle-visible'),
-    );
-    expect(tester.widget(toggleSlot), isA<SizedBox>());
-    expect(tester.getSize(toggleSlot).width, 44);
-    final allChip = find.widgetWithText(ChoiceChip, '全部');
-    expect(
-      tester.getRect(allChip).left,
-      greaterThanOrEqualTo(tester.getRect(parentContext).right),
-    );
-    expect(
-      tester.getRect(allChip).right,
-      lessThanOrEqualTo(tester.getRect(expandButton).left),
-    );
-
-    final rootTabs = find.byKey(
-      const PageStorageKey<String>('home-root-category-tabs-storm'),
-    );
-    final rootTabsState = _rootTabScrollState(tester);
-    rootTabsState.position.jumpTo(rootTabsState.position.maxScrollExtent);
-    await tester.pump();
-    expect(
-      tester.getRect(rootTabs).right,
-      lessThanOrEqualTo(tester.getRect(expandButton).left),
-    );
-  });
-
-  testWidgets('expanded panel separates channel and collapse buttons', (
-    tester,
-  ) async {
-    tester.view.devicePixelRatio = 1;
-    tester.view.physicalSize = const Size(390, 844);
-    addTearDown(tester.view.resetDevicePixelRatio);
-    addTearDown(tester.view.resetPhysicalSize);
-    await _pumpHome(tester, repository: _ManyCategoryRepository());
-
-    final scrollState = _homeScrollState(tester);
-    scrollState.position.jumpTo(500);
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 200));
-    await tester.tap(
-      find.byKey(const ValueKey('home-category-panel-expand-button')),
-    );
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 220));
-
-    final panel = find.byKey(const ValueKey('home-category-expanded-panel'));
-    expect(tester.getSize(panel).height, 93);
-    final channelsButton = find.descendant(
-      of: panel,
-      matching: find.byKey(const ValueKey('home-category-expand-button')),
-    );
-    final collapseButton = find.descendant(
-      of: panel,
-      matching: find.byKey(
-        const ValueKey('home-category-panel-collapse-button'),
-      ),
-    );
-    expect(channelsButton, findsOneWidget);
-    expect(collapseButton, findsOneWidget);
-    expect(
-      tester.getRect(channelsButton).overlaps(tester.getRect(collapseButton)),
-      isFalse,
-    );
-  });
-
-  testWidgets('home exposes all native and curated feeds in a fixed row', (
-    tester,
-  ) async {
-    await _pumpHome(tester);
-
-    expect(find.widgetWithText(ChoiceChip, '综合'), findsOneWidget);
-    expect(find.widgetWithText(ChoiceChip, '新片'), findsOneWidget);
-    expect(find.widgetWithText(ChoiceChip, '热门'), findsOneWidget);
-    expect(find.widgetWithText(ChoiceChip, '高分'), findsOneWidget);
-
-    await tester.tap(find.widgetWithText(ChoiceChip, '热门'));
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 500));
-
-    expect(
-      tester.widget<ChoiceChip>(find.widgetWithText(ChoiceChip, '热门')).selected,
-      isTrue,
     );
   });
 
   testWidgets(
-    'recommendation feed strip scrolls horizontally without truncating labels',
+    'sidebar lists the available feeds and highlights the current one',
     (tester) async {
-      tester.view.physicalSize = const Size(390, 844);
-      tester.view.devicePixelRatio = 1;
-      addTearDown(tester.view.resetPhysicalSize);
-      addTearDown(tester.view.resetDevicePixelRatio);
       await _pumpHome(tester);
-
-      final tabs = find.byKey(
-        const PageStorageKey<String>('home-feed-tabs-storm'),
+      final labelInHeader = find.descendant(
+        of: find.byKey(const ValueKey('home-category-header')),
+        matching: find.text('综合'),
       );
-      expect(tabs, findsOneWidget);
-      expect(tester.widget<ListView>(tabs).scrollDirection, Axis.horizontal);
-      expect(find.widgetWithText(ChoiceChip, '猜你喜欢'), findsOneWidget);
-
-      final scrollable = find.descendant(
-        of: tabs,
-        matching: find.byType(Scrollable),
-      );
-      final before = tester.state<ScrollableState>(scrollable).position.pixels;
-      await tester.drag(tabs, const Offset(-180, 0));
-      await pumpNavigationFrames(tester);
-      final after = tester.state<ScrollableState>(scrollable).position.pixels;
-
-      expect(after, greaterThan(before));
+      expect(labelInHeader, findsOneWidget);
+      await _toggleFilterSidebar(tester);
+      expect(labelInHeader, findsOneWidget);
+      expect(find.byTooltip('收起栏目筛选'), findsOneWidget);
+      for (final label in ['综合', '推荐', '新片', '热门', '高分']) {
+        final tile = tester.widget<ListTile>(
+          find.widgetWithText(ListTile, label),
+        );
+        expect(tile.selected, label == '综合');
+      }
+      await _toggleFilterSidebar(tester);
+      expect(labelInHeader, findsOneWidget);
     },
   );
 
-  testWidgets('category tab rows share the same left edge', (tester) async {
-    await _pumpHome(tester);
+  testWidgets('filter and channels stay reachable while filters scroll', (
+    tester,
+  ) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(280, 844);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPhysicalSize);
+    await _pumpHome(tester, repository: _ManyCategoryRepository());
 
-    final feedTab = find.widgetWithText(ChoiceChip, '综合');
-    final categoryTab = find.widgetWithText(ChoiceChip, '全部');
-
-    expect(
-      tester.getRect(feedTab).left,
-      closeTo(tester.getRect(categoryTab).left, 0.01),
+    final findButton = find.byKey(const ValueKey('home-filter-button'));
+    final channels = find.byKey(const ValueKey('home-category-expand-button'));
+    final divider = find.byKey(const ValueKey('home-filter-divider'));
+    final filters = find.byKey(
+      const PageStorageKey<String>('home-root-category-tabs-storm'),
     );
+    final findOrigin = tester.getTopLeft(findButton);
+    final dividerOrigin = tester.getTopLeft(divider);
+    final channelsOrigin = tester.getTopLeft(channels);
+    final position = _rootTabScrollState(tester).position;
+    await tester.drag(filters, const Offset(-150, 0));
+    await pumpNavigationFrames(tester);
+    expect(position.pixels, greaterThan(0));
+    expect(tester.getTopLeft(findButton), findOrigin);
+    expect(tester.getTopLeft(divider), dividerOrigin);
+    expect(tester.getTopLeft(channels), channelsOrigin);
+    expect(findButton.hitTestable(), findsOneWidget);
+    expect(channels.hitTestable(), findsOneWidget);
   });
 
   testWidgets('curated scope survives feed and VOD source switches', (
@@ -793,8 +666,8 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 500));
 
-    Future<void> selectChip(String label) async {
-      await tester.tap(find.widgetWithText(ChoiceChip, label));
+    Future<void> selectOption(Type type, String label) async {
+      await tester.tap(find.widgetWithText(type, label));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 500));
     }
@@ -803,13 +676,13 @@ void main() {
         .widget<ChoiceChip>(find.widgetWithText(ChoiceChip, label))
         .selected;
 
-    await selectChip('新片');
-    await selectChip('动漫');
-    await selectChip('热门');
+    await _selectHomeFeed(tester, '新片');
+    await selectOption(ChoiceChip, '动漫');
+    await _selectHomeFeed(tester, '热门');
     expect(isSelected('动漫'), isTrue);
 
-    await selectChip('综合');
-    await selectChip('高分');
+    await _selectHomeFeed(tester, '综合');
+    await _selectHomeFeed(tester, '高分');
     expect(isSelected('动漫'), isTrue);
 
     await container
@@ -818,7 +691,13 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 500));
 
-    expect(isSelected('高分'), isTrue);
+    expect(
+      find.descendant(
+        of: find.byKey(const ValueKey('home-category-header')),
+        matching: find.text('高分'),
+      ),
+      findsOneWidget,
+    );
     expect(isSelected('动漫'), isTrue);
   });
 
@@ -829,7 +708,7 @@ void main() {
     final header = find.byKey(const ValueKey('home-category-header'));
     final categoryChip = find.widgetWithText(ChoiceChip, '全部');
     final firstCard = find.byType(VideoCard).first;
-    expect(tester.getSize(header).height, 93);
+    expect(tester.getSize(header).height, 49);
     expect(
       tester.getTopLeft(firstCard).dy - tester.getBottomLeft(header).dy,
       closeTo(8, 0.01),
@@ -838,7 +717,7 @@ void main() {
     final initialGap =
         tester.getTopLeft(firstCard).dy - tester.getBottomLeft(categoryChip).dy;
 
-    scrollState.position.jumpTo(70);
+    scrollState.position.jumpTo(40);
     await tester.pump();
     final scrollingGap =
         tester.getTopLeft(firstCard).dy - tester.getBottomLeft(categoryChip).dy;
@@ -872,14 +751,15 @@ void main() {
     tester,
   ) async {
     await _pumpHome(tester);
-    void selectFeed(String label) => tester
-        .widget<ChoiceChip>(find.widgetWithText(ChoiceChip, label))
-        .onSelected!(true);
     var scrollState = _homeScrollState(tester);
     scrollState.position.jumpTo(900);
     await tester.pump();
 
-    selectFeed('新片');
+    await _toggleFilterSidebar(tester);
+    final libraryOffset = scrollState.position.pixels;
+    expect(libraryOffset, greaterThan(0));
+
+    await _selectHomeFeed(tester, '新片');
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 500));
     scrollState = _homeScrollState(tester);
@@ -888,12 +768,15 @@ void main() {
     scrollState.position.jumpTo(latestOffset);
     await tester.pump();
 
-    selectFeed('综合');
+    await _selectHomeFeed(tester, '综合');
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 500));
-    expect(_homeScrollState(tester).position.pixels, closeTo(900, 0.01));
+    expect(
+      _homeScrollState(tester).position.pixels,
+      closeTo(libraryOffset, 0.01),
+    );
 
-    selectFeed('新片');
+    await _selectHomeFeed(tester, '新片');
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 500));
     expect(
@@ -907,11 +790,7 @@ void main() {
   ) async {
     await _pumpHome(tester, repository: _SlowCuratedSearchRepository());
 
-    tester
-        .widget<ChoiceChip>(find.widgetWithText(ChoiceChip, '新片'))
-        .onSelected!(true);
-    await tester.pump();
-    await tester.pump();
+    await _selectHomeFeed(tester, '新片');
     final loadingScroll = _homeScrollState(tester);
     await tester.drag(
       find.byWidget(loadingScroll.widget),
@@ -987,115 +866,136 @@ void main() {
       const PageStorageKey<String>('home-child-category-tabs-storm-100'),
     );
     expect(childTabs, findsOneWidget);
-    await tester.drag(childTabs, const Offset(-500, 0));
+    final scrollable = find.descendant(
+      of: childTabs,
+      matching: find.byType(Scrollable),
+    );
+    final position = tester.state<ScrollableState>(scrollable).position;
+    expect(position.maxScrollExtent, greaterThan(0));
+    position.jumpTo(position.maxScrollExtent);
     await tester.pump();
-    await tester.tap(find.widgetWithText(ChoiceChip, '子分类5'));
+    final target = find.widgetWithText(ChoiceChip, '子分类11');
+    expect(target.hitTestable(), findsOneWidget);
+    await tester.tap(target);
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 500));
-    expect(
-      tester.widget<ChoiceChip>(find.widgetWithText(ChoiceChip, '电影')).selected,
-      isTrue,
-    );
-    expect(
-      tester
-          .widget<ChoiceChip>(find.widgetWithText(ChoiceChip, '子分类5'))
-          .selected,
-      isTrue,
-    );
+    expect(childTabs, findsOneWidget);
+    expect(tester.widget<ChoiceChip>(target).selected, isTrue);
+    expect(target.hitTestable(), findsOneWidget);
   });
 
-  testWidgets('scrolling keeps only the leaf row pinned', (tester) async {
-    tester.view.devicePixelRatio = 1;
-    tester.view.physicalSize = const Size(390, 844);
-    addTearDown(tester.view.resetDevicePixelRatio);
-    addTearDown(tester.view.resetPhysicalSize);
+  testWidgets('vertical browsing collapses and restores the child filters', (
+    tester,
+  ) async {
     await _pumpHome(tester, repository: _ManyNestedCategoryRepository());
+    final root = find.widgetWithText(ChoiceChip, '电影');
+    final leaf = find.widgetWithText(ChoiceChip, '子分类0');
+    final path = find.widgetWithText(ChoiceChip, '电影-子分类0');
+    await tester.tap(root);
+    await pumpNavigationFrames(tester);
+    expect(leaf, findsOneWidget);
 
-    await tester.tap(find.widgetWithText(ChoiceChip, '电影'));
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 300));
-
-    final scrollState = _homeScrollState(tester);
-    scrollState.position.jumpTo(500);
-    await tester.pump();
-    await tester.pump();
-
-    final leafTop = tester
-        .getTopLeft(find.widgetWithText(ChoiceChip, '子分类0'))
-        .dy;
-    final feedBottom = tester
-        .getBottomLeft(find.widgetWithText(ChoiceChip, '综合'))
-        .dy;
-    expect(leafTop, greaterThanOrEqualTo(0));
-    expect(feedBottom, lessThanOrEqualTo(leafTop));
-    final parentContext = find.byKey(
-      const ValueKey('home-category-parent-context'),
-    );
-    expect(parentContext, findsOneWidget);
+    Finder grid() => find.byWidget(_homeScrollState(tester).widget);
+    await tester.drag(grid(), const Offset(0, -320));
+    await pumpNavigationFrames(tester);
+    expect(leaf, findsNothing);
+    expect(path.hitTestable(), findsOneWidget);
+    expect(tester.widget<ChoiceChip>(path).selected, isTrue);
     expect(
-      find.descendant(of: parentContext, matching: find.text('电影')),
+      find.byKey(const ValueKey('home-filter-button')).hitTestable(),
       findsOneWidget,
     );
-    expect(
-      find.descendant(of: parentContext, matching: find.byType(TextButton)),
-      findsNothing,
-    );
-    expect(
-      find.descendant(
-        of: parentContext,
-        matching: find.byIcon(Icons.arrow_drop_down_rounded),
-      ),
-      findsNothing,
-    );
-    expect(
-      find.byKey(const ValueKey('home-category-panel-expand-button')),
-      findsOneWidget,
-    );
+
+    await tester.drag(grid(), const Offset(0, 160));
+    await pumpNavigationFrames(tester);
+    expect(tester.widget<ChoiceChip>(leaf).selected, isTrue);
+    expect(path, findsNothing);
+    expect(root.hitTestable(), findsOneWidget);
+
+    await tester.tap(root);
+    await pumpNavigationFrames(tester);
+    await tester.drag(grid(), const Offset(0, -240));
+    await pumpNavigationFrames(tester);
+    await tester.drag(grid(), const Offset(0, 120));
+    await pumpNavigationFrames(tester);
+    expect(leaf, findsNothing);
   });
 
-  testWidgets('pinned category row expands as an overlay without moving grid', (
+  testWidgets('inline filters resize the grid below the full-width header', (
     tester,
   ) async {
     tester.view.devicePixelRatio = 1;
     tester.view.physicalSize = const Size(390, 844);
     addTearDown(tester.view.resetDevicePixelRatio);
     addTearDown(tester.view.resetPhysicalSize);
-    await _pumpHome(tester, repository: _ManyNestedCategoryRepository());
+    await _pumpHome(tester);
+    final header = find.byKey(const ValueKey('home-category-header'));
+    final sidebar = find.byKey(const ValueKey('home-filter-sidebar'));
+    final card = find.byType(VideoCard).first;
+    final originalWidth = tester.getSize(card).width;
+    final originalHeader = tester.getRect(header);
 
-    await tester.tap(find.widgetWithText(ChoiceChip, '电影'));
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 300));
-    final scrollState = _homeScrollState(tester);
-    scrollState.position.jumpTo(500);
-    await tester.pump();
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 200));
-    final offset = scrollState.position.pixels;
+    await _toggleFilterSidebar(tester);
 
-    await tester.tap(
-      find.byKey(const ValueKey('home-category-panel-expand-button')),
-    );
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 220));
-
+    expect(tester.getRect(header), originalHeader);
     expect(
-      find.byKey(const ValueKey('home-category-expanded-panel')),
-      findsOneWidget,
+      tester.getTopLeft(sidebar).dy,
+      greaterThanOrEqualTo(originalHeader.bottom),
     );
-    expect(
-      find.byKey(const ValueKey('home-category-panel-barrier')),
-      findsOneWidget,
-    );
-    expect(scrollState.position.pixels, closeTo(offset, 0.01));
+    expect(tester.getSize(sidebar).width, 56);
+    expect(tester.widget<Material>(sidebar).shape, isNull);
+    expect(find.byIcon(Icons.keyboard_arrow_up_rounded), findsOneWidget);
+    expect(tester.getRect(sidebar).right, lessThan(tester.getRect(card).left));
+    expect(tester.getSize(card).width, lessThan(originalWidth));
+    expect(card.hitTestable(), findsOneWidget);
 
-    await tester.tap(find.byKey(const ValueKey('home-category-panel-barrier')));
+    await _toggleFilterSidebar(tester);
+    expect(sidebar, findsNothing);
+    expect(find.byIcon(Icons.keyboard_arrow_down_rounded), findsOneWidget);
+    expect(tester.getSize(card).width, originalWidth);
+  });
+
+  testWidgets(
+    'a narrow phone shows one readable film column with filters open',
+    (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(280, 650);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(tester.view.resetPhysicalSize);
+      await _pumpHome(tester);
+
+      final cards = find.byType(VideoCard);
+      expect(
+        tester.getTopLeft(cards.at(1)).dx,
+        greaterThan(tester.getTopLeft(cards.first).dx),
+      );
+      await _toggleFilterSidebar(tester);
+      expect(
+        tester.getTopLeft(cards.at(1)).dx,
+        tester.getTopLeft(cards.first).dx,
+      );
+      expect(tester.getSize(cards.first).width, greaterThanOrEqualTo(100));
+      expect(find.widgetWithText(ListTile, '综合').hitTestable(), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets('toggling filters at depth keeps the same films in view', (
+    tester,
+  ) async {
+    await _pumpHome(tester);
+    final position = _homeScrollState(tester).position;
+    position.jumpTo(900);
     await tester.pump();
-    await tester.pump(const Duration(milliseconds: 220));
-    expect(
-      find.byKey(const ValueKey('home-category-expanded-panel')),
-      findsNothing,
-    );
-    expect(scrollState.position.pixels, closeTo(offset, 0.01));
+    final card = find.byType(VideoCard).hitTestable().first;
+    final video = tester.widget<VideoCard>(card).video;
+    final original = find.byKey(ValueKey('video-${video.globalId}'));
+
+    await _toggleFilterSidebar(tester);
+    expect(original.hitTestable(), findsOneWidget);
+    await _toggleFilterSidebar(tester);
+    expect(original.hitTestable(), findsOneWidget);
+    expect(position.pixels, closeTo(900, 1));
   });
 
   testWidgets('expand button opens the all-channels page', (tester) async {
@@ -1132,16 +1032,16 @@ void main() {
     await tester.pump(const Duration(milliseconds: 500));
 
     expect(find.byKey(const ValueKey('category-channels-page')), findsNothing);
-    // 选中后根分类保持简洁标签，子分类在独立横滑行中呈现。
+    // 从全部频道选择后，首页在一行显示选中的分类路径。
     final chip = tester.widget<ChoiceChip>(
-      find.widgetWithText(ChoiceChip, '电影'),
+      find.widgetWithText(ChoiceChip, '电影-子分类5'),
     );
     expect(chip.selected, isTrue);
     expect(
       find.byKey(
         const PageStorageKey<String>('home-child-category-tabs-storm-100'),
       ),
-      findsOneWidget,
+      findsNothing,
     );
   });
 

@@ -11,8 +11,7 @@ lib/
     ├── app.dart                       # 根组件 JiveApp 与 AppShell：主题、启动闸门、三页导航、首页有效滚动距离转发、下载生命周期及追更前台检查
     ├── theme.dart                     # 「夜幕影院 / 暖昼」双主题：AppPalette 与 ThemeData
     └── widgets/
-        ├── floating_nav_bar.dart      # 悬浮玻璃导航：三个 Tab、追更红点、随机反光、呼吸背光和抛球动效的触发与生命周期
-        ├── nav_reflection.dart        # 导航反光：受控随机配色、400ms 切换过渡、每 240dp 滚动换色、上沿柔光、全环绕彩色边框与动态模糊弥散背光绘制
+        ├── floating_nav_bar.dart      # 悬浮磨砂导航：三个 Tab、追更红点、无障碍实色背景和切换动效
         └── nav_tab_shatter.dart       # 导航抛球：飞行轨迹、彩色碎片、图标回弹时间轴和日夜配色绘制
 ```
 
@@ -222,7 +221,7 @@ lib/features/
 │   ├── home_page.dart                 # 首页壳：控制器装配、Feed/分类选中状态、跨源查找与不可用流程、我的频道管理
 │   ├── category_channels_page.dart    # 「全部频道」全屏页：我的频道自适应网格（手机 4 列、平板 5–8 列）、编辑模式增删与拖拽排序、全部分类分组
 │   ├── widgets/
-│   │   ├── home_category_header.dart   # 固定分类栏：Feed tab 行、TMDB 范围/VOD 两级分类行、子分类行与钉住 HeaderDelegate
+│   │   ├── home_category_header.dart   # 固定分类栏：内嵌筛选侧栏入口、横滑筛选项、按需展开的子分类行与钉住 HeaderDelegate
 │   │   ├── home_recommended_body.dart  # 推荐流 body：状态视图、匹配进度横幅、加载更多控制与不可用候选列表
 │   │   ├── home_curated_body.dart      # 策展榜单 body：状态视图、匹配摘要、失败重试与继续加载
 │   │   ├── home_state_scroll_view.dart # 各 Feed 空/加载/错误状态容器：与网格共享 header slivers 和滚动控制器

@@ -32,7 +32,9 @@ class ContinueWatchingSection extends ConsumerWidget {
             ref.watch(watchHistoryProvider).value ?? [],
           );
     return AnimatedSize(
-      duration: Duration(milliseconds: 200),
+      duration: MediaQuery.disableAnimationsOf(context)
+          ? Duration.zero
+          : const Duration(milliseconds: 200),
       curve: Curves.easeOutCubic,
       alignment: Alignment.topCenter,
       child: record == null
@@ -52,94 +54,110 @@ class _ContinueWatchingBar extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    return FocusableActionDetector(
-      actions: {
-        ActivateIntent: CallbackAction<ActivateIntent>(
-          onInvoke: (_) {
-            resumeWatchRecord(context: context, ref: ref, record: record);
-            return null;
-          },
+    void resume() =>
+        resumeWatchRecord(context: context, ref: ref, record: record);
+
+    return Material(
+      color: context.appColors.surface,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(12),
+        side: BorderSide(
+          color: context.appColors.divider.withValues(alpha: 0.8),
         ),
-      },
-      child: Semantics(
-        button: true,
-        label: '继续观看 ${record.video.title}',
-        child: Material(
-          color: context.appColors.surface,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(12),
-            side: BorderSide(
-              color: context.appColors.divider.withValues(alpha: 0.8),
-            ),
-          ),
-          child: InkWell(
-            key: ValueKey('continue-watching-bar'),
-            borderRadius: BorderRadius.circular(12),
-            onTap: () =>
-                resumeWatchRecord(context: context, ref: ref, record: record),
-            child: ConstrainedBox(
-              constraints: BoxConstraints(minHeight: 60),
-              child: Row(
-                children: [
-                  SizedBox(width: 4),
-                  _Poster(url: record.video.posterUrl),
-                  SizedBox(width: 10),
-                  Expanded(
-                    child: Padding(
-                      padding: EdgeInsets.symmetric(vertical: 6),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        mainAxisSize: MainAxisSize.min,
+      ),
+      child: Row(
+        children: [
+          Expanded(
+            child: Semantics(
+              button: true,
+              label: '继续观看 ${record.video.title}',
+              child: InkWell(
+                key: const ValueKey('continue-watching-bar'),
+                borderRadius: BorderRadius.circular(12),
+                onTap: resume,
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(minHeight: 60),
+                  child: Row(
+                    children: [
+                      const SizedBox(width: 4),
+                      Stack(
+                        alignment: Alignment.center,
                         children: [
-                          Text(
-                            record.video.title,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              fontSize: 14,
-                              height: 1.3,
-                              fontWeight: FontWeight.w600,
+                          _Poster(url: record.video.posterUrl),
+                          const DecoratedBox(
+                            decoration: BoxDecoration(
+                              color: Colors.black54,
+                              shape: BoxShape.circle,
                             ),
-                          ),
-                          SizedBox(height: 2),
-                          Text(
-                            record.resumeLabel,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              color: context.appColors.secondary,
-                              fontSize: 12,
-                              height: 1.3,
-                            ),
-                          ),
-                          SizedBox(height: 4),
-                          ClipRRect(
-                            borderRadius: BorderRadius.circular(1),
-                            child: LinearProgressIndicator(
-                              value: record.progress.clamp(0.0, 1.0),
-                              minHeight: 3,
-                              backgroundColor: context.appColors.divider,
-                              color: context.appColors.accent,
+                            child: Padding(
+                              padding: EdgeInsets.all(3),
+                              child: Icon(
+                                Icons.play_arrow,
+                                size: 18,
+                                color: Colors.white,
+                              ),
                             ),
                           ),
                         ],
                       ),
-                    ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(vertical: 6),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Text(
+                                record.video.title,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: 14,
+                                  height: 1.3,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                              SizedBox(height: 2),
+                              Text(
+                                record.resumeLabel,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  color: context.appColors.secondary,
+                                  fontSize: 12,
+                                  height: 1.3,
+                                ),
+                              ),
+                              SizedBox(height: 4),
+                              ClipRRect(
+                                borderRadius: BorderRadius.circular(1),
+                                child: LinearProgressIndicator(
+                                  value: record.progress.clamp(0.0, 1.0),
+                                  minHeight: 3,
+                                  backgroundColor: context.appColors.divider,
+                                  color: context.appColors.accent,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ],
                   ),
-                  IconButton(
-                    key: ValueKey('continue-watching-dismiss'),
-                    tooltip: '关闭',
-                    visualDensity: VisualDensity.compact,
-                    onPressed: () => ref
-                        .read(continueWatchingSessionHiddenProvider.notifier)
-                        .hide(),
-                    icon: Icon(Icons.close, size: 18),
-                  ),
-                ],
+                ),
               ),
             ),
           ),
-        ),
+          IconButton(
+            key: const ValueKey('continue-watching-dismiss'),
+            tooltip: '隐藏继续观看',
+            constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
+            onPressed: () =>
+                ref.read(continueWatchingSessionHiddenProvider.notifier).hide(),
+            icon: const Icon(Icons.close, size: 18),
+          ),
+        ],
       ),
     );
   }

@@ -157,12 +157,10 @@ class AppShell extends ConsumerStatefulWidget {
 
 class _AppShellState extends ConsumerState<AppShell> {
   var index = 0;
-  var profileRevision = 0;
   var _updateCheckStarted = false;
   late final List<Widget?> pages;
   final _searchFocusNode = FocusNode();
   final _homeActive = ValueNotifier<bool>(true);
-  final _homeScrollDistance = ValueNotifier<double>(0);
   ProviderSubscription<SearchLaunchRequest?>? _searchLaunchSubscription;
 
   @override
@@ -215,14 +213,13 @@ class _AppShellState extends ConsumerState<AppShell> {
     _searchLaunchSubscription?.close();
     _searchFocusNode.dispose();
     _homeActive.dispose();
-    _homeScrollDistance.dispose();
     super.dispose();
   }
 
   Widget _createPage(int value) => switch (value) {
     0 => HomePage(active: _homeActive),
     1 => SearchPage(focusNode: _searchFocusNode),
-    2 => ProfilePage(key: ValueKey(profileRevision)),
+    2 => ProfilePage(onBrowse: () => _onSelect(0)),
     _ => SizedBox.shrink(),
   };
 
@@ -230,12 +227,7 @@ class _AppShellState extends ConsumerState<AppShell> {
     _homeActive.value = value == 0;
     setState(() {
       index = value;
-      if (value == 2) {
-        profileRevision++;
-        pages[value] = ProfilePage(key: ValueKey(profileRevision));
-      } else {
-        pages[value] ??= _createPage(value);
-      }
+      pages[value] ??= _createPage(value);
       if (value == 1) {
         // 等 tab 切换动画结束再弹键盘，避免键盘动画与首帧绘制抢资源。
         Future.delayed(Duration(milliseconds: 300), () {
@@ -245,44 +237,18 @@ class _AppShellState extends ConsumerState<AppShell> {
     });
   }
 
-  bool _onHomeScroll(ScrollUpdateNotification notification) {
-    if (index != 0 ||
-        notification.depth != 0 ||
-        notification.metrics.axis != Axis.vertical) {
-      return false;
-    }
-    final delta = notification.scrollDelta;
-    if (delta == null || !delta.isFinite) return false;
-    final metrics = notification.metrics;
-    // 只计算有效内容位移，过滤越界回弹，也覆盖惯性和程序化滚动。
-    final current = metrics.pixels.clamp(
-      metrics.minScrollExtent,
-      metrics.maxScrollExtent,
-    );
-    final previous = (metrics.pixels - delta).clamp(
-      metrics.minScrollExtent,
-      metrics.maxScrollExtent,
-    );
-    final distance = (current - previous).abs();
-    if (distance > 0) _homeScrollDistance.value += distance;
-    return false;
-  }
-
   @override
   Widget build(BuildContext context) {
     final isTablet = MediaQuery.sizeOf(context).shortestSide >= 600;
     final scaffold = Scaffold(
       extendBody: true,
-      body: NotificationListener<ScrollUpdateNotification>(
-        onNotification: _onHomeScroll,
-        child: IndexedStack(
-          index: index,
-          children: List.generate(
-            3,
-            (value) => TickerMode(
-              enabled: index == value,
-              child: pages[value] ?? const SizedBox.shrink(),
-            ),
+      body: IndexedStack(
+        index: index,
+        children: List.generate(
+          3,
+          (value) => TickerMode(
+            enabled: index == value,
+            child: pages[value] ?? const SizedBox.shrink(),
           ),
         ),
       ),
@@ -307,7 +273,6 @@ class _AppShellState extends ConsumerState<AppShell> {
                     onSelect: _onSelect,
                     showUpdateDot:
                         ref.watch(unreadFollowUpdateCountProvider) > 0,
-                    scrollDistance: _homeScrollDistance,
                   ),
                 ),
               ),

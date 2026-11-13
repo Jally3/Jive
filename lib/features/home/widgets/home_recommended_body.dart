@@ -9,7 +9,7 @@ import 'recommendation_unavailable_section.dart';
 import '../controllers/recommended_feed_controller.dart';
 import 'home_state_scroll_view.dart';
 
-/// 首页「猜你喜欢」推荐流：状态视图、匹配进度横幅、加载更多控制与
+/// 首页「推荐」推荐流：状态视图、匹配进度横幅、加载更多控制与
 /// 不可用候选列表。控制器与回调由首页持有。
 class HomeRecommendedBody extends StatelessWidget {
   const HomeRecommendedBody({
@@ -17,6 +17,8 @@ class HomeRecommendedBody extends StatelessWidget {
     required this.controller,
     required this.source,
     required this.headerSlivers,
+    this.gridKey,
+    this.sidebarWidth = 0,
     required this.scrollController,
     required this.showBackToTop,
     required this.searchingIds,
@@ -28,6 +30,8 @@ class HomeRecommendedBody extends StatelessWidget {
   final RecommendedFeedController controller;
   final VodSource source;
   final List<Widget> headerSlivers;
+  final Key? gridKey;
+  final double sidebarWidth;
   final ScrollController scrollController;
   final ValueNotifier<bool> showBackToTop;
 
@@ -43,6 +47,7 @@ class HomeRecommendedBody extends StatelessWidget {
     if (c.items.isEmpty && c.slots.isEmpty && c.loading) {
       return homeStateScrollView(
         headerSlivers: headerSlivers,
+        sidebarWidth: sidebarWidth,
         controller: scrollController,
         state: AppLoadingView(
           label: c.generating
@@ -54,6 +59,7 @@ class HomeRecommendedBody extends StatelessWidget {
     if (c.coldStart) {
       return homeStateScrollView(
         headerSlivers: headerSlivers,
+        sidebarWidth: sidebarWidth,
         controller: scrollController,
         state: const AppEmptyView(message: '看过或收藏几部影片后，这里会出现更懂你的推荐。'),
       );
@@ -61,6 +67,7 @@ class HomeRecommendedBody extends StatelessWidget {
     if (c.items.isEmpty && c.unavailableSlots.isEmpty && c.error != null) {
       return homeStateScrollView(
         headerSlivers: headerSlivers,
+        sidebarWidth: sidebarWidth,
         controller: scrollController,
         state: AppErrorView(
           message: c.error!,
@@ -73,6 +80,7 @@ class HomeRecommendedBody extends StatelessWidget {
     if (c.items.isEmpty && c.unavailableSlots.isEmpty && !c.loading) {
       return homeStateScrollView(
         headerSlivers: headerSlivers,
+        sidebarWidth: sidebarWidth,
         controller: scrollController,
         state: AppEmptyView(message: '当前来源暂未找到可播放的推荐内容'),
       );
@@ -90,13 +98,15 @@ class HomeRecommendedBody extends StatelessWidget {
         onRefresh: onRefresh,
         child: VideoGrid(
           videos: c.items,
+          gridKey: gridKey,
+          sidebarWidth: sidebarWidth,
           onTap: onOpen,
           topPadding: 8,
-          bottomPadding: 96,
+          bottomPadding: MediaQuery.paddingOf(context).bottom + 16,
           controller: scrollController,
           physics: const AlwaysScrollableScrollPhysics(),
-          headerSlivers: [
-            ...headerSlivers,
+          headerSlivers: headerSlivers,
+          contentSlivers: [
             if (c.matching && !c.loadingMore)
               SliverToBoxAdapter(child: _matchingProgress(context, c)),
           ],
@@ -203,7 +213,7 @@ class HomeRecommendedBody extends StatelessWidget {
               child: CircularProgressIndicator(strokeWidth: 2),
             ),
             SizedBox(width: 10),
-            Text('正在获取下一页推荐…'),
+            Flexible(child: Text('正在获取下一页推荐…')),
           ],
         ),
       );
@@ -221,7 +231,7 @@ class HomeRecommendedBody extends StatelessWidget {
               child: CircularProgressIndicator(strokeWidth: 2),
             ),
             SizedBox(width: 10),
-            Text('正在当前来源匹配新推荐…'),
+            Flexible(child: Text('正在当前来源匹配新推荐…')),
           ],
         ),
       );

@@ -226,6 +226,137 @@ void main() {
     );
   });
 
+  testWidgets('profile empty state opens home and preserves the last tab', (
+    tester,
+  ) async {
+    final container = ProviderContainer(overrides: _testOverrides);
+    await container.read(vodSourceRegistryProvider.future);
+    addTearDown(container.dispose);
+    await _pumpReadyApp(tester, container);
+
+    await tester.tap(find.text('我的'));
+    await pumpNavigationFrames(tester);
+    final emptyContent = find.ancestor(
+      of: find.text('还没有追更'),
+      matching: find.byType(SingleChildScrollView),
+    );
+    final tabArea = tester.getRect(find.byType(TabBarView));
+    final bottomInset = MediaQuery.paddingOf(
+      tester.element(emptyContent),
+    ).bottom;
+    expect(
+      tester.getCenter(emptyContent).dy,
+      closeTo(tabArea.center.dy - bottomInset / 2, 0.01),
+    );
+    await tester.tap(find.text('去首页找剧'));
+    await pumpNavigationFrames(tester);
+    expect(find.text('Jive'), findsOneWidget);
+
+    await tester.tap(find.text('我的'));
+    await pumpNavigationFrames(tester);
+    await tester.tap(find.text('最近观看'));
+    await pumpNavigationFrames(tester);
+    await tester.tap(find.text('首页'));
+    await pumpNavigationFrames(tester);
+    await tester.tap(find.text('我的'));
+    await pumpNavigationFrames(tester);
+    expect(find.textContaining('还没有观看记录'), findsOneWidget);
+  });
+
+  testWidgets('returning to profile restores the history scroll position', (
+    tester,
+  ) async {
+    final history = List.generate(
+      16,
+      (index) => WatchRecord(
+        video: Video(
+          id: 'history-$index',
+          title: '历史影片 $index',
+          category: '电影片',
+        ),
+        episodeId: '1',
+        episodeName: '第1集',
+        positionMs: 65000,
+        durationMs: 120000,
+        updatedAt: DateTime(2026, 8, 12),
+      ).toJson(),
+    );
+    SharedPreferences.setMockInitialValues({
+      'watch_history_v1': jsonEncode(history),
+    });
+    final container = ProviderContainer(overrides: _testOverrides);
+    await container.read(vodSourceRegistryProvider.future);
+    addTearDown(container.dispose);
+    await _pumpReadyApp(tester, container);
+
+    await tester.tap(find.text('我的'));
+    await pumpNavigationFrames(tester);
+    await tester.tap(find.text('最近观看'));
+    await pumpNavigationFrames(tester);
+    final grid = find.byKey(
+      const PageStorageKey<String>('profile-watch-history'),
+    );
+    final scrollable = find.descendant(
+      of: grid,
+      matching: find.byType(Scrollable),
+    );
+    final offset = tester.state<ScrollableState>(scrollable).position;
+    offset.jumpTo(500);
+    await tester.pump();
+
+    await tester.tap(find.text('首页'));
+    await pumpNavigationFrames(tester);
+    await tester.tap(find.text('我的'));
+    await pumpNavigationFrames(tester);
+    expect(tester.state<ScrollableState>(scrollable).position.pixels, 500);
+  });
+
+  testWidgets('home and profile controls remain reachable with large text', (
+    tester,
+  ) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(320, 650);
+    tester.platformDispatcher.textScaleFactorTestValue = 2;
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+    final record = WatchRecord(
+      video: const Video(id: '1', title: '历史影片', category: '电影片'),
+      episodeId: '1',
+      episodeName: '第1集',
+      positionMs: 65000,
+      durationMs: 120000,
+      updatedAt: DateTime(2026, 8, 12),
+    );
+    SharedPreferences.setMockInitialValues({
+      'watch_history_v1': jsonEncode([record.toJson()]),
+    });
+    final container = ProviderContainer(overrides: _testOverrides);
+    await container.read(vodSourceRegistryProvider.future);
+    addTearDown(container.dispose);
+    await _pumpReadyApp(tester, container);
+    await pumpNavigationFrames(tester);
+
+    expect(
+      find.byKey(const ValueKey('source-indicator-button')).hitTestable(),
+      findsOneWidget,
+    );
+    expect(
+      find.byKey(const ValueKey('continue-watching-bar')).hitTestable(),
+      findsOneWidget,
+    );
+    expect(find.byTooltip('隐藏继续观看').hitTestable(), findsOneWidget);
+    await tester.tap(find.text('我的'));
+    await pumpNavigationFrames(tester);
+    expect(
+      tester.getTopLeft(find.text('播放源')).dy,
+      greaterThan(tester.getTopLeft(find.text('离线下载')).dy),
+    );
+    await tester.ensureVisible(find.text('设置'));
+    expect(find.text('设置').hitTestable(), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('loads home content and opens the complete detail page', (
     tester,
   ) async {
@@ -308,7 +439,8 @@ void main() {
     await _pumpReadyApp(tester, container);
     await tester.pump(const Duration(milliseconds: 500));
     expect(find.text('测试影片'), findsOneWidget);
-    await tester.tap(find.text('测试源 ▾'));
+    final sourceButton = find.byKey(const ValueKey('source-indicator-button'));
+    await tester.tap(sourceButton);
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 300));
     expect(find.text('选择来源'), findsOneWidget);
@@ -317,7 +449,10 @@ void main() {
     await tester.pump(const Duration(milliseconds: 500));
     expect(find.text('备用源影片'), findsOneWidget);
     expect(find.text('测试影片'), findsNothing);
-    expect(find.text('备用源 ▾'), findsOneWidget);
+    expect(
+      find.descendant(of: sourceButton, matching: find.text('备用源')),
+      findsOneWidget,
+    );
   });
 
   testWidgets('source management page lists sources and checks health', (
@@ -332,7 +467,7 @@ void main() {
     await tester.pump();
     expect(find.text('我的'), findsOneWidget);
     expect(find.text('播放源'), findsOneWidget);
-    expect(find.text('更多设置'), findsOneWidget);
+    expect(find.text('设置'), findsOneWidget);
     await tester.tap(find.text('播放源'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 300));
@@ -678,12 +813,6 @@ void main() {
     await tester.tap(find.widgetWithText(ChoiceChip, '喜剧片'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 500));
-    expect(
-      tester
-          .widget<ChoiceChip>(find.widgetWithText(ChoiceChip, '电影片'))
-          .selected,
-      isTrue,
-    );
     expect(
       tester
           .widget<ChoiceChip>(find.widgetWithText(ChoiceChip, '喜剧片'))

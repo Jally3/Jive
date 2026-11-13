@@ -1,10 +1,11 @@
+import 'dart:async';
 import 'dart:ui';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../theme.dart';
-import 'nav_reflection.dart';
 import 'nav_tab_shatter.dart';
 
 typedef _TabImpact = ({int target, NavTabShatter motion});
@@ -15,13 +16,11 @@ class FloatingNavBar extends StatefulWidget {
     required this.selectedIndex,
     required this.onSelect,
     required this.showUpdateDot,
-    required this.scrollDistance,
   });
 
   final int selectedIndex;
   final ValueChanged<int> onSelect;
   final bool showUpdateDot;
-  final ValueListenable<double> scrollDistance;
 
   @override
   State<FloatingNavBar> createState() => _FloatingNavBarState();
@@ -35,8 +34,8 @@ class _FloatingNavBarState extends State<FloatingNavBar>
     (Icons.person_outline, Icons.person, '我的'),
   ];
 
-  late final NavReflectionController _reflection;
-  late final AnimationController _breath;
+  StreamSubscription<dynamic>? _transparencyChanges;
+  bool _reduceTransparency = false;
   late final AnimationController _impactClock;
   final _impact = ValueNotifier<_TabImpact?>(null);
   final _barKey = GlobalKey();
@@ -46,18 +45,20 @@ class _FloatingNavBarState extends State<FloatingNavBar>
   ({Size size, TextScaler textScaler, TextDirection direction})? _iconLayout;
   bool _iconRefreshScheduled = false;
   int? _pendingImpactTarget;
-  late double _lastDistance;
   bool _motionEnabled = false;
   bool _foreground = true;
 
   @override
   void initState() {
     super.initState();
-    _reflection = NavReflectionController(vsync: this);
-    _breath = AnimationController(
-      vsync: this,
-      duration: const Duration(milliseconds: 1800),
-    );
+    if (!kIsWeb && defaultTargetPlatform == TargetPlatform.iOS) {
+      const channel = EventChannel('jive/reduce_transparency');
+      _transparencyChanges = channel.receiveBroadcastStream().listen((value) {
+        if (mounted && value is bool && value != _reduceTransparency) {
+          setState(() => _reduceTransparency = value);
+        }
+      });
+    }
     _impactClock = AnimationController(vsync: this)
       ..addStatusListener((status) {
         if (status == AnimationStatus.completed) _impact.value = null;
@@ -65,22 +66,12 @@ class _FloatingNavBarState extends State<FloatingNavBar>
     final lifecycle = WidgetsBinding.instance.lifecycleState;
     _foreground = lifecycle == null || lifecycle == AppLifecycleState.resumed;
     WidgetsBinding.instance.addObserver(this);
-    _lastDistance = widget.scrollDistance.value;
-    widget.scrollDistance.addListener(_handleScroll);
   }
 
   @override
   void didUpdateWidget(FloatingNavBar oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.scrollDistance != widget.scrollDistance) {
-      oldWidget.scrollDistance.removeListener(_handleScroll);
-      _lastDistance = widget.scrollDistance.value;
-      widget.scrollDistance.addListener(_handleScroll);
-    }
     if (oldWidget.selectedIndex != widget.selectedIndex) {
-      _reflection.changePalette(
-        animate: !MediaQuery.disableAnimationsOf(context),
-      );
       if (_pendingImpactTarget == widget.selectedIndex) {
         _pendingImpactTarget = null;
       } else {
@@ -106,18 +97,12 @@ class _FloatingNavBarState extends State<FloatingNavBar>
         !reducedMotion &&
         TickerMode.valuesOf(context).enabled &&
         (ModalRoute.isCurrentOf(context) ?? true);
-    _syncBreathing();
     if (!_canAnimateImpact) _cancelImpact();
-    if (reducedMotion) {
-      _reflection.finishTransition();
-      _breath.value = 0;
-    }
   }
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     _foreground = state == AppLifecycleState.resumed;
-    _syncBreathing();
     if (!_canAnimateImpact) _cancelImpact();
   }
 
@@ -188,29 +173,10 @@ class _FloatingNavBarState extends State<FloatingNavBar>
     return false;
   }
 
-  void _syncBreathing() {
-    if (_motionEnabled && _foreground) {
-      if (!_breath.isAnimating) _breath.repeat(reverse: true);
-    } else {
-      _breath.stop();
-    }
-  }
-
-  void _handleScroll() {
-    final distance = widget.scrollDistance.value;
-    final delta = distance - _lastDistance;
-    _lastDistance = distance;
-    if (widget.selectedIndex == 0 && !MediaQuery.disableAnimationsOf(context)) {
-      _reflection.advanceScroll(delta);
-    }
-  }
-
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
-    widget.scrollDistance.removeListener(_handleScroll);
-    _reflection.dispose();
-    _breath.dispose();
+    unawaited(_transparencyChanges?.cancel());
     _impactClock.dispose();
     _impact.dispose();
     super.dispose();
@@ -219,8 +185,13 @@ class _FloatingNavBarState extends State<FloatingNavBar>
   @override
   Widget build(BuildContext context) {
     final isTablet = MediaQuery.sizeOf(context).shortestSide >= 600;
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-    final height = isTablet ? 72.0 : 60.0;
+    final labelSize = isTablet ? 13.0 : 12.0;
+    final textScale = MediaQuery.textScalerOf(context);
+    final height =
+        (isTablet ? 72.0 : 60.0) +
+        (textScale.scale(labelSize) - labelSize).clamp(0.0, double.infinity) *
+            1.4;
+    final opaque = _reduceTransparency || MediaQuery.highContrastOf(context);
     final radius = height / 2;
     final surfaceAlpha = widget.selectedIndex == 0
         ? context.appColors.navigationHomeAlpha
@@ -246,28 +217,10 @@ class _FloatingNavBarState extends State<FloatingNavBar>
             fit: StackFit.expand,
             clipBehavior: Clip.none,
             children: [
-              Positioned(
-                left: -NavBacklightPainter.padding,
-                right: -NavBacklightPainter.padding,
-                top: -NavBacklightPainter.padding,
-                bottom: -NavBacklightPainter.padding,
-                child: IgnorePointer(
-                  child: RepaintBoundary(
-                    child: CustomPaint(
-                      key: const ValueKey('nav-backlight'),
-                      painter: NavBacklightPainter(
-                        controller: _reflection,
-                        breath: _breath,
-                        isDark: isDark,
-                        isTablet: isTablet,
-                      ),
-                    ),
-                  ),
-                ),
-              ),
               ClipRRect(
                 borderRadius: BorderRadius.circular(radius),
                 child: BackdropFilter(
+                  enabled: !opaque,
                   filter: ImageFilter.blur(
                     sigmaX: isTablet ? 20 : 16,
                     sigmaY: isTablet ? 20 : 16,
@@ -275,49 +228,35 @@ class _FloatingNavBarState extends State<FloatingNavBar>
                   child: Material(
                     key: const ValueKey('floating-nav-surface'),
                     color: context.appColors.surface.withValues(
-                      alpha: surfaceAlpha,
+                      alpha: opaque ? 1 : surfaceAlpha,
                     ),
                     clipBehavior: Clip.antiAlias,
                     shape: RoundedRectangleBorder(
                       borderRadius: BorderRadius.circular(radius),
+                      side: BorderSide(
+                        color: opaque
+                            ? context.appColors.secondary
+                            : context.appColors.divider,
+                      ),
                     ),
-                    child: Stack(
-                      fit: StackFit.expand,
+                    child: Row(
                       children: [
-                        Positioned.fill(
-                          child: IgnorePointer(
-                            child: RepaintBoundary(
-                              child: CustomPaint(
-                                key: const ValueKey('nav-reflection'),
-                                painter: NavReflectionPainter(
-                                  controller: _reflection,
-                                  isDark: isDark,
-                                  isTablet: isTablet,
-                                ),
-                              ),
+                        for (var i = 0; i < _items.length; i++)
+                          Expanded(
+                            child: _NavItem(
+                              icon: _items[i].$1,
+                              selectedIcon: _items[i].$2,
+                              label: _items[i].$3,
+                              selected: widget.selectedIndex == i,
+                              isTablet: isTablet,
+                              showUpdateDot: i == 2 && widget.showUpdateDot,
+                              onTap: () => _onTabTap(i),
+                              iconAnchor: _iconKeys[i],
+                              index: i,
+                              impact: _impact,
+                              impactProgress: _impactClock,
                             ),
                           ),
-                        ),
-                        Row(
-                          children: [
-                            for (var i = 0; i < _items.length; i++)
-                              Expanded(
-                                child: _NavItem(
-                                  icon: _items[i].$1,
-                                  selectedIcon: _items[i].$2,
-                                  label: _items[i].$3,
-                                  selected: widget.selectedIndex == i,
-                                  isTablet: isTablet,
-                                  showUpdateDot: i == 2 && widget.showUpdateDot,
-                                  onTap: () => _onTabTap(i),
-                                  iconAnchor: _iconKeys[i],
-                                  index: i,
-                                  impact: _impact,
-                                  impactProgress: _impactClock,
-                                ),
-                              ),
-                          ],
-                        ),
                       ],
                     ),
                   ),
@@ -425,6 +364,7 @@ class _NavItem extends StatelessWidget {
       selected: selected,
       label: showUpdateDot ? '$label，有追更更新' : label,
       excludeSemantics: true,
+      onTap: onTap,
       child: InkWell(
         borderRadius: BorderRadius.circular(30),
         onTap: onTap,

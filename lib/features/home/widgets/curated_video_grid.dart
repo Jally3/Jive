@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import '../../../shared/video_grid.dart';
 import '../controllers/curated_feed_controller.dart';
 import 'curated_video_card.dart';
 
@@ -14,6 +15,8 @@ class CuratedVideoGrid extends StatelessWidget {
     this.footer,
     this.headerSlivers = const [],
     this.physics,
+    this.gridKey,
+    this.sidebarWidth = 0,
   });
 
   final List<CuratedSearchSlot> slots;
@@ -24,49 +27,47 @@ class CuratedVideoGrid extends StatelessWidget {
   final Widget? footer;
   final List<Widget> headerSlivers;
   final ScrollPhysics? physics;
+  final Key? gridKey;
+  final double sidebarWidth;
 
   @override
   Widget build(BuildContext context) {
-    final width = MediaQuery.sizeOf(context).width;
-    final crossAxisCount = width >= 700 ? 4 : 2;
-    const infoHeight = 56.0;
-    final cardWidth = (width - 32 - 12 * (crossAxisCount - 1)) / crossAxisCount;
     return CustomScrollView(
       key: const ValueKey('curated-video-grid'),
       controller: controller,
       physics: physics,
       slivers: [
         ...headerSlivers,
-        SliverPadding(
-          padding: EdgeInsets.fromLTRB(
-            16,
-            topPadding,
-            16,
-            footer == null ? bottomPadding : 0,
-          ),
-          sliver: SliverGrid(
-            delegate: SliverChildBuilderDelegate(
-              (context, index) => CuratedVideoCard(
-                slot: slots[index],
-                onTap: () => onTap(slots[index]),
+        withVideoGridSidebar(sidebarWidth, [
+          SliverPadding(
+            padding: EdgeInsets.fromLTRB(
+              16,
+              topPadding,
+              16,
+              footer == null ? bottomPadding : 0,
+            ),
+            sliver: SliverGrid(
+              key: gridKey,
+              delegate: SliverChildBuilderDelegate(
+                (context, index) => CuratedVideoCard(
+                  slot: slots[index],
+                  onTap: () => onTap(slots[index]),
+                ),
+                childCount: slots.length,
               ),
-              childCount: slots.length,
-            ),
-            gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-              crossAxisCount: crossAxisCount,
-              crossAxisSpacing: 12,
-              mainAxisSpacing: 24,
-              childAspectRatio: cardWidth / (cardWidth * 5 / 4 + infoHeight),
+              gridDelegate: VideoCardGridDelegate(
+                MediaQuery.textScalerOf(context),
+              ),
             ),
           ),
-        ),
-        if (footer != null)
-          SliverToBoxAdapter(
-            child: Padding(
-              padding: EdgeInsets.only(bottom: bottomPadding),
-              child: footer,
+          if (footer != null)
+            SliverToBoxAdapter(
+              child: Padding(
+                padding: EdgeInsets.only(bottom: bottomPadding),
+                child: footer,
+              ),
             ),
-          ),
+        ]),
       ],
     );
   }
