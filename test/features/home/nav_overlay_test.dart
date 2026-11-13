@@ -862,6 +862,14 @@ void main() {
       find.widgetWithText(ChoiceChip, '子分类0'),
     );
     expect(firstChild.selected, isTrue);
+    expect(
+      DefaultTextStyle.of(tester.element(find.text('电影'))).style.fontSize,
+      16,
+    );
+    expect(
+      DefaultTextStyle.of(tester.element(find.text('子分类0'))).style.fontSize,
+      14,
+    );
     final childTabs = find.byKey(
       const PageStorageKey<String>('home-child-category-tabs-storm-100'),
     );

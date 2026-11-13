@@ -54,11 +54,14 @@ class HomeCategoryHeader extends StatelessWidget {
   final VoidCallback onLoadCategories;
   final VoidCallback onOpenChannelsPage;
 
+  static const double _rootFontSize = 16;
+  static const double _leafFontSize = 14;
+
   static double rowHeight(BuildContext context) =>
-      math.max(48, MediaQuery.textScalerOf(context).scale(14) + 24);
+      math.max(48, MediaQuery.textScalerOf(context).scale(_rootFontSize) + 24);
 
   static double childRowHeight(BuildContext context) =>
-      math.max(44, MediaQuery.textScalerOf(context).scale(12) + 20);
+      math.max(44, MediaQuery.textScalerOf(context).scale(_leafFontSize) + 20);
 
   @override
   Widget build(BuildContext context) {
@@ -74,7 +77,7 @@ class HomeCategoryHeader extends StatelessWidget {
           child: ColoredBox(
             color: context.appColors.background.withValues(alpha: 0.72),
             child: Theme(
-              data: _categoryFilterTheme(context),
+              data: _categoryFilterTheme(context, fontSize: _rootFontSize),
               child: Column(
                 children: [
                   SizedBox(
@@ -96,7 +99,7 @@ class HomeCategoryHeader extends StatelessWidget {
                                       : context.appColors.text,
                                   minimumSize: const Size(44, 44),
                                   textStyle: const TextStyle(
-                                    fontSize: 13,
+                                    fontSize: 15,
                                     fontWeight: FontWeight.w600,
                                   ),
                                   padding: const EdgeInsets.symmetric(
@@ -147,7 +150,10 @@ class HomeCategoryHeader extends StatelessWidget {
                     SizedBox(
                       height: childRowHeight(context),
                       child: Theme(
-                        data: _categoryFilterTheme(context, fontSize: 12),
+                        data: _categoryFilterTheme(
+                          context,
+                          fontSize: _leafFontSize,
+                        ),
                         child: _leafTabs(),
                       ),
                     ),
@@ -264,13 +270,19 @@ class HomeCategoryHeader extends StatelessWidget {
     ),
   );
 
-  ThemeData _categoryFilterTheme(BuildContext context, {double fontSize = 13}) {
+  ThemeData _categoryFilterTheme(
+    BuildContext context, {
+    required double fontSize,
+  }) {
     final colors = context.appColors;
     return Theme.of(context).copyWith(
       canvasColor: Colors.transparent,
       chipTheme: categoryChipTheme(context).copyWith(
         backgroundColor: Colors.transparent,
         side: BorderSide.none,
+        shape: const RoundedRectangleBorder(
+          borderRadius: BorderRadius.all(Radius.circular(6)),
+        ),
         labelStyle: TextStyle(color: colors.secondary, fontSize: fontSize),
         secondaryLabelStyle: TextStyle(
           color: colors.accentForeground,

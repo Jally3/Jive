@@ -51,6 +51,8 @@ class CategoryChannelsLayout {
   static const double tabletPillHeight = 48;
   static const double phoneAspectRatio = 2.4;
   static const double minCellWidth = 110;
+  static const double _phonePillSize = 15;
+  static const double _tabletPillSize = 17;
 
   final int columns;
   final double padding;
@@ -60,14 +62,15 @@ class CategoryChannelsLayout {
   final bool isTablet;
 
   double get titleSize => isTablet ? 22 : 17;
-  double get sectionSize => isTablet ? 16 : 14;
-  double get pillSize => isTablet ? 15 : 13;
+  double get sectionSize => isTablet ? 18 : 16;
+  double get pillSize => isTablet ? _tabletPillSize : _phonePillSize;
   double get actionSize => isTablet ? 15 : 13;
   double get sectionGap => isTablet ? 24 : 20;
 
   factory CategoryChannelsLayout.resolve({
     required double viewportWidth,
     required double shortestSide,
+    TextScaler textScaler = TextScaler.noScaling,
   }) {
     final isTablet = shortestSide >= tabletBreakpoint;
     final contentWidth = isTablet
@@ -85,7 +88,11 @@ class CategoryChannelsLayout {
         ? available
         : (available - spacing * (columns - 1)) / columns;
     final naturalHeight = cellWidth / phoneAspectRatio;
-    final cellHeight = math.min(naturalHeight, tabletPillHeight);
+    final pillSize = isTablet ? _tabletPillSize : _phonePillSize;
+    final cellHeight = math.max(
+      math.min(naturalHeight, tabletPillHeight),
+      textScaler.scale(pillSize) + 10,
+    );
     return CategoryChannelsLayout(
       columns: columns,
       padding: padding,
@@ -223,6 +230,7 @@ class _CategoryChannelsPageState extends State<CategoryChannelsPage> {
           _layout = CategoryChannelsLayout.resolve(
             viewportWidth: constraints.maxWidth,
             shortestSide: MediaQuery.sizeOf(context).shortestSide,
+            textScaler: MediaQuery.textScalerOf(context),
           );
           return Center(
             child: ConstrainedBox(
@@ -299,15 +307,16 @@ class _CategoryChannelsPageState extends State<CategoryChannelsPage> {
 
   Widget _sectionHeader(String title, {List<Widget> actions = const []}) => Row(
     children: [
-      Text(
-        title,
-        style: TextStyle(
-          color: context.appColors.text,
-          fontSize: _layout.sectionSize,
-          fontWeight: FontWeight.w600,
+      Expanded(
+        child: Text(
+          title,
+          style: TextStyle(
+            color: context.appColors.text,
+            fontSize: _layout.sectionSize,
+            fontWeight: FontWeight.w600,
+          ),
         ),
       ),
-      Spacer(),
       ...actions,
     ],
   );

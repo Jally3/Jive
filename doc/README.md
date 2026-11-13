@@ -75,6 +75,8 @@ doc/
 │   └── TV_ADAPTATION_PLAN.md                 # 最小 TV 适配需求方案（feature/tv-adaptation 分支）
 ├── splash/
 │   └── SPLASH_PLAN.md                        # 闪屏页开发技术书（Logo + Jive）
+├── home/
+│   └── HOME_HOT_BANNERS_AND_DOUBAN_FEEDS_REQUIREMENTS.md # 每日热门轮播与豆瓣榜单需求建议
 ├── tmdb/
 │   ├── TMDB_CURATED_FEEDS_REQUIREMENTS.md    # TMDB 自建榜单与当前 VOD 源精准匹配需求
 │   ├── TMDB_CURATED_STREAMING_GRID_DEVELOPMENT_PLAN.md # TMDB 榜单固定卡位、流式 VOD 匹配与来源切换开发计划
@@ -154,6 +156,7 @@ doc/
 | [`cast/CAST_PLAN.md`](cast/CAST_PLAN.md) | 待启动 | 投屏功能方案：Cast/DLNA/AirPlay 路线对比与分期计划；待确认电视型号与广告过滤取舍后进入 P0 验证 |
 | [`tv/TV_ADAPTATION_PLAN.md`](tv/TV_ADAPTATION_PLAN.md) | 开发中 | 最小 TV 适配需求方案：FR-1~FR-4 已实现（`feature/tv-adaptation` 分支），待真机实测 |
 | [`splash/SPLASH_PLAN.md`](splash/SPLASH_PLAN.md) | 开发中 | 闪屏页：原生消白闪 + Flutter 展示 Logo 与「Jive」词标，源就绪后进首页 |
+| [`home/HOME_HOT_BANNERS_AND_DOUBAN_FEEDS_REQUIREMENTS.md`](home/HOME_HOT_BANNERS_AND_DOUBAN_FEEDS_REQUIREMENTS.md) | 需求建议稿，待评审 | 每日一次豆瓣名单、首页热门轮播、独立豆瓣热门栏目；身份映射、图片、缓存降级及验收 |
 | [`tmdb/TMDB_CURATED_FEEDS_REQUIREMENTS.md`](tmdb/TMDB_CURATED_FEEDS_REQUIREMENTS.md) | 客户端核心已实现 | TMDB 最新/最热/高分榜单、单批请求预算与当前 VOD 源严格匹配；待配置定时发布环境及署名 |
 | [`tmdb/TMDB_CURATED_STREAMING_GRID_DEVELOPMENT_PLAN.md`](tmdb/TMDB_CURATED_STREAMING_GRID_DEVELOPMENT_PLAN.md) | 待实施 | Catalog 固定排名卡片、VOD 搜索流式更新、共享池命中、来源切换与默认 VOD 分类隔离方案 |
 | [`tmdb/TMDB_CATALOG_LANGUAGE_AND_LATEST_FILTER_PLAN.md`](tmdb/TMDB_CATALOG_LANGUAGE_AND_LATEST_FILTER_PLAN.md) | 待服务端实施 | Catalog 原始语言/来源地区契约、新片候选池拆分、海外长寿日播剧清洗、验收与发布计划 |

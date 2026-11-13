@@ -187,8 +187,11 @@ class _HomePageState extends ConsumerState<HomePage> {
         header.height;
   }
 
+  static const double _sidebarLabelSize = 16;
+
   double get _sidebarWidth =>
-      (MediaQuery.textScalerOf(context).scale(36) + 16).clamp(56.0, 104.0);
+      (MediaQuery.textScalerOf(context).scale(_sidebarLabelSize) * 2 + 16)
+          .clamp(56.0, 104.0);
 
   double get _reservedSidebarWidth => _filterSidebarOpen ? _sidebarWidth : 0;
 
@@ -221,7 +224,12 @@ class _HomePageState extends ConsumerState<HomePage> {
                     title: Text(
                       feed.label,
                       textAlign: TextAlign.center,
-                      style: const TextStyle(fontSize: 13),
+                      style: TextStyle(
+                        fontSize: _sidebarLabelSize,
+                        fontWeight: _selectedFeed == feed
+                            ? FontWeight.w600
+                            : FontWeight.w500,
+                      ),
                     ),
                     selected: _selectedFeed == feed,
                     selectedColor: colors.accentForeground,

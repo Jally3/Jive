@@ -110,6 +110,26 @@ void main() {
       expect(find.text('我的频道'), findsOneWidget);
     });
 
+    testWidgets('channel labels have room for larger text on a narrow phone', (
+      tester,
+    ) async {
+      tester.binding.platformDispatcher.textScaleFactorTestValue = 1.75;
+      addTearDown(
+        tester.binding.platformDispatcher.clearTextScaleFactorTestValue,
+      );
+      await _pumpAt(tester, size: const Size(320, 844));
+
+      final label = find.text('全部');
+      expect(tester.widget<Text>(label).style?.fontSize, 15);
+      final grid = tester.getSize(find.byType(GridView).first);
+      final rowHeight =
+          (grid.width - 8 * 3) /
+          4 /
+          _firstGridDelegate(tester).childAspectRatio;
+      expect(rowHeight, greaterThan(1.75 * 15));
+      expect(tester.takeException(), isNull);
+    });
+
     testWidgets('iPad portrait grid is 6 columns and does not stretch pills', (
       tester,
     ) async {
