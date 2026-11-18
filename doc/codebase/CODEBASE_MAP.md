@@ -50,6 +50,7 @@ lib/domain/
 ├── recommendation.dart                # 后端推荐候选、模式、会话、分页、元数据与缓存模型
 ├── video.dart                         # 核心模型：Video / VideoRef / Episode / PlaybackLine / VideoCategory / VideoPage
 ├── video_feed.dart                    # 首页内容维度：默认 / 猜你喜欢 / 最新 / 最热 / 高分
+├── home_discovery.dart                # 豆瓣发现 bundle、来源时间与本地可见投影（36h 旧数据、7d 隐藏）
 ├── tmdb_catalog.dart                  # TMDB Catalog 模型：条目、媒体类型、五种筛选范围与快照解析
 ├── video_search_target.dart           # 跨源搜索目标：脱离 VideoRef 统一承载标题/别名/年份/媒体类型/季数
 ├── search_identity.dart               # 搜索与跨源匹配共用的片名季号解析，以及搜索结果的去重身份
@@ -70,6 +71,7 @@ lib/domain/
 ```text
 lib/data/
 ├── catalog/
+│   ├── home_discovery_repository.dart # 独立原子缓存、24h 条件验证、ETag 与单飞；失败保留缓存
 │   └── tmdb_catalog_repository.dart # Catalog API、ETag、请求合并、退避及持久化/打包快照降级
 ├── recommendation/
 │   ├── anonymous_subject_store.dart   # 后端签发匿名主体的本地持久化边界（待迁移安全存储）
@@ -133,7 +135,7 @@ lib/data/content/
 ├── category_blocklist.dart            # 敏感分类关键词黑名单与命中判断（按分类名子串匹配）
 ├── my_channels_store.dart             # 首页「我的频道」（tab 行根分类集合与顺序）按源持久化存取
 ├── content_filter_policy.dart         # 内容过滤总开关 contentFilterEnabledProvider：默认开启、选择持久化
-├── video_matcher.dart                 # 统一严格匹配：标题/别名/年份/类型/季数评分与歧义拒绝
+├── video_matcher.dart                 # TMDB 评分匹配及 discovery 唯一精确标题匹配：允许缺年份/季号，拒绝明确冲突与歧义
 └── cross_source_search_service.dart   # 首页与详情共用的跨源搜索、严格匹配与真实播放信息解析
 ```
 
@@ -352,3 +354,10 @@ test/
 - `third_party/video_player_android/`：固定 2.9.5 的 Android 实现；改动清单见 `JIVE_PATCH.md`。新增 `LegacySurfaceProducer.java` 使用公开 SurfaceTexture 接口；`SurfaceCompatibilityFailure.java` 识别可供用户尝试兼容路径的海思初始化失败。
 
 公开页集成验收入口：`integration_test/pgyer_public_download_test.dart` 验证可见页面下载交接、完整 APK 和包校验，不确认安装。仅通过 `bash tool/run_public_page_acceptance.sh` 在专用模拟器运行；Flutter 集成测试结束会卸载 App，不可直接用于私人手机。
+
+### 首页发现新增回归
+
+- `test/fixtures/home_discovery_fixture.dart`：原子 bundle 测试样本。
+- `test/domain/home_discovery_test.dart`：nullable、结构校验、来源去重与本地失效。
+- `test/data/catalog/home_discovery_repository_test.dart`：缓存优先、ETag/304、24h 验证、单飞与失败保留。
+- `test/data/content/discovery_video_matcher_test.dart`：缺失身份下唯一标题、常见来源类型、年份消歧、季度冲突与多候选回归。

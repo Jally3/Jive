@@ -15,7 +15,7 @@ class SearchTitleIdentity {
   final bool hasConflictingSeason;
 }
 
-String _normalizeText(String value) => String.fromCharCodes(
+String _normalizeWidth(String value) => String.fromCharCodes(
   value.runes.map(
     (r) => r >= 0xff01 && r <= 0xff5e
         ? r - 0xfee0
@@ -23,7 +23,9 @@ String _normalizeText(String value) => String.fromCharCodes(
         ? 32
         : r,
   ),
-).toLowerCase();
+);
+
+String _normalizeText(String value) => _normalizeWidth(value).toLowerCase();
 
 final _qualitySuffix = RegExp(
   r'(?:\s+(?:hd|fhd|uhd|1080p|720p|2160p|4k)|[\[【(](?:hd|fhd|uhd|1080p|720p|2160p|4k)[\]】)])$',
@@ -39,12 +41,16 @@ const _numberText = r'[+\-]?[0-9零〇一二两三四五六七八九十百千万
 final _chineseSeason = RegExp(
   '第\\s*($_numberText)\\s*季|(?<![0-9.])([+\\-]?\\d+)\\s*季',
 );
-final _englishSeason = RegExp(r'(?:season\s*|s)([+\-]?\d+)');
+final _englishSeason = RegExp(
+  r'(?:season\s*|s)([+\-]?\d+)',
+  caseSensitive: false,
+);
 final _seasonRange = RegExp(
   '第\\s*$_numberText(?:季)?\\s*[-–—~～至到、/及和与]\\s*(?:第)?\\s*$_numberText季',
 );
 final _englishRange = RegExp(
   r'(?:season\s*|s)\d+\s*[-–—~～至到、/,;；]\s*(?:(?:season\s*|s))?\d+',
+  caseSensitive: false,
 );
 const _brackets = {'(': ')', '[': ']', '【': '】'};
 
@@ -123,30 +129,50 @@ _SeasonEvidence _scanSeasons(String text) {
   );
 }
 
+({int baseEnd, int? seasonNumber})? _trailingSeason(
+  String text,
+  _SeasonEvidence evidence,
+) {
+  if (evidence.conflicting || evidence.invalid) return null;
+  for (final token in evidence.tokens.reversed) {
+    var before = text.substring(0, token.start).trimRight();
+    final after = text.substring(token.end).trim();
+    final opening = before.isEmpty ? '' : before[before.length - 1];
+    if (_brackets.containsKey(opening)) {
+      if (after != _brackets[opening]) continue;
+      before = before.substring(0, before.length - 1).trimRight();
+    } else if (after.isNotEmpty) {
+      continue;
+    }
+    return (baseEnd: before.length, seasonNumber: token.number);
+  }
+  return null;
+}
+
+final _seasonSeparator = RegExp(r'(?:[·・]|\s[-–—:：])$');
+
+/// Removes a recognized season suffix for display, preserving the title's
+/// original casing and spacing.
+String titleWithoutSeasonSuffix(String value) {
+  final text = _normalizeWidth(value);
+  final suffix = _trailingSeason(text, _scanSeasons(text));
+  if (suffix == null) return value;
+  final title = value
+      .substring(0, suffix.baseEnd)
+      .replaceFirst(_seasonSeparator, '')
+      .trimRight();
+  return title.isEmpty ? value : title;
+}
+
 SearchTitleIdentity parseSearchTitle(String value) {
   final text = _titleText(value);
   final evidence = _scanSeasons(text);
-  if (!evidence.conflicting && !evidence.invalid) {
-    for (final token in evidence.tokens.reversed) {
-      var before = text.substring(0, token.start).trimRight();
-      final after = text.substring(token.end).trim();
-      final opening = before.isEmpty ? '' : before[before.length - 1];
-      if (_brackets.containsKey(opening)) {
-        if (after != _brackets[opening]) continue;
-        before = before.substring(0, before.length - 1).trimRight();
-      } else if (after.isNotEmpty) {
-        continue;
-      }
-      return SearchTitleIdentity(
-        baseTitle: _compact(before),
-        seasonNumber: token.number,
-        hasConflictingSeason: false,
-      );
-    }
-  }
+  final suffix = _trailingSeason(text, evidence);
   return SearchTitleIdentity(
-    baseTitle: _compact(text),
-    seasonNumber: null,
+    baseTitle: _compact(
+      suffix == null ? text : text.substring(0, suffix.baseEnd),
+    ),
+    seasonNumber: suffix?.seasonNumber,
     hasConflictingSeason: evidence.conflicting,
   );
 }

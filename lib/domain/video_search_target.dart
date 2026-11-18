@@ -1,4 +1,5 @@
 import 'search_identity.dart';
+import 'home_discovery.dart';
 import 'tmdb_catalog.dart';
 import 'video.dart';
 
@@ -12,6 +13,7 @@ class VideoSearchTarget {
     this.category = '',
     this.mediaType,
     this.latestSeasonNumber,
+    this.requireExactIdentity = false,
   });
 
   factory VideoSearchTarget.fromCatalog(TmdbCatalogItem item) =>
@@ -42,6 +44,25 @@ class VideoSearchTarget {
   final String category;
   final TmdbMediaType? mediaType;
   final int? latestSeasonNumber;
+
+  /// Discovery requires an exact normalized title and compatible media type.
+  /// Missing year/season is allowed when one candidate remains; known conflicts
+  /// and unresolved later seasons still require manual confirmation.
+  final bool requireExactIdentity;
+
+  factory VideoSearchTarget.fromDiscovery(HomeDiscoveryItem item) =>
+      VideoSearchTarget(
+        title: item.title,
+        aliases: item.aliases,
+        year: item.year?.toString() ?? '',
+        category: item.contentType == 'variety' ? 'variety' : item.contentType,
+        mediaType: item.mediaType == 'movie'
+            ? TmdbMediaType.movie
+            : TmdbMediaType.tv,
+        latestSeasonNumber:
+            item.seasonNumber ?? parseVideoSeasonNumber(item.title),
+        requireExactIdentity: true,
+      );
 
   List<String> get searchQueries {
     final seen = <String>{};

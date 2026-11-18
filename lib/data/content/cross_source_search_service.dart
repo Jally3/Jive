@@ -15,12 +15,16 @@ class CrossSourceSearchResult {
     required this.status,
     this.candidate,
     this.error,
+    this.candidates = const [],
+    this.hasMoreCandidates = false,
   });
 
   final VodSource source;
   final CrossSourceSearchStatus status;
   final Video? candidate;
   final String? error;
+  final List<Video> candidates;
+  final bool hasMoreCandidates;
 }
 
 /// 首页与详情页共用的跨来源检索、严格匹配和播放信息解析入口。
@@ -55,13 +59,27 @@ class CrossSourceSearchService {
         status: CrossSourceSearchStatus.notFound,
       );
     }
+    final discoveryCandidates = <String, Video>{};
+    var hasMoreCandidates = false;
     var sawAmbiguous = false;
     try {
       for (final query in queries.take(2)) {
         final page = await repository
             .fetchPage(source, page: 1, keyword: query)
             .timeout(requestTimeout);
-        final result = matcher.matchTarget(target, page.items);
+        if (target.requireExactIdentity) {
+          for (final video in page.items) {
+            discoveryCandidates.putIfAbsent(video.globalId, () => video);
+          }
+          hasMoreCandidates = hasMoreCandidates || page.hasMore;
+        }
+        final result = target.requireExactIdentity
+            ? matcher.matchDiscoveryTarget(
+                target,
+                discoveryCandidates.values.toList(),
+                completeResults: !hasMoreCandidates,
+              )
+            : matcher.matchTarget(target, page.items);
         if (result.outcome == VideoMatchOutcome.matched) {
           return CrossSourceSearchResult(
             source: source,
@@ -74,6 +92,8 @@ class CrossSourceSearchService {
       }
       return CrossSourceSearchResult(
         source: source,
+        candidates: discoveryCandidates.values.toList(growable: false),
+        hasMoreCandidates: hasMoreCandidates,
         status: sawAmbiguous
             ? CrossSourceSearchStatus.ambiguous
             : CrossSourceSearchStatus.notFound,
@@ -83,6 +103,8 @@ class CrossSourceSearchService {
         source: source,
         status: CrossSourceSearchStatus.requestFailed,
         error: '$error',
+        candidates: discoveryCandidates.values.toList(growable: false),
+        hasMoreCandidates: hasMoreCandidates,
       );
     }
   }

@@ -41,6 +41,9 @@ class VideoMatcher {
       matchTarget(VideoSearchTarget.fromCatalog(target), results).match;
 
   VideoMatchResult matchTarget(VideoSearchTarget target, List<Video> results) {
+    if (target.requireExactIdentity) {
+      return matchDiscoveryTarget(target, results);
+    }
     final explicitSeason = parseSeasonNumber(target.title);
     final strict = _matchStrict(target, results, explicitSeason);
     if (strict.outcome != VideoMatchOutcome.notFound ||
@@ -49,6 +52,116 @@ class VideoMatcher {
       return strict;
     }
     return _matchVarietyLatestSeason(target, results);
+  }
+
+  VideoMatchResult matchDiscoveryTarget(
+    VideoSearchTarget target,
+    List<Video> results, {
+    bool completeResults = true,
+  }) {
+    if (results.isEmpty) return const VideoMatchResult.notFound();
+    final title = parseSearchTitle(target.title);
+    final season = target.latestSeasonNumber ?? title.seasonNumber;
+    if (target.mediaType == null ||
+        title.hasConflictingSeason ||
+        (title.seasonNumber != null && season != title.seasonNumber)) {
+      return const VideoMatchResult.ambiguous();
+    }
+    final bases = [target.title, target.originalTitle, ...target.aliases]
+        .map(parseSearchTitle)
+        .where(
+          (name) =>
+              !name.hasConflictingSeason &&
+              (name.seasonNumber == null || name.seasonNumber == season),
+        )
+        .map((name) => _compactVideoTitle(name.baseTitle))
+        .where((name) => name.isNotEmpty)
+        .toSet();
+    final targetYear = _year(target.year);
+    final eligible = <Video>[];
+    final sameTitleIds = <String>{};
+    var reliesOnImplicitSeason = false;
+    var needsConfirmation = false;
+    for (final candidate in results) {
+      final candidateTitle = parseSearchTitle(candidate.title);
+      if (candidateTitle.hasConflictingSeason ||
+          !bases.contains(_compactVideoTitle(candidateTitle.baseTitle))) {
+        continue;
+      }
+      sameTitleIds.add(candidate.globalId);
+      final candidateType = _discoveryMediaType(candidate);
+      if (candidateType != null && candidateType != target.mediaType) continue;
+      // Discovery buckets and VOD subcategories use different taxonomies.
+      // Keep only the movie/TV check above; a list bucket is not identity proof.
+      final candidateYear = _year(candidate.year);
+      final candidateSeason = candidateTitle.seasonNumber;
+      // A numbered TV season may carry the whole series' original air year.
+      final sameExplicitSeason =
+          target.mediaType == TmdbMediaType.tv &&
+          season != null &&
+          candidateSeason == season;
+      if (targetYear.isNotEmpty &&
+          candidateYear.isNotEmpty &&
+          targetYear != candidateYear &&
+          !sameExplicitSeason) {
+        continue;
+      }
+      if (season != null &&
+          candidateSeason != null &&
+          candidateSeason != season) {
+        continue;
+      }
+      // Providers often omit “第一季” from the original series title.
+      final implicitFirstSeason =
+          season == 1 &&
+          candidateSeason == null &&
+          target.mediaType == TmdbMediaType.tv &&
+          candidateType == TmdbMediaType.tv &&
+          targetYear.isNotEmpty &&
+          targetYear == candidateYear;
+      reliesOnImplicitSeason |= implicitFirstSeason;
+      if (candidateType == null ||
+          (season != null && candidateSeason == null && !implicitFirstSeason) ||
+          (season == null && candidateSeason != null && candidateSeason > 1)) {
+        needsConfirmation = true;
+        continue;
+      }
+      eligible.add(candidate);
+    }
+    if (needsConfirmation ||
+        (reliesOnImplicitSeason &&
+            (!completeResults || sameTitleIds.length > 1))) {
+      return const VideoMatchResult.ambiguous();
+    }
+    if (eligible.isEmpty) return const VideoMatchResult.notFound();
+    // Prefer positive year evidence over candidates with no year information.
+    final sameYear = eligible
+        .where(
+          (video) => targetYear.isNotEmpty && _year(video.year) == targetYear,
+        )
+        .toList();
+    final candidates = sameYear.isEmpty ? eligible : sameYear;
+    if (candidates.map((v) => v.globalId).toSet().length > 1) {
+      return const VideoMatchResult.ambiguous();
+    }
+    return VideoMatchResult.matched(
+      VideoMatch(video: candidates.first, score: minimumScore),
+    );
+  }
+
+  TmdbMediaType? _discoveryMediaType(Video video) {
+    final value = '${video.category} ${video.remarks}'.toLowerCase();
+    if (RegExp(
+      r'电影|movie|剧场版|动作片|喜剧片|爱情片|科幻片|恐怖片|剧情片|战争片|纪录片|动画片',
+    ).hasMatch(value)) {
+      return TmdbMediaType.movie;
+    }
+    if (RegExp(
+      r'电视剧|连续剧|国产剧|大陆剧|内地剧|美剧|韩剧|日剧|港剧|香港剧|台剧|台湾剧|欧美剧|海外剧|泰剧|短剧|番剧|动漫|动画|综艺|真人秀|tv|series|variety',
+    ).hasMatch(value)) {
+      return TmdbMediaType.tv;
+    }
+    return null;
   }
 
   VideoMatchResult _matchStrict(
