@@ -16,6 +16,8 @@ final _testSource = VodSource(
 );
 
 class _EmptyCategoryAdapter implements VodSourceAdapter {
+  final requestedCategories = <int?>[];
+
   @override
   String get adapterType => 'mac_cms_v10';
 
@@ -26,6 +28,7 @@ class _EmptyCategoryAdapter implements VodSourceAdapter {
     int? categoryId,
     String? keyword,
   }) async {
+    requestedCategories.add(categoryId);
     if (categoryId == 2) {
       return const VideoPage(items: [], page: 1, pageCount: 1);
     }
@@ -117,16 +120,13 @@ void main() {
     await tester.pump(const Duration(milliseconds: 500));
   }
 
-  testWidgets('empty categories are hidden after the first-page probe', (
-    tester,
-  ) async {
+  testWidgets('home fetches category pages only when selected', (tester) async {
+    final adapter = _EmptyCategoryAdapter();
     final container = ProviderContainer(
       overrides: [
         vodSourceRegistryProvider.overrideWith(
-          (ref) async => VodSourceRegistry(
-            [_testSource],
-            {'mac_cms_v10': _EmptyCategoryAdapter()},
-          ),
+          (ref) async =>
+              VodSourceRegistry([_testSource], {'mac_cms_v10': adapter}),
         ),
       ],
     );
@@ -142,7 +142,14 @@ void main() {
     await tester.pump(const Duration(milliseconds: 500));
     expect(find.widgetWithText(ChoiceChip, '电影'), findsOneWidget);
     expect(find.widgetWithText(ChoiceChip, '动作片'), findsOneWidget);
-    expect(find.widgetWithText(ChoiceChip, '电视剧'), findsNothing);
+    final emptyCategory = find.widgetWithText(ChoiceChip, '电视剧');
+    expect(emptyCategory, findsOneWidget);
+    expect(adapter.requestedCategories, [null]);
+
+    await tester.tap(emptyCategory);
+    await tester.pumpAndSettle();
+    expect(adapter.requestedCategories, [null, 2]);
+    expect(find.text('暂时没有内容'), findsOneWidget);
   });
 
   testWidgets('sensitive categories are hidden by default', (tester) async {

@@ -23,6 +23,7 @@ import '../../data/library_repository.dart';
 import '../../data/recommendation/recommendation_repository.dart';
 import '../../data/recommendation/recommendation_client.dart';
 import '../../data/video_repository.dart';
+import '../../data/vod_source/home_vod_browse_repository.dart';
 import '../../data/vod_source/vod_source_preferences.dart';
 import '../../data/vod_source/vod_source_registry.dart';
 import '../../domain/video.dart';
@@ -103,6 +104,8 @@ class _HomePageState extends ConsumerState<HomePage> {
   final _hotBannersKey = GlobalKey();
   final _filterSidebarLink = LayerLink();
   bool _channelsPageOpen = false;
+  bool? _routeIsCurrent;
+  late final AppLifecycleListener _lifecycleListener;
   final Map<int, GlobalKey> _leafTabKeys = {};
   final Set<String> _crossSourceSearchingIds = {};
   final CuratedVodSearchPool _curatedSearchPool = CuratedVodSearchPool();
@@ -111,10 +114,26 @@ class _HomePageState extends ConsumerState<HomePage> {
   void initState() {
     super.initState();
     widget.active?.addListener(_handleAppTabVisibility);
+    _lifecycleListener = AppLifecycleListener(
+      onResume: _revalidateVisibleBrowse,
+    );
     _discovery = DiscoveryFeedController(
       ref.read(homeDiscoveryRepositoryProvider),
     )..addListener(_changed);
     unawaited(_discovery.load());
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final current = ModalRoute.isCurrentOf(context) ?? true;
+    final returning = _routeIsCurrent == false && current;
+    _routeIsCurrent = current;
+    if (returning) {
+      WidgetsBinding.instance.addPostFrameCallback(
+        (_) => _revalidateVisibleBrowse(),
+      );
+    }
   }
 
   void _handleAppTabVisibility() {
@@ -127,11 +146,26 @@ class _HomePageState extends ConsumerState<HomePage> {
     recommendedController?.setViewActive(
       (widget.active?.value ?? true) && _selectedFeed == VideoFeed.recommended,
     );
+    _revalidateVisibleBrowse();
+  }
+
+  void _revalidateVisibleBrowse() {
+    final browse = controller;
+    if (!mounted ||
+        _routeIsCurrent == false ||
+        widget.active?.value == false ||
+        _selectedFeed != VideoFeed.updated ||
+        browse == null) {
+      return;
+    }
+    unawaited(browse.revalidate());
+    unawaited(_loadCategories(browse.source));
   }
 
   @override
   void dispose() {
     widget.active?.removeListener(_handleAppTabVisibility);
+    _lifecycleListener.dispose();
     controller?.removeListener(_changed);
     controller?.dispose();
     curatedController?.removeListener(_changed);
@@ -340,8 +374,12 @@ class _HomePageState extends ConsumerState<HomePage> {
     controller?.dispose();
     curatedController?.removeListener(_changed);
     curatedController?.dispose();
-    controller = PagedVideoController(ref.read(videoRepositoryProvider), source)
-      ..addListener(_changed);
+    final browse = PagedVideoController(
+      ref.read(videoRepositoryProvider),
+      source,
+      browseRepository: ref.read(homeVodBrowseRepositoryProvider),
+    )..addListener(_changed);
+    controller = browse;
     curatedController = CuratedFeedController(
       catalogRepository: ref.read(tmdbCatalogRepositoryProvider),
       videoRepository: ref.read(videoRepositoryProvider),
@@ -388,8 +426,10 @@ class _HomePageState extends ConsumerState<HomePage> {
     _leafTabKeys.clear();
     categoryError = null;
     _myChannelIds = null;
+    unawaited(_loadMyChannels(source, browse));
     if (_selectedFeed == VideoFeed.updated) {
-      controller!.loadInitial();
+      unawaited(browse.loadInitial());
+      unawaited(_loadCategories(source));
     } else if (_selectedFeed == VideoFeed.recommended) {
       final recommendation = recommendedController!;
       recommendation.setViewActive(widget.active?.value ?? true);
@@ -397,36 +437,53 @@ class _HomePageState extends ConsumerState<HomePage> {
     } else if (_selectedFeed != VideoFeed.doubanPopular) {
       curatedController!.loadInitial();
     }
-    _loadCategories(source);
+  }
+
+  Future<void> _loadMyChannels(
+    VodSource source,
+    PagedVideoController browse,
+  ) async {
+    try {
+      final ids = await MyChannelsStore.load(source.id);
+      if (mounted && identical(controller, browse)) {
+        setState(() => _myChannelIds = ids);
+      }
+    } catch (_) {
+      // The default channel order stays available if preferences cannot load.
+    }
   }
 
   Future<void> _loadCategories(VodSource source) async {
-    setState(() => categoryError = null);
-    final sourceFingerprint = curatedVodSourceFingerprint(source);
-    bool isActive() => mounted && _activeSourceFingerprint == sourceFingerprint;
+    final browse = controller;
+    if (browse == null ||
+        _activeSourceFingerprint != curatedVodSourceFingerprint(source)) {
+      return;
+    }
+    bool isActive() => mounted && identical(controller, browse);
+    if (categoryError != null) setState(() => categoryError = null);
     try {
-      final all = await ref
-          .read(videoRepositoryProvider)
-          .fetchCategories(source);
+      final result = await ref
+          .read(homeVodBrowseRepositoryProvider)
+          .categories(
+            source,
+            onStale: (cached) {
+              if (!isActive() || _roots != null) return;
+              final nav = buildCategoryNav(
+                cached,
+                featuredIds: source.featuredCategoryIds,
+              );
+              setState(() {
+                _roots = nav.roots;
+                _children = nav.children;
+              });
+            },
+          );
       if (!isActive()) return;
-      var nav = buildCategoryNav(all, featuredIds: source.featuredCategoryIds);
-      if (!isActive()) return;
-      setState(() {
-        _roots = nav.roots;
-        _children = nav.children;
-      });
-      final myIds = await MyChannelsStore.load(source.id);
-      if (!isActive()) return;
-      setState(() => _myChannelIds = myIds);
-      final repository = ref.read(videoRepositoryProvider);
-      final emptyIds = await findEmptyCategoryIds(
-        ids: categoryIdsToProbe(nav),
-        fetchPage: (id) =>
-            repository.fetchPage(source, page: 1, categoryId: id),
+      if (result.fromCache && _roots != null) return;
+      final nav = buildCategoryNav(
+        result.value,
+        featuredIds: source.featuredCategoryIds,
       );
-      if (!isActive() || emptyIds.isEmpty) return;
-      nav = hideEmptyCategories(nav, emptyIds);
-      if (!isActive()) return;
       final selectable = {
         for (final root in nav.roots) root.id,
         for (final kids in nav.children.values)
@@ -446,9 +503,13 @@ class _HomePageState extends ConsumerState<HomePage> {
           selectedCategoryId = null;
         }
       });
-      if (selectionGone) await controller?.loadInitial();
+      if (selectionGone && _selectedFeed == VideoFeed.updated) {
+        await browse.loadInitial();
+      }
     } catch (e) {
-      if (isActive()) setState(() => categoryError = e.toString());
+      if (isActive() && _roots == null) {
+        setState(() => categoryError = e.toString());
+      }
     }
   }
 
@@ -528,6 +589,7 @@ class _HomePageState extends ConsumerState<HomePage> {
       _selectedFeed = feed;
     });
     if (feed == VideoFeed.updated) {
+      unawaited(_loadCategories(source));
       await controller?.loadInitial(
         category: selectedCategoryId,
         selectedFeed: VideoFeed.updated,

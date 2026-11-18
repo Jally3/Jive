@@ -100,6 +100,7 @@ lib/data/vod_source/
 ├── vod_source_registry.dart           # 源注册表 VodSourceRegistry 与内置 Adapter 表、vodSourceRegistryProvider
 ├── vod_source_adapter.dart            # Adapter 接口，及可选详情播放复用、Feed 与剧集播放解析能力
 ├── video_detail_cache.dart            # 单模型详情缓存：两分钟自动到期、32 条 LRU、估算 8 MiB 容量限制与共享对象计量
+├── home_vod_browse_repository.dart     # 首页综合的首屏和分类目录持久缓存：一小时有效期、按源和过滤状态隔离、请求合并及限流冷却
 ├── vod_source_preferences.dart        # 全局当前源 selectedVodSourceProvider：持久化选择、白名单与 HTTPS 校验
 ├── vod_source_customization_store.dart # 本机来源个人设置存储：独立版本化 JSON、损坏记录/未来版本容错及保存失败反馈
 ├── vod_source_customization_provider.dart # 来源个人设置异步状态：初始化、串行编辑/置顶/置底/恢复及失败保留原值
@@ -239,7 +240,7 @@ lib/features/
 │   │   └── recommendation_unavailable_section.dart # 推荐未匹配/歧义折叠区：默认海报、状态摘要与手动确认入口
 │   ├── controllers/
 │   │   ├── discovery_feed_controller.dart # 独立发现加载、分类及本地过期时钟，不依赖 VOD 源
-│   │   ├── paged_video_controller.dart      # 首页 VOD 源分页控制器：加载更多、错误态、首页结果 2 分钟快照缓存
+│   │   ├── paged_video_controller.dart      # 首页 VOD 源分页控制器：首屏缓存、后台验证、主动刷新和按需加载更多
 │   │   ├── curated_feed_controller.dart     # TMDB 策展 Feed：固定排名 Slot、逐项流式匹配、确定性去重、分页与可恢复会话
 │   │   ├── recommended_feed_controller.dart # NDJSON 候选边收边匹配/临时展示，done 提交与失败回滚；Tab/切源保留 Session，按来源重建匹配
 │   │   └── vod_feed_controller_base.dart    # 推荐/策展控制器公共基类：来源与查询池接线、来源指纹、池租约获取与检索证据记录
@@ -336,7 +337,7 @@ test/
 ├── widget_test.dart                   # 应用启动冒烟测试
 ├── domain/                            # 领域模型单测（进度、选集、状态、源模型）
 ├── data/                              # 数据层单测，按子域分目录：
-│   ├── vod_source/                    #   源配置/注册表/Adapter、个人排序偏好及共享健康检测去重/失败持久化；详情缓存覆盖到期/LRU/容量淘汰
+│   ├── vod_source/                    #   源配置/注册表/Adapter、个人排序偏好及共享健康检测；首页浏览缓存覆盖重启、到期、刷新和限流
 │   ├── content/                       #   分类导航、黑名单、过滤开关
 │   ├── device/                        #   设备时钟、电量、前后台与平台快照生命周期
 │   ├── network/                       #   网络监听生命周期；HTTP 诊断脱敏、重定向、取消、流错误与日志故障隔离
