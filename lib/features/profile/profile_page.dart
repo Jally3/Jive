@@ -138,9 +138,6 @@ class _QuickActions extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final size = MediaQuery.sizeOf(context);
-    final largeText = MediaQuery.textScalerOf(context).scale(13) > 16;
-    final stacked = size.width < 390 || largeText;
     final tasks = ref.watch(downloadTasksProvider);
     final source = ref.watch(selectedVodSourceProvider);
     final cards = [
@@ -149,7 +146,6 @@ class _QuickActions extends ConsumerWidget {
         leading: _DownloadStatusIcon(tasks: tasks.value ?? const []),
         title: '离线下载',
         subtitle: tasks.maybeWhen(data: _downloadSubtitle, orElse: () => '加载中'),
-        stacked: stacked,
         onTap: () => Navigator.of(
           context,
         ).push(MaterialPageRoute(builder: (_) => DownloadManagementPage())),
@@ -162,7 +158,6 @@ class _QuickActions extends ConsumerWidget {
           loading: () => '加载中',
           error: (_, _) => '来源异常',
         ),
-        stacked: stacked,
         onTap: () => Navigator.of(
           context,
         ).push(MaterialPageRoute(builder: (_) => SourceManagementPage())),
@@ -171,7 +166,6 @@ class _QuickActions extends ConsumerWidget {
         icon: Icons.settings_outlined,
         title: '设置',
         subtitle: '播放与存储',
-        stacked: stacked,
         onTap: () => Navigator.of(
           context,
         ).push(MaterialPageRoute(builder: (_) => MoreSettingsPage())),
@@ -179,18 +173,10 @@ class _QuickActions extends ConsumerWidget {
     ];
     return ConstrainedBox(
       constraints: const BoxConstraints(maxWidth: 720),
-      child: stacked
-          ? ConstrainedBox(
-              constraints: BoxConstraints(maxHeight: size.height * 0.35),
-              child: SingleChildScrollView(
-                primary: false,
-                child: Column(spacing: 6, children: cards),
-              ),
-            )
-          : Row(
-              spacing: 10,
-              children: [for (final card in cards) Expanded(child: card)],
-            ),
+      child: Row(
+        spacing: 10,
+        children: [for (final card in cards) Expanded(child: card)],
+      ),
     );
   }
 
@@ -238,7 +224,6 @@ class _QuickActionCard extends StatelessWidget {
     required this.title,
     required this.subtitle,
     required this.onTap,
-    required this.stacked,
     this.leading,
   });
 
@@ -246,7 +231,6 @@ class _QuickActionCard extends StatelessWidget {
   final String title;
   final String subtitle;
   final VoidCallback onTap;
-  final bool stacked;
   final Widget? leading;
 
   @override
@@ -277,8 +261,8 @@ class _QuickActionCard extends StatelessWidget {
                   children: [
                     Text(
                       title,
-                      maxLines: stacked ? null : 1,
-                      overflow: stacked ? null : TextOverflow.ellipsis,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
                       style: TextStyle(
                         fontSize: 14,
                         fontWeight: FontWeight.w600,
@@ -287,8 +271,8 @@ class _QuickActionCard extends StatelessWidget {
                     SizedBox(height: 2),
                     Text(
                       subtitle,
-                      maxLines: stacked ? null : 1,
-                      overflow: stacked ? null : TextOverflow.ellipsis,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
                       style: TextStyle(
                         fontSize: 12,
                         color: context.appColors.secondary,
@@ -806,7 +790,7 @@ class _HistoryCard extends StatelessWidget {
               top: 6,
               right: 6,
               child: Material(
-                color: context.appColors.scrim,
+                color: const Color(0x99000000),
                 shape: CircleBorder(),
                 child: InkWell(
                   key: ValueKey('history-delete-${record.video.globalId}'),
@@ -814,10 +798,10 @@ class _HistoryCard extends StatelessWidget {
                   onTap: onDelete,
                   child: SizedBox.square(
                     dimension: 28,
-                    child: Icon(
+                    child: const Icon(
                       Icons.close,
                       size: 16,
-                      color: context.appColors.text,
+                      color: Colors.white,
                     ),
                   ),
                 ),

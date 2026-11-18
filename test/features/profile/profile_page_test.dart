@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:jive/app/theme.dart';
 import 'package:jive/data/cache/cache_controller.dart';
 import 'package:jive/data/cache/cache_index.dart';
 import 'package:jive/data/download/download_providers.dart';
@@ -15,6 +16,7 @@ import 'package:jive/data/vod_source/vod_source_registry.dart';
 import 'package:jive/domain/library.dart';
 import 'package:jive/domain/video.dart';
 import 'package:jive/domain/vod_source.dart';
+import 'package:jive/domain/watch_record.dart';
 import 'package:jive/features/settings/more_settings_page.dart';
 import 'package:jive/features/profile/profile_page.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -133,6 +135,45 @@ void main() {
     expect(find.text('播放缓存'), findsNothing);
     expect(find.text('预加载'), findsNothing);
   });
+
+  for (final (width, textScale) in [(360.0, 1.0), (430.0, 1.5)]) {
+    testWidgets(
+      'profile quick actions share one row at width $width and scale $textScale',
+      (tester) async {
+        tester.view.devicePixelRatio = 1;
+        tester.view.physicalSize = Size(width, 800);
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              vodSourceRegistryProvider.overrideWith(
+                (ref) async => VodSourceRegistry([_testSource], {}),
+              ),
+              downloadTasksProvider.overrideWith((ref) => Stream.value([])),
+            ],
+            child: MaterialApp(
+              builder: (context, child) => MediaQuery.withClampedTextScaling(
+                minScaleFactor: textScale,
+                maxScaleFactor: textScale,
+                child: child!,
+              ),
+              home: const Scaffold(body: ProfilePage()),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final download = tester.getTopLeft(find.text('离线下载'));
+        final source = tester.getTopLeft(find.text('播放源'));
+        final settings = tester.getTopLeft(find.text('设置'));
+        expect(source.dy, download.dy);
+        expect(settings.dy, download.dy);
+        expect(source.dx, greaterThan(download.dx));
+        expect(settings.dx, greaterThan(source.dx));
+      },
+    );
+  }
 
   testWidgets('paused download shows resume triangle and paused subtitle', (
     tester,
@@ -340,6 +381,53 @@ void main() {
     expect(find.text('更新至 第12集'), findsOneWidget);
     expect(find.byKey(const ValueKey('video-card-badge')), findsNothing);
   });
+
+  for (final theme in [buildLightTheme(), buildDarkTheme()]) {
+    testWidgets('history delete stays visible on light posters in '
+        '${theme.brightness.name} mode', (tester) async {
+      final record = WatchRecord(
+        video: const Video(id: 'watched', title: '最近观看影片'),
+        episodeId: '1',
+        episodeName: '正片',
+        positionMs: 10000,
+        durationMs: 120000,
+        updatedAt: DateTime.utc(2026, 9, 8),
+      );
+      SharedPreferences.setMockInitialValues({
+        'watch_history_v1': jsonEncode([record.toJson()]),
+      });
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            vodSourceRegistryProvider.overrideWith(
+              (ref) async => VodSourceRegistry([_testSource], {}),
+            ),
+            downloadTasksProvider.overrideWith((ref) => Stream.value([])),
+          ],
+          child: MaterialApp(
+            theme: theme,
+            home: const Scaffold(body: ProfilePage()),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('最近观看'));
+      await tester.pumpAndSettle();
+
+      final button = find.byKey(
+        ValueKey('history-delete-${record.video.globalId}'),
+      );
+      final icon = tester.widget<Icon>(
+        find.descendant(of: button, matching: find.byIcon(Icons.close)),
+      );
+      final scrim = tester.widget<Material>(
+        find.ancestor(of: button, matching: find.byType(Material)).first,
+      );
+      expect(icon.color, Colors.white);
+      final background = Color.alphaBlend(scrim.color!, Colors.white);
+      expect(1.05 / (background.computeLuminance() + 0.05), greaterThan(4.5));
+    });
+  }
 
   testWidgets('more settings groups prefetch and cache entries', (
     tester,
