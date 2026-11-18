@@ -19,12 +19,14 @@ class SourceNameText extends ConsumerWidget {
   const SourceNameText({
     super.key,
     required this.source,
+    this.maxCharacters,
     this.format,
     this.style,
     this.maxLines,
     this.overflow,
   });
   final VodSource source;
+  final int? maxCharacters;
   final String Function(String name)? format;
   final TextStyle? style;
   final int? maxLines;
@@ -35,8 +37,17 @@ class SourceNameText extends ConsumerWidget {
     final settings = ref.watch(vodSourceCustomizationsProvider).value;
     final alias = settings?.forSource(source.id).displayName ?? '';
     final name = alias.isEmpty ? source.name : alias;
+    final label = format?.call(name) ?? name;
+    final limit = maxCharacters;
+    final shortName = limit == null
+        ? name
+        : name.characters.take(limit).toString();
+    final displayLabel = shortName == name
+        ? label
+        : format?.call(shortName) ?? shortName;
     return Text(
-      format?.call(name) ?? name,
+      displayLabel,
+      semanticsLabel: displayLabel == label ? null : label,
       style: style,
       maxLines: maxLines,
       overflow: overflow,

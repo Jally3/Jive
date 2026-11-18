@@ -364,8 +364,27 @@ Future<void> _selectHomeFeed(WidgetTester tester, String label) async {
   if (find.byKey(const ValueKey('home-filter-sidebar')).evaluate().isEmpty) {
     await _toggleFilterSidebar(tester);
   }
-  await tester.tap(find.widgetWithText(ListTile, label));
+  await tester.tap(await _revealHomeFeed(tester, label));
   await pumpNavigationFrames(tester);
+}
+
+Future<Finder> _revealHomeFeed(WidgetTester tester, String label) async {
+  final sidebar = find.byKey(const ValueKey('home-filter-sidebar'));
+  final tile = find.descendant(
+    of: sidebar,
+    matching: find.widgetWithText(ListTile, label),
+  );
+  final scrollable = find.descendant(
+    of: sidebar,
+    matching: find.byType(Scrollable),
+  );
+  if (tile.evaluate().isEmpty) {
+    tester.state<ScrollableState>(scrollable).position.jumpTo(0);
+    await tester.pump();
+  }
+  await tester.scrollUntilVisible(tile, 48, scrollable: scrollable);
+  await pumpNavigationFrames(tester);
+  return tile;
 }
 
 void main() {
@@ -600,9 +619,9 @@ void main() {
       await _toggleFilterSidebar(tester);
       expect(labelInHeader, findsOneWidget);
       expect(find.byTooltip('收起栏目筛选'), findsOneWidget);
-      for (final label in ['综合', '推荐', '新片', '热门', '高分']) {
+      for (final label in ['综合', '豆瓣热门', '推荐', '新片', '热门', '高分']) {
         final tile = tester.widget<ListTile>(
-          find.widgetWithText(ListTile, label),
+          await _revealHomeFeed(tester, label),
         );
         expect(tile.selected, label == '综合');
       }

@@ -3,7 +3,10 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 import 'package:jive/app/app.dart';
+import 'package:jive/data/catalog/home_discovery_repository.dart';
 import 'package:jive/app/theme.dart';
 import 'package:jive/features/splash/splash_page.dart';
 import 'package:jive/features/search/search_launch_request.dart';
@@ -22,6 +25,7 @@ import 'package:jive/domain/vod_source.dart';
 import 'package:jive/domain/watch_record.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'fixtures/home_discovery_fixture.dart';
 import 'support/navigation_frames.dart';
 
 final _testSource = VodSource(
@@ -99,6 +103,39 @@ class _FakeRepository implements VideoRepository {
   }) => fetchDetail(source, ref);
 }
 
+class _DiscoveryFailureRepository extends _FakeRepository {
+  @override
+  Future<VideoPage> fetchPage(
+    VodSource source, {
+    int page = 1,
+    int? categoryId,
+    String? keyword,
+  }) async {
+    if (keyword == '谷雨') {
+      if (source.id == _testSource.id) throw const VideoDataException('网络连接失败');
+      return VideoPage(
+        page: 1,
+        pageCount: 1,
+        items: [
+          Video(
+            id: 'rain',
+            sourceId: source.id,
+            title: '谷雨',
+            category: '国产剧',
+            remarks: '全30集',
+          ),
+        ],
+      );
+    }
+    return super.fetchPage(
+      source,
+      page: page,
+      categoryId: categoryId,
+      keyword: keyword,
+    );
+  }
+}
+
 class _TreeCategoryRepository extends _FakeRepository {
   @override
   Future<List<VideoCategory>> fetchCategories(VodSource source) async => const [
@@ -111,6 +148,10 @@ class _TreeCategoryRepository extends _FakeRepository {
 
 final _testOverrides = [
   videoRepositoryProvider.overrideWithValue(_FakeRepository()),
+  ..._appOverrides,
+];
+
+final _appOverrides = [
   vodSourceRegistryProvider.overrideWith(
     (ref) async => VodSourceRegistry([_testSource, _altSource], {}),
   ),
@@ -348,12 +389,9 @@ void main() {
     expect(find.byTooltip('隐藏继续观看').hitTestable(), findsOneWidget);
     await tester.tap(find.text('我的'));
     await pumpNavigationFrames(tester);
-    expect(
-      tester.getTopLeft(find.text('播放源')).dy,
-      greaterThan(tester.getTopLeft(find.text('离线下载')).dy),
-    );
-    await tester.ensureVisible(find.text('设置'));
-    expect(find.text('设置').hitTestable(), findsOneWidget);
+    for (final label in ['离线下载', '播放源', '设置']) {
+      expect(find.text(label).hitTestable(), findsOneWidget);
+    }
     expect(tester.takeException(), isNull);
   });
 
@@ -731,6 +769,60 @@ void main() {
     expect(find.text('输入片名开始搜索'), findsOneWidget);
     expect(find.byTooltip('清空'), findsNothing);
   });
+
+  testWidgets(
+    'Douban lookup failure opens normal search and finds an alternate source',
+    (tester) async {
+      final fixture = discoveryFixture(
+        fetchedAt: DateTime.now().toUtc().toIso8601String(),
+      );
+      fixture['items']['douban:1'].addAll({'title': '谷雨', 'seasonNumber': 1});
+      final container = ProviderContainer(
+        overrides: [
+          ..._appOverrides,
+          videoRepositoryProvider.overrideWithValue(
+            _DiscoveryFailureRepository(),
+          ),
+          homeDiscoveryRepositoryProvider.overrideWith(
+            (_) => HomeDiscoveryRepository(
+              client: MockClient(
+                (_) async =>
+                    http.Response.bytes(utf8.encode(jsonEncode(fixture)), 200),
+              ),
+            ),
+          ),
+        ],
+      );
+      addTearDown(container.dispose);
+      await container.read(vodSourceRegistryProvider.future);
+      await _pumpReadyApp(tester, container);
+      final filter = find.byKey(const ValueKey('home-filter-button'));
+      await tester.tap(filter);
+      await pumpNavigationFrames(tester);
+      final feed = find.widgetWithText(ListTile, '豆瓣热门');
+      await tester.ensureVisible(feed);
+      await tester.tap(feed);
+      await pumpNavigationFrames(tester);
+      await tester.tap(filter);
+      await pumpNavigationFrames(tester);
+      await tester.tap(find.byKey(const ValueKey('discovery-douban:1')));
+      await pumpNavigationFrames(tester);
+      expect(find.text('测试源查找未完成，可重试'), findsOneWidget);
+      await tester.tap(find.text('前往搜索页'));
+      await pumpNavigationFrames(tester);
+      await pumpNavigationFrames(tester);
+      expect(
+        tester.widget<TextField>(find.byType(TextField)).controller!.text,
+        '谷雨',
+      );
+      expect(
+        container.read(searchLaunchRequestProvider)?.mode,
+        SearchLaunchMode.normal,
+      );
+      expect(find.text('谷雨'), findsWidgets);
+      expect(find.textContaining('全30集'), findsWidgets);
+    },
+  );
 
   testWidgets('review request opens Search with keyword and current source', (
     tester,

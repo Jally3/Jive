@@ -350,6 +350,9 @@ class RemoteTmdbCatalogRepository
     VideoFeed.topRated => 'top_rated',
     VideoFeed.recommended => throw const TmdbCatalogException('猜你喜欢不是 TMDB 榜单'),
     VideoFeed.updated => 'updated',
+    VideoFeed.doubanPopular => throw const TmdbCatalogException(
+      '豆瓣热门不是 TMDB 榜单',
+    ),
   };
 
   static String _cacheKey(VideoFeed feed) =>

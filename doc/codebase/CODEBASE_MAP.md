@@ -49,7 +49,7 @@ lib/domain/
 ├── app_update_info.dart               # APK 清单：版本、直链/固定蒲公英页模式、说明及可选 SHA-256/文件大小
 ├── recommendation.dart                # 后端推荐候选、模式、会话、分页、元数据与缓存模型
 ├── video.dart                         # 核心模型：Video / VideoRef / Episode / PlaybackLine / VideoCategory / VideoPage
-├── video_feed.dart                    # 首页内容维度：默认 / 猜你喜欢 / 最新 / 最热 / 高分
+├── video_feed.dart                    # 首页栏目：综合 / 推荐 / 新片 / 热门 / 高分 / 豆瓣热门
 ├── home_discovery.dart                # 豆瓣发现 bundle、来源时间与本地可见投影（36h 旧数据、7d 隐藏）
 ├── tmdb_catalog.dart                  # TMDB Catalog 模型：条目、媒体类型、五种筛选范围与快照解析
 ├── video_search_target.dart           # 跨源搜索目标：脱离 VideoRef 统一承载标题/别名/年份/媒体类型/季数
@@ -223,6 +223,10 @@ lib/features/
 │   ├── home_page.dart                 # 首页壳：控制器装配、Feed/分类选中状态、跨源查找与不可用流程、我的频道管理
 │   ├── category_channels_page.dart    # 「全部频道」全屏页：我的频道自适应网格（手机 4 列、平板 5–8 列）、编辑模式增删与拖拽排序、全部分类分组
 │   ├── widgets/
+│   │   ├── home_hot_banners.dart       # 热门循环轮播：图片磁盘缓存与相邻预解码、最多双并发预加载、图片就绪后自动切换、手动后 10 秒恢复及生命周期暂停
+│   │   ├── home_immersive_header.dart  # 手机和 iPad 首页沉浸封面：顶部安全区、透明状态栏与滚动折叠
+│   │   ├── home_discovery_body.dart    # 豆瓣元数据网格、来源/时间/评分及侧栏让位；不批量匹配 VOD
+│   │   ├── discovery_video_card.dart   # 豆瓣发现海报卡片：4:5 海报/完整缺图占位、独立豆瓣评分与点击入口
 │   │   ├── home_category_header.dart   # 固定分类栏：内嵌筛选侧栏入口、横滑筛选项、按需展开的子分类行与钉住 HeaderDelegate
 │   │   ├── home_recommended_body.dart  # 推荐流 body：状态视图、匹配进度横幅、加载更多控制与不可用候选列表
 │   │   ├── home_curated_body.dart      # 策展榜单 body：状态视图、匹配摘要、失败重试与继续加载
@@ -234,11 +238,13 @@ lib/features/
 │   │   ├── curated_video_card.dart          # 策展专用卡片：Catalog 海报/排名/评分即时展示及七种来源匹配状态
 │   │   └── recommendation_unavailable_section.dart # 推荐未匹配/歧义折叠区：默认海报、状态摘要与手动确认入口
 │   ├── controllers/
+│   │   ├── discovery_feed_controller.dart # 独立发现加载、分类及本地过期时钟，不依赖 VOD 源
 │   │   ├── paged_video_controller.dart      # 首页 VOD 源分页控制器：加载更多、错误态、首页结果 2 分钟快照缓存
 │   │   ├── curated_feed_controller.dart     # TMDB 策展 Feed：固定排名 Slot、逐项流式匹配、确定性去重、分页与可恢复会话
 │   │   ├── recommended_feed_controller.dart # NDJSON 候选边收边匹配/临时展示，done 提交与失败回滚；Tab/切源保留 Session，按来源重建匹配
 │   │   └── vod_feed_controller_base.dart    # 推荐/策展控制器公共基类：来源与查询池接线、来源指纹、池租约获取与检索证据记录
 │   └── support/
+│       ├── discovery_item_opener.dart     # 点击时严格身份搜索、同源在途去重与 generation 取消
 │       ├── curated_vod_search_pool.dart     # Home 生命周期 VOD 查询池：同步 ready 读取、SingleFlight、来源隔离、TTL/LRU 与清理/取消
 │       └── home_scroll_memory.dart          # Feed 滚动记忆 FeedScrollMemory：按 key 保存/恢复滚动位置、滚动过渡与返回顶部可见性
 ├── search/
@@ -360,4 +366,13 @@ test/
 - `test/fixtures/home_discovery_fixture.dart`：原子 bundle 测试样本。
 - `test/domain/home_discovery_test.dart`：nullable、结构校验、来源去重与本地失效。
 - `test/data/catalog/home_discovery_repository_test.dart`：缓存优先、ETag/304、24h 验证、单飞与失败保留。
+- `test/features/home/discovery_feed_controller_test.dart`：独立分类与本地定时过期通知。
 - `test/data/content/discovery_video_matcher_test.dart`：缺失身份下唯一标题、常见来源类型、年份消歧、季度冲突与多候选回归。
+- `test/features/home/discovery_item_opener_test.dart`：缺失年份/季号的真实点击链路、季度冲突、无搜索来源与切源取消。
+- `test/features/home/home_discovery_body_test.dart`：首页集成、手机和 iPad 沉浸封面、iPad 窄窗回退与吸顶；无搜索来源浏览、缺图双列布局、侧栏让位与大字体重排。
+- `test/features/home/home_hot_banners_test.dart`：0/1 条、自动/手动切换、减少动态效果、后台/视口/路由暂停。
+
+## 首页独立轮播增量（2026-11-17）
+
+`home_discovery.dart` 解析可选bannerFeed和独立TMDB季度身份；discovery_feed_controller维护统计期的陈旧/过期定时；
+HomeHotBanners展示原生横图、来源日期和陈旧提示；旧DTO和豆瓣浏览仍兼容。实际切榜及8条启用由后端审核输入控制。

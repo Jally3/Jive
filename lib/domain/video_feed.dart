@@ -1,4 +1,11 @@
-enum VideoFeed { updated, recommended, popular, newReleases, topRated }
+enum VideoFeed {
+  updated,
+  recommended,
+  popular,
+  newReleases,
+  topRated,
+  doubanPopular,
+}
 
 extension VideoFeedLabel on VideoFeed {
   String get label => switch (this) {
@@ -7,5 +14,6 @@ extension VideoFeedLabel on VideoFeed {
     VideoFeed.popular => '热门',
     VideoFeed.newReleases => '新片',
     VideoFeed.topRated => '高分',
+    VideoFeed.doubanPopular => '豆瓣热门',
   };
 }

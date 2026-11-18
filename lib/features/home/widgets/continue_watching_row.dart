@@ -21,7 +21,9 @@ final continueWatchingSessionHiddenProvider =
     );
 
 class ContinueWatchingSection extends ConsumerWidget {
-  const ContinueWatchingSection({super.key});
+  const ContinueWatchingSection({super.key, this.topPadding = 0});
+
+  final double topPadding;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -40,7 +42,7 @@ class ContinueWatchingSection extends ConsumerWidget {
       child: record == null
           ? SizedBox(width: double.infinity)
           : Padding(
-              padding: EdgeInsets.fromLTRB(16, 0, 16, 8),
+              padding: EdgeInsets.fromLTRB(16, topPadding, 16, 8),
               child: _ContinueWatchingBar(record: record),
             ),
     );

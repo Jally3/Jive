@@ -17,6 +17,7 @@ import '../data/vod_source/vod_source_config.dart';
 import '../features/download/download_management_page.dart';
 import '../data/vod_source/vod_source_registry.dart';
 import '../features/home/home_page.dart';
+import '../features/home/widgets/home_hot_banners.dart';
 import '../features/profile/profile_page.dart';
 import '../features/search/search_page.dart';
 import '../features/search/search_launch_request.dart';
@@ -38,7 +39,10 @@ class JiveApp extends ConsumerWidget {
         theme: buildLightTheme(),
         darkTheme: buildDarkTheme(),
         themeMode: themeMode,
-        navigatorObservers: [ref.watch(screenAwakeRouteObserverProvider)],
+        navigatorObservers: [
+          ref.watch(screenAwakeRouteObserverProvider),
+          ref.watch(homeDiscoveryRouteObserverProvider),
+        ],
         builder: (context, child) => AnnotatedRegion<SystemUiOverlayStyle>(
           value: Theme.of(context).brightness == Brightness.dark
               ? SystemUiOverlayStyle.light

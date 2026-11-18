@@ -539,8 +539,17 @@ class _SourcePanelState extends ConsumerState<SourcePanel> {
 }
 
 class SourceIndicatorButton extends ConsumerWidget {
-  const SourceIndicatorButton({super.key, this.overrideSelectedId});
+  const SourceIndicatorButton({
+    super.key,
+    this.overrideSelectedId,
+    this.style,
+    this.compact = false,
+    this.nameCharacterLimit,
+  });
   final String? overrideSelectedId;
+  final ButtonStyle? style;
+  final bool compact;
+  final int? nameCharacterLimit;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -548,45 +557,84 @@ class SourceIndicatorButton extends ConsumerWidget {
         overrideSelectedId ?? ref.watch(selectedVodSourceProvider).value?.id;
     final registry = ref.watch(vodSourceRegistryProvider).value;
     final source = registry?.findById(sourceId ?? '');
+    final isiOS = Theme.of(context).platform == TargetPlatform.iOS;
+    final labelStyle = TextStyle(
+      fontSize: compact ? 12 : 13,
+      fontWeight: FontWeight.w500,
+    );
+    final label = Semantics(
+      hint: '切换来源',
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Flexible(
+            child: source == null
+                ? Text(
+                    sourceId ?? '加载中',
+                    style: compact ? labelStyle : null,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  )
+                : SourceNameText(
+                    source: source,
+                    maxCharacters: nameCharacterLimit,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: labelStyle,
+                  ),
+          ),
+          const SizedBox(width: 4),
+          ExcludeSemantics(
+            child: Text('▾', style: TextStyle(fontSize: compact ? 10 : 13)),
+          ),
+        ],
+      ),
+    );
     return ConstrainedBox(
       constraints: BoxConstraints(
         maxWidth: (MediaQuery.sizeOf(context).width * .45).clamp(80.0, 240.0),
       ),
-      child: TextButton.icon(
+      child: TextButton(
         key: const ValueKey('source-indicator-button'),
         onPressed: () =>
             SourceSelectorSheet.show(context, selectedId: overrideSelectedId),
-        style: TextButton.styleFrom(
-          foregroundColor: context.appColors.secondary,
-          padding: const EdgeInsets.symmetric(horizontal: 12),
+        style: (style ?? const ButtonStyle()).merge(
+          TextButton.styleFrom(
+            foregroundColor: context.appColors.secondary,
+            padding: compact
+                ? EdgeInsets.zero
+                : const EdgeInsets.symmetric(horizontal: 12),
+            minimumSize: compact ? const Size(44, 48) : null,
+            tapTargetSize: compact ? MaterialTapTargetSize.padded : null,
+            visualDensity: compact && isiOS
+                ? const VisualDensity(vertical: -1)
+                : null,
+            alignment: compact ? Alignment.topCenter : null,
+          ),
         ),
-        icon: const Icon(Icons.source_outlined, size: 16),
-        label: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Flexible(
-              child: source == null
-                  ? Text(
-                      sourceId ?? '加载中',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                    )
-                  : SourceNameText(
-                      source: source,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
-                        fontSize: 13,
-                        fontWeight: FontWeight.w500,
+        child: compact
+            ? Padding(
+                padding: EdgeInsets.only(top: isiOS ? 2 : 4),
+                child: Ink(
+                  key: const ValueKey('source-indicator-capsule'),
+                  decoration: const ShapeDecoration(
+                    color: Color(0x94000000),
+                    shape: StadiumBorder(),
+                  ),
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(minHeight: 28),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 8),
+                      child: Align(
+                        widthFactor: 1,
+                        heightFactor: 1,
+                        child: label,
                       ),
                     ),
-            ),
-            const SizedBox(width: 4),
-            const ExcludeSemantics(
-              child: Text('▾', style: TextStyle(fontSize: 13)),
-            ),
-          ],
-        ),
+                  ),
+                ),
+              )
+            : label,
       ),
     );
   }

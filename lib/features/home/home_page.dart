@@ -5,6 +5,13 @@ import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../app/theme.dart';
+import '../../domain/home_discovery.dart';
+import '../../data/catalog/home_discovery_repository.dart';
+import 'controllers/discovery_feed_controller.dart';
+import 'support/discovery_item_opener.dart';
+import 'widgets/home_discovery_body.dart';
+import 'widgets/home_hot_banners.dart';
+import 'widgets/home_immersive_header.dart';
 import '../../shared/app_states.dart';
 import '../../data/content/category_nav.dart';
 import '../../data/content/content_filter_policy.dart';
@@ -54,12 +61,17 @@ class HomePage extends ConsumerStatefulWidget {
 class _HomePageState extends ConsumerState<HomePage> {
   static const _productEnabledFeeds = [
     VideoFeed.updated,
+    VideoFeed.doubanPopular,
     VideoFeed.recommended,
     VideoFeed.newReleases,
     VideoFeed.popular,
     VideoFeed.topRated,
   ];
 
+  late final DiscoveryFeedController _discovery;
+  DiscoveryItemOpener? _discoveryOpener;
+  int _discoveryClick = 0;
+  String? _discoveryProgress;
   PagedVideoController? controller;
   CuratedFeedController? curatedController;
   RecommendedFeedController? recommendedController;
@@ -88,6 +100,7 @@ class _HomePageState extends ConsumerState<HomePage> {
   bool _filterSidebarOpen = false;
   final _filmGridKey = GlobalKey();
   final _categoryHeaderKey = GlobalKey();
+  final _hotBannersKey = GlobalKey();
   final _filterSidebarLink = LayerLink();
   bool _channelsPageOpen = false;
   final Map<int, GlobalKey> _leafTabKeys = {};
@@ -98,9 +111,19 @@ class _HomePageState extends ConsumerState<HomePage> {
   void initState() {
     super.initState();
     widget.active?.addListener(_handleAppTabVisibility);
+    _discovery = DiscoveryFeedController(
+      ref.read(homeDiscoveryRepositoryProvider),
+    )..addListener(_changed);
+    unawaited(_discovery.load());
   }
 
   void _handleAppTabVisibility() {
+    if (!mounted) return;
+    if (widget.active?.value == false) {
+      _discoveryClick++;
+      _discoveryProgress = null;
+    }
+    setState(() {});
     recommendedController?.setViewActive(
       (widget.active?.value ?? true) && _selectedFeed == VideoFeed.recommended,
     );
@@ -115,6 +138,9 @@ class _HomePageState extends ConsumerState<HomePage> {
     curatedController?.dispose();
     recommendedController?.removeListener(_changed);
     recommendedController?.dispose();
+    _discoveryOpener?.cancel();
+    _discovery.removeListener(_changed);
+    _discovery.dispose();
     _curatedSearchPool.close();
     _scrollMemory.dispose();
     super.dispose();
@@ -156,7 +182,8 @@ class _HomePageState extends ConsumerState<HomePage> {
     final constraints = grid.constraints;
     if (constraints.scrollOffset <= 0) return null;
     final layout = grid.gridDelegate.getLayout(constraints);
-    final visibleOffset = constraints.scrollOffset + header.height;
+    final visibleOffset =
+        constraints.scrollOffset + header.height + _heroTopInset;
     final index = layout.getMinChildIndexForScrollOffset(visibleOffset);
     final lastChild = grid.lastChild;
     if (lastChild != null && index > grid.indexOf(lastChild)) return null;
@@ -184,7 +211,8 @@ class _HomePageState extends ConsumerState<HomePage> {
     return constraints.precedingScrollExtent +
         tile.scrollOffset +
         anchor.inset.clamp(0.0, tile.mainAxisExtent) -
-        header.height;
+        header.height -
+        _heroTopInset;
   }
 
   static const double _sidebarLabelSize = 16;
@@ -267,7 +295,8 @@ class _HomePageState extends ConsumerState<HomePage> {
         crossAxisExtent: constraints.crossAxisExtent + _sidebarWidth,
       ),
     );
-    final visibleOffset = fullWidthOffset - gridStart + header.height;
+    final visibleOffset =
+        fullWidthOffset - gridStart + header.height + _heroTopInset;
     final index = fullLayout.getMinChildIndexForScrollOffset(visibleOffset);
     final inset =
         visibleOffset - fullLayout.getGeometryForChildIndex(index).scrollOffset;
@@ -288,13 +317,17 @@ class _HomePageState extends ConsumerState<HomePage> {
       ? '${source.id}|${_selectedFeed.name}|${selectedCategoryId ?? ''}'
       : _selectedFeed == VideoFeed.recommended
       ? '${source.id}|${_selectedFeed.name}'
-      : '${source.id}|${_selectedFeed.name}|${_catalogScope.name}';
+      : '${source.id}|${_selectedFeed.name}|${_selectedFeed == VideoFeed.doubanPopular ? _discovery.scope.name : _catalogScope.name}';
 
   void _ensureController(VodSource source) {
     final sourceFingerprint = curatedVodSourceFingerprint(source);
     if (controller != null && _activeSourceFingerprint == sourceFingerprint) {
       return;
     }
+    _discoveryOpener?.cancel();
+    _discoveryOpener = null;
+    _discoveryClick++;
+    _discoveryProgress = null;
     final retainedRecommendation = recommendedController;
     if (_activeSourceId == source.id &&
         _activeSourceFingerprint != null &&
@@ -315,7 +348,8 @@ class _HomePageState extends ConsumerState<HomePage> {
       source: source,
       feed:
           _selectedFeed == VideoFeed.updated ||
-              _selectedFeed == VideoFeed.recommended
+              _selectedFeed == VideoFeed.recommended ||
+              _selectedFeed == VideoFeed.doubanPopular
           ? VideoFeed.newReleases
           : _selectedFeed,
       scope: _catalogScope,
@@ -349,7 +383,7 @@ class _HomePageState extends ConsumerState<HomePage> {
     _selectedRootId = null;
     selectedCategoryId = null;
     _leafTabsExpanded = false;
-    _filterSidebarOpen = false;
+    _filterSidebarOpen = _isIPad;
     _lastSelectedLeafByRoot.clear();
     _leafTabKeys.clear();
     categoryError = null;
@@ -360,7 +394,7 @@ class _HomePageState extends ConsumerState<HomePage> {
       final recommendation = recommendedController!;
       recommendation.setViewActive(widget.active?.value ?? true);
       if (!recommendation.hasLoadedState) _loadRecommendations();
-    } else {
+    } else if (_selectedFeed != VideoFeed.doubanPopular) {
       curatedController!.loadInitial();
     }
     _loadCategories(source);
@@ -474,7 +508,9 @@ class _HomePageState extends ConsumerState<HomePage> {
 
   Future<void> _selectFeed(VodSource source, VideoFeed feed) async {
     if (_selectedFeed == feed) return;
-    if (feed != VideoFeed.updated && !source.search) {
+    if (feed != VideoFeed.updated &&
+        feed != VideoFeed.doubanPopular &&
+        !source.search) {
       showAppToast(context, '当前来源不支持榜单资源检索');
       return;
     }
@@ -486,7 +522,11 @@ class _HomePageState extends ConsumerState<HomePage> {
     if (_selectedFeed == VideoFeed.recommended) {
       recommendedController?.setViewActive(false);
     }
-    setState(() => _selectedFeed = feed);
+    setState(() {
+      _discoveryClick++;
+      _discoveryProgress = null;
+      _selectedFeed = feed;
+    });
     if (feed == VideoFeed.updated) {
       await controller?.loadInitial(
         category: selectedCategoryId,
@@ -498,6 +538,8 @@ class _HomePageState extends ConsumerState<HomePage> {
       if (!(recommendation?.hasLoadedState ?? false)) {
         await _loadRecommendations();
       }
+    } else if (feed == VideoFeed.doubanPopular) {
+      await _discovery.load();
     } else {
       await curatedController?.selectFeed(feed);
     }
@@ -616,6 +658,78 @@ class _HomePageState extends ConsumerState<HomePage> {
   Future<void> _resetMyChannels(VodSource source) async {
     setState(() => _myChannelIds = null);
     await MyChannelsStore.reset(source.id);
+  }
+
+  Future<void> _openDiscovery(HomeDiscoveryItem item, VodSource source) async {
+    final registry = ref.read(vodSourceRegistryProvider).value;
+    if (registry == null) return;
+    final service = CrossSourceSearchService(
+      repository: ref.read(videoRepositoryProvider),
+      registry: registry,
+    );
+    final opener = _discoveryOpener ??= DiscoveryItemOpener(service);
+    final click = ++_discoveryClick;
+    final fingerprint = curatedVodSourceFingerprint(source);
+    bool current() =>
+        mounted &&
+        click == _discoveryClick &&
+        _activeSourceFingerprint == fingerprint &&
+        ref.read(selectedVodSourceProvider).value != null &&
+        curatedVodSourceFingerprint(
+              ref.read(selectedVodSourceProvider).value!,
+            ) ==
+            fingerprint;
+    if (_discoveryProgress != null) setState(() => _discoveryProgress = null);
+    final delay = Timer(const Duration(milliseconds: 400), () {
+      if (current() && ModalRoute.of(context)?.isCurrent == true) {
+        setState(
+          () => _discoveryProgress = '正在${source.name}查找《${item.title}》',
+        );
+      }
+    });
+    final CrossSourceSearchResult? result;
+    try {
+      result = await opener.open(item, source);
+    } finally {
+      delay.cancel();
+      if (mounted && click == _discoveryClick && _discoveryProgress != null) {
+        setState(() => _discoveryProgress = null);
+      }
+    }
+    if (!mounted ||
+        !current() ||
+        result == null ||
+        ModalRoute.of(context)?.isCurrent == false) {
+      return;
+    }
+    if (result.status == CrossSourceSearchStatus.matched &&
+        result.candidate != null) {
+      _open(result.candidate!);
+      return;
+    }
+    final alternatives = service.candidateSources(
+      excludedSourceId: source.id,
+      limit: 3,
+    );
+    final action = await showDiscoveryCandidateSheet(
+      context,
+      item: item,
+      result: result,
+      alternatives: alternatives,
+      onOpen: _open,
+      onRetry: () => _openDiscovery(item, source),
+      onSearchAll: () => ref
+          .read(searchLaunchRequestProvider.notifier)
+          .launch(keyword: item.title, sourceId: source.id),
+      onSearch: (other) => ref
+          .read(searchLaunchRequestProvider.notifier)
+          .launch(
+            keyword: item.title,
+            sourceId: other.id,
+            mode: SearchLaunchMode.reviewCurrentSource,
+          ),
+    );
+    if (current()) action?.call();
   }
 
   void _open(Video video) {
@@ -891,23 +1005,58 @@ class _HomePageState extends ConsumerState<HomePage> {
       setState(() {});
     });
     final sourceState = ref.watch(selectedVodSourceProvider);
-    return SafeArea(
-      // bottom: false —— extendBody 会把底部导航栏高度计入 MediaQuery.padding，
-      // 若此处消费掉，网格就无法延伸到毛玻璃导航栏下方。
-      bottom: false,
-      child: sourceState.when(
-        loading: () => AppLoadingView(label: '正在加载来源…'),
-        error: (error, _) => AppErrorView(
+    return sourceState.when(
+      loading: () => const SafeArea(
+        bottom: false,
+        child: AppLoadingView(label: '正在加载来源…'),
+      ),
+      error: (error, _) => SafeArea(
+        bottom: false,
+        child: AppErrorView(
           message: '$error',
           onRetry: () => ref.invalidate(selectedVodSourceProvider),
         ),
-        data: (source) {
-          _ensureController(source);
-          return _buildContent(source);
-        },
       ),
+      data: (source) {
+        _ensureController(source);
+        // Preserve the bottom inset for the grid beneath the floating navigation.
+        return SafeArea(
+          top: !_immersiveHero,
+          bottom: false,
+          child: _buildContent(source),
+        );
+      },
     );
   }
+
+  bool get _isIPad =>
+      !kIsWeb &&
+      Theme.of(context).platform == TargetPlatform.iOS &&
+      MediaQuery.sizeOf(context).shortestSide >= 600;
+
+  bool get _immersiveHero =>
+      _selectedFeed == VideoFeed.updated &&
+      (_discovery.view?.banners.any((item) => item.backdropUrl != null) ??
+          false) &&
+      (_isPhone || (_isIPad && MediaQuery.sizeOf(context).width >= 760));
+
+  bool get _isPhone {
+    final platform = Theme.of(context).platform;
+    final window = MediaQuery.sizeOf(context);
+    if (kIsWeb ||
+        (platform != TargetPlatform.iOS &&
+            platform != TargetPlatform.android) ||
+        window.shortestSide >= 600) {
+      return false;
+    }
+    // The display stays tablet-sized when its app window enters Split View.
+    final display = View.of(context).display;
+    return display.size.isEmpty ||
+        display.size.shortestSide / display.devicePixelRatio < 600;
+  }
+
+  double get _heroTopInset =>
+      _immersiveHero ? MediaQuery.paddingOf(context).top : 0;
 
   bool _onContentScroll(ScrollNotification notification) {
     if (_selectedFeed == VideoFeed.updated &&
@@ -934,6 +1083,23 @@ class _HomePageState extends ConsumerState<HomePage> {
           child: _body(source),
         ),
       ),
+      if (_discoveryProgress case final message?)
+        Positioned.fill(
+          child: IgnorePointer(
+            child: Center(
+              child: Semantics(
+                liveRegion: true,
+                child: Chip(
+                  label: Text(
+                    message,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
       if (_filterSidebarOpen)
         Positioned.fill(
           child: Align(
@@ -953,6 +1119,19 @@ class _HomePageState extends ConsumerState<HomePage> {
   );
 
   List<Widget> _homeHeaderSlivers(VodSource source) {
+    final immersive = _immersiveHero;
+    final compact = immersive && _isPhone;
+    final heroHeight = immersive ? _immersiveHeroHeight : null;
+    final banners = _selectedFeed == VideoFeed.updated
+        ? HomeHotBanners(
+            key: _hotBannersKey,
+            items: _discovery.view?.banners ?? [],
+            active: widget.active?.value ?? true,
+            immersiveHeight: heroHeight,
+            compact: compact,
+            onTap: (item) => _openDiscovery(item, source),
+          )
+        : null;
     final expandedChildren =
         _selectedFeed == VideoFeed.updated &&
             _leafTabsExpanded &&
@@ -966,16 +1145,38 @@ class _HomePageState extends ConsumerState<HomePage> {
             : HomeCategoryHeader.childRowHeight(context)) +
         1;
     return [
-      SliverToBoxAdapter(child: _introHeader()),
-      SliverToBoxAdapter(child: ContinueWatchingSection()),
+      if (immersive)
+        SliverPersistentHeader(
+          key: const ValueKey('home-immersive-header'),
+          pinned: true,
+          delegate: HomeImmersiveHeaderDelegate(
+            topInset: _heroTopInset,
+            height: heroHeight!,
+            surface: context.appColors.background,
+            carousel: banners!,
+            toolbar: _introHeader(overArtwork: true, compact: compact),
+          ),
+        )
+      else
+        SliverToBoxAdapter(child: _introHeader()),
+      SliverToBoxAdapter(
+        child: ContinueWatchingSection(topPadding: immersive ? 8 : 0),
+      ),
+      if (!immersive && banners != null) SliverToBoxAdapter(child: banners),
       SliverPersistentHeader(
         pinned: true,
         delegate: HomePinnedHeaderDelegate(
           height: headerHeight,
           child: HomeCategoryHeader(
+            opaque: immersive,
             sourceId: source.id,
             selectedFeed: _selectedFeed,
             catalogScope: _catalogScope,
+            discoveryScope: _discovery.scope,
+            onSelectDiscoveryScope: (scope) {
+              _scrollMemory.resetAfterBuild();
+              _discovery.selectScope(scope);
+            },
             selectedRootId: _selectedRootId,
             selectedCategoryId: selectedCategoryId,
             visibleRoots: _visibleRoots,
@@ -999,31 +1200,80 @@ class _HomePageState extends ConsumerState<HomePage> {
     ];
   }
 
-  Widget _introHeader() => Container(
-    key: const ValueKey('home-intro-header'),
-    color: context.appColors.background.withValues(alpha: 0.55),
-    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-    child: Row(
-      children: [
-        Expanded(
-          child: Padding(
-            padding: const EdgeInsetsDirectional.only(start: 8),
-            child: Align(
-              alignment: AlignmentDirectional.centerStart,
-              child: GestureDetector(
-                behavior: HitTestBehavior.opaque,
-                onLongPress: _confirmToggleContentFilter,
-                child: ConstrainedBox(
-                  constraints: const BoxConstraints(minHeight: 48),
-                  child: const Align(
-                    widthFactor: 1,
-                    child: Text(
-                      'Jive',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        fontSize: 26,
-                        fontWeight: FontWeight.w700,
+  double get _immersiveHeroHeight {
+    final window = MediaQuery.sizeOf(context);
+    final titleSize = MediaQuery.textScalerOf(context).scale(25);
+    if (_isIPad) {
+      return (window.width * 0.4).clamp(320.0, 360.0) +
+          (titleSize - 50).clamp(0.0, 100.0);
+    }
+    final artworkHeight = (window.width * 0.60)
+        .clamp(220.0, 280.0)
+        .clamp(0.0, window.height * 0.55);
+    return _heroTopInset +
+        artworkHeight +
+        ((titleSize - 25) * 2).clamp(0.0, 130.0);
+  }
+
+  Widget _introHeader({bool overArtwork = false, bool compact = false}) {
+    final isiOS = Theme.of(context).platform == TargetPlatform.iOS;
+    final foreground = compact ? const Color(0xFFF7F4EE) : Colors.white;
+    return Container(
+      key: const ValueKey('home-intro-header'),
+      color: overArtwork
+          ? null
+          : context.appColors.background.withValues(alpha: 0.55),
+      padding: EdgeInsets.symmetric(horizontal: 8, vertical: compact ? 0 : 4),
+      child: Row(
+        children: [
+          Expanded(
+            child: Padding(
+              padding: const EdgeInsetsDirectional.only(start: 8),
+              child: Align(
+                alignment: AlignmentDirectional.centerStart,
+                heightFactor: 1,
+                child: GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onLongPress: _confirmToggleContentFilter,
+                  child: ConstrainedBox(
+                    constraints: BoxConstraints(
+                      minHeight: compact && isiOS ? 44 : 48,
+                      minWidth: compact ? 48 : 0,
+                    ),
+                    child: Align(
+                      alignment: compact
+                          ? AlignmentDirectional.topStart
+                          : Alignment.center,
+                      widthFactor: 1,
+                      heightFactor: 1,
+                      child: Padding(
+                        padding: EdgeInsets.only(
+                          top: compact ? (isiOS ? 2 : 4) : 0,
+                        ),
+                        child: Text(
+                          'Jive',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            color: overArtwork ? foreground : null,
+                            fontSize: compact ? 18 : 26,
+                            height: compact ? 28 / 18 : null,
+                            fontWeight: compact
+                                ? FontWeight.w600
+                                : FontWeight.w700,
+                            shadows: overArtwork
+                                ? [
+                                    Shadow(
+                                      color: compact
+                                          ? Colors.black54
+                                          : Colors.black87,
+                                      blurRadius: compact ? 3 : 5,
+                                      offset: const Offset(0, 1),
+                                    ),
+                                  ]
+                                : null,
+                          ),
+                        ),
                       ),
                     ),
                   ),
@@ -1031,16 +1281,28 @@ class _HomePageState extends ConsumerState<HomePage> {
               ),
             ),
           ),
-        ),
-        const Expanded(
-          child: Align(
-            alignment: AlignmentDirectional.centerEnd,
-            child: SourceIndicatorButton(),
+          Expanded(
+            child: Align(
+              alignment: AlignmentDirectional.centerEnd,
+              heightFactor: 1,
+              child: SourceIndicatorButton(
+                compact: compact,
+                nameCharacterLimit: _isPhone ? 2 : null,
+                style: overArtwork
+                    ? TextButton.styleFrom(
+                        foregroundColor: foreground,
+                        backgroundColor: compact
+                            ? Colors.transparent
+                            : const Color(0x9909090B),
+                      )
+                    : null,
+              ),
+            ),
           ),
-        ),
-      ],
-    ),
-  );
+        ],
+      ),
+    );
+  }
 
   /// 长按「Jive」标题切换敏感内容过滤（默认开启），选择持久化。
   Future<void> _confirmToggleContentFilter() async {
@@ -1068,7 +1330,29 @@ class _HomePageState extends ConsumerState<HomePage> {
     await ref.read(contentFilterEnabledProvider.notifier).setEnabled(!enabled);
   }
 
+  Future<void> _refreshBrowse(PagedVideoController browse) async {
+    await Future.wait([browse.refresh(), _discovery.load(forceRefresh: true)]);
+    final error = browse.error;
+    if (mounted &&
+        identical(controller, browse) &&
+        _selectedFeed == VideoFeed.updated &&
+        browse.items.isNotEmpty &&
+        error != null) {
+      showAppToast(context, error);
+    }
+  }
+
   Widget _body(VodSource source) {
+    if (_selectedFeed == VideoFeed.doubanPopular) {
+      return HomeDiscoveryBody(
+        controller: _discovery,
+        gridKey: _filmGridKey,
+        sidebarWidth: _reservedSidebarWidth,
+        headerSlivers: _homeHeaderSlivers(source),
+        scrollController: _scrollMemory.scrollController,
+        onTap: (item) => _openDiscovery(item, source),
+      );
+    }
     if (_selectedFeed == VideoFeed.recommended) {
       return _recommendedBody(source);
     }
@@ -1095,11 +1379,15 @@ class _HomePageState extends ConsumerState<HomePage> {
       );
     }
     if (c.items.isEmpty) {
-      return homeStateScrollView(
-        headerSlivers: _homeHeaderSlivers(source),
-        sidebarWidth: _reservedSidebarWidth,
-        controller: _scrollMemory.scrollController,
-        state: AppEmptyView(message: '暂时没有内容'),
+      return RefreshIndicator(
+        edgeOffset: _heroTopInset,
+        onRefresh: () => _refreshBrowse(c),
+        child: homeStateScrollView(
+          headerSlivers: _homeHeaderSlivers(source),
+          sidebarWidth: _reservedSidebarWidth,
+          controller: _scrollMemory.scrollController,
+          state: const AppEmptyView(message: '暂时没有内容'),
+        ),
       );
     }
     return NotificationListener<ScrollNotification>(
@@ -1117,7 +1405,8 @@ class _HomePageState extends ConsumerState<HomePage> {
         return false;
       },
       child: RefreshIndicator(
-        onRefresh: c.refresh,
+        edgeOffset: _heroTopInset,
+        onRefresh: () => _refreshBrowse(c),
         child: VideoGrid(
           videos: c.items,
           gridKey: _filmGridKey,

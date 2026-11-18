@@ -4,7 +4,7 @@ description: "Jive - a focused mobile video player MVP."
 # pub.dev using `flutter pub publish`. This is preferred for private packages.
 publish_to: 'none' # Remove this line if you wish to publish to pub.dev
 
-version: 1.2.1+7
+version: 1.3.0+7
 
 environment:
   sdk: ^3.9.2
@@ -66,6 +66,7 @@ flutter:
   assets:
     - assets/branding/splash_logo.png
     - assets/tmdb/v1/
+    - assets/fonts/ZCOOLKuaiLe-OFL.txt
 
   # To add assets to your application, add an assets section, like this:
   # assets:
@@ -78,25 +79,10 @@ flutter:
   # For details regarding adding assets from package dependencies, see
   # https://flutter.dev/to/asset-from-package
 
-  # To add custom fonts to your application, add a fonts section here,
-  # in this "flutter" section. Each entry in this list should have a
-  # "family" key with the font family name, and a "fonts" key with a
-  # list giving the asset and other descriptors for the font. For
-  # example:
-  # fonts:
-  #   - family: Schyler
-  #     fonts:
-  #       - asset: fonts/Schyler-Regular.ttf
-  #       - asset: fonts/Schyler-Italic.ttf
-  #         style: italic
-  #   - family: Trajan Pro
-  #     fonts:
-  #       - asset: fonts/TrajanPro.ttf
-  #       - asset: fonts/TrajanPro_Bold.ttf
-  #         weight: 700
-  #
-  # For details regarding fonts from package dependencies,
-  # see https://flutter.dev/to/font-from-package
+  fonts:
+    - family: ZCOOL KuaiLe
+      fonts:
+        - asset: assets/fonts/ZCOOLKuaiLe-Regular.ttf
 
 # Pinned Android output adapter; see third_party/video_player_android/JIVE_PATCH.md.
 dependency_overrides:

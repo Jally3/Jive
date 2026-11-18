@@ -1,3 +1,4 @@
+import '../../../domain/home_discovery.dart';
 import 'dart:math' as math;
 import 'dart:ui';
 
@@ -13,9 +14,12 @@ import '../category_channels_page.dart';
 class HomeCategoryHeader extends StatelessWidget {
   const HomeCategoryHeader({
     super.key,
+    this.opaque = false,
     required this.sourceId,
     required this.selectedFeed,
     required this.catalogScope,
+    this.discoveryScope = DiscoveryScope.all,
+    this.onSelectDiscoveryScope,
     required this.selectedRootId,
     required this.selectedCategoryId,
     required this.visibleRoots,
@@ -34,9 +38,12 @@ class HomeCategoryHeader extends StatelessWidget {
     required this.onOpenChannelsPage,
   });
 
+  final bool opaque;
   final String sourceId;
   final VideoFeed selectedFeed;
   final TmdbCatalogScope catalogScope;
+  final DiscoveryScope discoveryScope;
+  final ValueChanged<DiscoveryScope>? onSelectDiscoveryScope;
   final int? selectedRootId;
   final int? selectedCategoryId;
   final List<VideoCategory>? visibleRoots;
@@ -73,9 +80,12 @@ class HomeCategoryHeader extends StatelessWidget {
         key: headerKey,
         link: sidebarLink,
         child: BackdropFilter(
+          enabled: !opaque,
           filter: ImageFilter.blur(sigmaX: 20, sigmaY: 20),
           child: ColoredBox(
-            color: context.appColors.background.withValues(alpha: 0.72),
+            color: opaque
+                ? context.appColors.background
+                : context.appColors.background.withValues(alpha: 0.72),
             child: Theme(
               data: _categoryFilterTheme(context, fontSize: _rootFontSize),
               child: Column(
@@ -138,6 +148,15 @@ class HomeCategoryHeader extends StatelessWidget {
                           child: switch (selectedFeed) {
                             VideoFeed.updated => _rootTabs(),
                             VideoFeed.recommended => const SizedBox.shrink(),
+                            VideoFeed.doubanPopular =>
+                              _tabs('home-discovery-scopes', [
+                                for (final scope in DiscoveryScope.values)
+                                  _chip(
+                                    scope.label,
+                                    scope == discoveryScope,
+                                    () => onSelectDiscoveryScope?.call(scope),
+                                  ),
+                              ]),
                             _ => _catalogTabs(),
                           },
                         ),
