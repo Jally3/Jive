@@ -792,6 +792,40 @@ void main() {
     },
   );
 
+  testWidgets('tag menu opens below its button and marks the active filter', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    SharedPreferences.setMockInitialValues({
+      VodSourceCustomizationStore.storageKey:
+          '{"schemaVersion":1,"sources":{"s0":{"tags":["movie"]}}}',
+    });
+    await _pumpSheet(tester, sources: _sources(2), selectedId: 's0');
+
+    final filter = find.byKey(const ValueKey('source-tag-filter'));
+    final movie = find.byKey(const ValueKey('source-tag-movie'));
+    Finder checkmark(Finder option) =>
+        find.descendant(of: option, matching: find.byIcon(Icons.check_rounded));
+
+    final filterBottom = tester.getBottomLeft(filter).dy;
+    await tester.tap(filter);
+    await tester.pumpAndSettle();
+    final all = find.widgetWithText(PopupMenuItem<String>, '全部');
+    expect(tester.getTopLeft(all).dy, greaterThan(filterBottom));
+    expect(checkmark(all), findsOneWidget);
+    expect(checkmark(movie), findsNothing);
+
+    await tester.tap(movie);
+    await tester.pumpAndSettle();
+    await tester.tap(filter);
+    await tester.pumpAndSettle();
+    expect(checkmark(movie), findsOneWidget);
+    expect(checkmark(all), findsNothing);
+  });
+
   testWidgets('mode changes preserve personal tag filtering', (tester) async {
     SharedPreferences.setMockInitialValues({
       VodSourceCustomizationStore.storageKey:
@@ -897,6 +931,11 @@ void main() {
       selectedId: 's0',
       textScale: 2,
     );
+    expect(tester.takeException(), isNull);
+    await tester.tap(find.byKey(const ValueKey('source-tag-filter')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('source-tag-variety')));
+    await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);
     await _openSourceMenu(tester, 's0');
     await tester.pumpAndSettle();

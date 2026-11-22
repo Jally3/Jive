@@ -325,39 +325,114 @@ class _SourcePanelState extends ConsumerState<SourcePanel> {
   }
 
   Widget _tagFilter(VodContentTag? selected) {
+    final colors = context.appColors;
+    final active = selected != null;
+    final foreground = active ? colors.accentForeground : colors.secondary;
+    final accentFill = colors.accentForeground.withValues(alpha: .12);
+    final radius = BorderRadius.circular(24);
+    final selectedValue = selected?.name ?? 'all';
     return PopupMenuButton<String>(
       key: const ValueKey('source-tag-filter'),
       tooltip: '按我的标签筛选',
-      initialValue: selected?.name ?? 'all',
+      position: PopupMenuPosition.under,
+      offset: const Offset(0, 4),
+      borderRadius: radius,
+      constraints: const BoxConstraints(minWidth: 144, maxWidth: 200),
+      color: colors.surface,
+      surfaceTintColor: Colors.transparent,
+      elevation: 8,
+      shadowColor: Colors.black.withValues(alpha: .22),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(16),
+        side: BorderSide(color: colors.divider),
+      ),
+      clipBehavior: Clip.antiAlias,
+      menuPadding: const EdgeInsets.symmetric(vertical: 6),
       onSelected: (name) =>
           _filter(name == 'all' ? null : VodContentTag.values.byName(name)),
       itemBuilder: (_) => [
-        const PopupMenuItem(value: 'all', child: Text('全部')),
-        for (final option in VodContentTag.values)
+        for (final (value, label) in [
+          ('all', '全部'),
+          for (final tag in VodContentTag.values) (tag.name, tag.label),
+        ])
           PopupMenuItem(
-            key: ValueKey('source-tag-${option.name}'),
-            value: option.name,
-            child: Text(option.label),
+            key: ValueKey('source-tag-$value'),
+            value: value,
+            height: 44,
+            padding: const EdgeInsets.symmetric(horizontal: 6),
+            child: Semantics(
+              selected: value == selectedValue,
+              child: Ink(
+                decoration: BoxDecoration(
+                  color: value == selectedValue ? accentFill : null,
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 10,
+                  vertical: 9,
+                ),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        label,
+                        style: TextStyle(
+                          fontSize: 14,
+                          fontWeight: value == selectedValue
+                              ? FontWeight.w600
+                              : FontWeight.w500,
+                          color: value == selectedValue
+                              ? colors.accentForeground
+                              : colors.text,
+                        ),
+                      ),
+                    ),
+                    if (value == selectedValue)
+                      Icon(
+                        Icons.check_rounded,
+                        size: 18,
+                        color: colors.accentForeground,
+                      ),
+                  ],
+                ),
+              ),
+            ),
           ),
       ],
       child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 12),
-        child: Row(
-          children: [
-            Text(
-              selected?.label ?? '筛选',
-              style: TextStyle(
-                color: selected == null
-                    ? context.appColors.secondary
-                    : context.appColors.accentForeground,
+        padding: const EdgeInsets.symmetric(vertical: 4),
+        child: Ink(
+          decoration: BoxDecoration(
+            color: active ? accentFill : colors.surface,
+            border: Border.all(
+              color: active
+                  ? colors.accentForeground.withValues(alpha: .24)
+                  : colors.divider,
+            ),
+            borderRadius: radius,
+          ),
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(Icons.tune_rounded, size: 16, color: foreground),
+              const SizedBox(width: 6),
+              Text(
+                selected?.label ?? '筛选',
+                style: TextStyle(
+                  fontSize: 13,
+                  fontWeight: FontWeight.w600,
+                  color: foreground,
+                ),
               ),
-            ),
-            Icon(
-              Icons.arrow_drop_down,
-              size: 18,
-              color: context.appColors.secondary,
-            ),
-          ],
+              const SizedBox(width: 4),
+              Icon(
+                Icons.keyboard_arrow_down_rounded,
+                size: 16,
+                color: foreground,
+              ),
+            ],
+          ),
         ),
       ),
     );
