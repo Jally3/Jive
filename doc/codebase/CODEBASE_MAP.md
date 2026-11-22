@@ -96,16 +96,20 @@ lib/data/
 
 ```text
 lib/data/vod_source/
+├── local_vod_sources.dart             # 文件预览、冲突分类、本地来源持久化及移除
 ├── vod_source_config.dart             # 源列表加载：缓存优先启动、后台刷新供下次启动；逐条隔离异常，无配置时允许重试/离线入口
 ├── vod_source_registry.dart           # 源注册表 VodSourceRegistry 与内置 Adapter 表、vodSourceRegistryProvider
 ├── vod_source_adapter.dart            # Adapter 接口，及可选详情播放复用、Feed 与剧集播放解析能力
 ├── video_detail_cache.dart            # 单模型详情缓存：两分钟自动到期、32 条 LRU、估算 8 MiB 容量限制与共享对象计量
 ├── home_vod_browse_repository.dart     # 首页综合的首屏和分类目录持久缓存：一小时有效期、按源和过滤状态隔离、请求合并及限流冷却
 ├── vod_source_preferences.dart        # 全局当前源 selectedVodSourceProvider：持久化选择、白名单与 HTTPS 校验
+├── recent_playback_source.dart        # 上次成功在线播放来源：跨播放器与搜索页共享的本机偏好
 ├── vod_source_customization_store.dart # 本机来源个人设置存储：独立版本化 JSON、损坏记录/未来版本容错及保存失败反馈
 ├── vod_source_customization_provider.dart # 来源个人设置异步状态：初始化、串行编辑/置顶/置底/恢复及失败保留原值
 ├── vod_source_health_provider.dart    # 健康管理 Provider：共享服务兼容视图、检测队列去重/取消与失败未保存提示
 ├── vod_source_health_service.dart     # 分能力健康事件、连接/网络会话隔离、冷却与试探租约、样本去重/迁移/持久化
+├── vod_source_access.dart             # 内置来源接入分组、能力备注、默认启用策略与本机手动开关
+├── source_quick_probe.dart            # 首页选源弹窗的小样本列表探测、并发队列与逐源结果
 ├── source_diagnostic.dart             # 单源选片/搜索/详情/媒体入口检测、分阶段取消与超时、有界 HTTP 探测（不冒充实播）
 ├── vod_source_presentation.dart       # 组合原源与个人显示信息：置顶/普通/置底统一排序及个人内容标签筛选
 └── adapters/
@@ -249,10 +253,10 @@ lib/features/
 │       ├── curated_vod_search_pool.dart     # Home 生命周期 VOD 查询池：同步 ready 读取、SingleFlight、来源隔离、TTL/LRU 与清理/取消
 │       └── home_scroll_memory.dart          # Feed 滚动记忆 FeedScrollMemory：按 key 保存/恢复滚动位置、滚动过渡与返回顶部可见性
 ├── search/
-│   ├── search_page.dart               # 搜索页：输入防抖、本地搜索历史、跟随全局切源、多源结果聚合展示
+│   ├── search_page.dart               # 搜索页：草稿与显式提交、最近搜索、上次观看来源标记和版本顺序
 │   ├── search_sources_sheet.dart      # 搜索来源弹窗：状态筛选、当前查看标记、多选补查与统一提交
 │   ├── search_compact_bar.dart        # 结果滚动时的单行摘要：模式/来源、结果数量、加载和来源操作
-│   ├── multi_source_search_controller.dart  # 多源搜索编排：共享健康、固定范围、两槽请求、综合分页/刷新与聚合投影
+│   ├── multi_source_search_controller.dart  # 多源搜索编排：上次观看来源优先、两槽请求、分页退避、刷新与聚合
 │   ├── search_group.dart              # 会话分组索引：稳定成员、来源计数与来源刷新投影
 │   ├── search_mode_preferences.dart   # 综合/按来源模式偏好：本机保存、默认综合、失败保留会话选择
 │   └── search_launch_request.dart      # 跨页面搜索请求与内存健康重试关键词：起始来源、当前源审阅模式、不落盘上下文
@@ -280,7 +284,7 @@ lib/features/
 │   ├── parts/player_gestures.dart           # 屏幕手势 mixin：横滑快进、纵滑亮度/音量、双侧长按 2 倍速（含缓冲回退重试）
 │   ├── parts/player_seek.dart               # 拖动快进状态机 mixin：seek 开始/预览/提交/取消、绝对位置跳转与时长记忆
 │   ├── parts/player_skip_actions.dart       # 当前点标记、独立设置/片头撤销、五秒片尾事务、后台恢复与会话回看屏蔽
-│   ├── parts/player_source_health.dart      # 在线起播/推进观察与播放故障采集，隔离离线缓存和搜索健康
+│   ├── parts/player_source_health.dart      # 在线播放推进、故障采集及上次观看来源确认，隔离离线缓存和搜索健康
 │   ├── parts/player_source_switch.dart      # 在线失败手动换源事务：同集准备/起播确认、取消恢复、来源策略订阅与进度锚点
 │   ├── source_switch_episode.dart           # 跨源同集匹配三态（找到/缺失/不明确）与五秒回退，禁止按源内 ID/位置匹配
 │   ├── playback_seek_clock.dart       # 拖动/seek 稳定时钟：记住可播时长、冻结尺子、判断 native 落点是否被断点吸附
@@ -306,7 +310,8 @@ lib/features/
 │       ├── download_task_card.dart      # 视频分组卡片与单任务卡片：进度、离线观看进度状态文案、主操作按钮
 │       └── download_summary_header.dart # 顶部汇总卡片：当前速度/已下载统计与全部暂停/继续快捷操作
 └── settings/
-    ├── source_management_page.dart    # 设置入口外壳：复用 SourcePanel，默认管理态，退出管理后可选源而不关闭页面
+    ├── local_source_import.dart       # 系统文件选择、追加预览与逐条地址更新确认
+    ├── source_management_page.dart    # 来源管理页：局部主题、宽屏限宽，复用 SourcePanel 的分组列表与导入/检测操作栏
     ├── source_edit_sheet.dart         # 来源本机编辑弹层：显示名、内容标签、备注、取消与保存失败重试
     ├── more_settings_page.dart        # 更多设置：缓存 TTL、预加载/下载常亮、缓存管理、点击版本号检查更新；诊断开关开启时显示耗时分析入口
     ├── playback_compatibility_tile.dart # Android 自动/兼容/标准模式选择、重启确认与暂停下载
@@ -329,6 +334,8 @@ tool/
 `logs/` 是本地诊断输出目录，已加入 `.gitignore`，不会提交播放信息。
 
 ## 测试（`test/`）
+
+`test/data/vod_source/local_vod_sources_test.dart` 覆盖追加、冲突、持久化与注册表更新；`test/features/settings/local_source_import_test.dart` 覆盖逐条确认和取消。
 
 `test/` 镜像 `lib/` 结构，不逐文件列出：
 

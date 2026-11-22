@@ -169,6 +169,28 @@ extension AppThemeContext on BuildContext {
       Theme.of(this).extension<AppPalette>() ?? AppPalette.dark;
 }
 
+/// Local colors shared by the source picker and the settings directory.
+ThemeData buildSourceTheme(ThemeData theme) {
+  final dark = theme.brightness == Brightness.dark;
+  final base =
+      theme.extension<AppPalette>() ??
+      (dark ? AppPalette.dark : AppPalette.light);
+  final palette = base.copyWith(
+    background: dark ? const Color(0xff10131b) : const Color(0xffedeff6),
+    surface: dark ? const Color(0xff171b24) : const Color(0xfff7f8fc),
+    divider: dark ? const Color(0xff343a48) : const Color(0xffd8dce7),
+    text: dark ? const Color(0xffeff1f7) : const Color(0xff222737),
+    secondary: dark ? const Color(0xffa2aabc) : const Color(0xff596377),
+    accentForeground: dark ? const Color(0xffb4acff) : const Color(0xff6353b5),
+  );
+  return theme.copyWith(
+    extensions: [
+      ...theme.extensions.values.where((extension) => extension is! AppPalette),
+      palette,
+    ],
+  );
+}
+
 ThemeData buildLightTheme() => _buildTheme(AppPalette.light, Brightness.light);
 
 ThemeData buildDarkTheme() => _buildTheme(AppPalette.dark, Brightness.dark);

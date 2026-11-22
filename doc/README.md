@@ -38,6 +38,7 @@ doc/
 │   ├── FAILURE_SOURCE_SWITCH_PLAN.md        # 在线失败时同集换源、起播后提交与详情同步
 │   └── PLAYBACK_PREFERENCES_LAYOUT_PROPOSAL.md # 详情顺序、剧集工具栏与自适应菜单实施
 ├── search/
+│   ├── SEARCH_SUBMIT_ALL_SOURCES_PLAN.md      # 显式提交与全来源搜索需求和实现
 │   ├── SEARCH_MULTI_SELECT_PLAN.md            # 来源多选补查、统一提交与跨搜索代次隔离
 │   ├── SEARCH_COLLAPSIBLE_HEADER_PLAN.md      # 搜索工具栏随滚动收起为单行摘要的交互与验证
 │   ├── SEARCH_SOURCE_VISIBILITY_PLAN.md       # 搜索进度、来源状态与补查/重试交互优化

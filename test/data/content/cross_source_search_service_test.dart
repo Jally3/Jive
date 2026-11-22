@@ -1,6 +1,7 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:jive/data/content/cross_source_search_service.dart';
 import 'package:jive/data/video_repository.dart';
+import 'package:jive/data/vod_source/vod_source_access.dart';
 import 'package:jive/data/vod_source/vod_source_registry.dart';
 import 'package:jive/domain/video.dart';
 import 'package:jive/domain/video_search_target.dart';
@@ -44,6 +45,39 @@ void main() {
     expect(result.status, CrossSourceSearchStatus.ambiguous);
     expect(result.candidate, isNull);
   });
+
+  test(
+    'cross-source playback candidates follow opt-in and capabilities',
+    () async {
+      final repository = _CrossSourceRepository();
+      final catalog = [
+        _source('subo').effectiveAccess(null),
+        _source('dytt').effectiveAccess(false),
+        _source('maoyan').effectiveAccess(true),
+        _source('sdzy').effectiveAccess(true),
+        _source('ruyi').effectiveAccess(true),
+      ];
+      var enabled = true;
+      final service = CrossSourceSearchService(
+        repository: repository,
+        registry: VodSourceRegistry(catalog, const {}),
+        isEnabled: (id) => id != 'ruyi' || enabled,
+      );
+      final matches = await service.search(
+        const VideoSearchTarget(title: '测试影片', year: '2024'),
+        excludedSourceId: 'subo',
+      );
+      expect(repository.searchedSources, ['ruyi']);
+      expect(matches.single.status, CrossSourceSearchStatus.matched);
+
+      enabled = false;
+      expect(
+        () => service.resolve(matches.single),
+        throwsA(isA<VideoDataException>()),
+      );
+      expect(repository.resolvedRefs, isEmpty);
+    },
+  );
 
   test(
     'reports request failures without describing them as not found',

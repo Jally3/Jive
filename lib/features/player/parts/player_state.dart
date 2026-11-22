@@ -75,6 +75,7 @@ abstract class PlayerStateBase extends ConsumerState<PlayerPage>
   VideoPlayerController? controller;
   late Episode episode;
   late Video _activeVideo;
+  String? _sourceToRemember;
   Video? _pendingVideo;
   Video get _video => _pendingVideo ?? _activeVideo;
   Duration _lastSourcePosition = Duration.zero;

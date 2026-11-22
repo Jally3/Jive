@@ -56,6 +56,7 @@ class SyncnextPluginBundle {
     }
     final config = SyncnextPluginConfig.fromJson(
       Map<String, dynamic>.from(decoded),
+      configUri: configUri,
     );
     if (config.files.isEmpty || config.pages.isEmpty) {
       throw const VideoDataException('插件缺少页面或脚本');

@@ -44,6 +44,7 @@ class SyncnextPluginConfig {
     required this.host,
     required this.files,
     required this.pages,
+    this.migratedOrigins = const {},
     this.notification = '',
     this.search,
     this.episodes,
@@ -51,6 +52,7 @@ class SyncnextPluginConfig {
   });
 
   final String name;
+  final Set<String> migratedOrigins;
   final String host;
   final List<String> files;
   final List<SyncnextPluginPage> pages;
@@ -59,7 +61,33 @@ class SyncnextPluginConfig {
   final SyncnextPluginEndpoint? episodes;
   final SyncnextPluginEndpoint? player;
 
-  factory SyncnextPluginConfig.fromJson(Map<String, dynamic> json) {
+  /// Keep template placeholders verbatim. Uri.replace would percent-encode them.
+  String catalogUrl(String url) => _replaceOrigin(url, migratedOrigins, host);
+
+  static String _replaceOrigin(String url, Set<String> origins, String target) {
+    for (final origin in origins) {
+      if (url == origin || url.startsWith('$origin/')) {
+        return '$target${url.substring(origin.length)}';
+      }
+    }
+    return url;
+  }
+
+  factory SyncnextPluginConfig.fromJson(
+    Map<String, dynamic> json, {
+    Uri? configUri,
+  }) {
+    const knownBundle =
+        'https://raw.githubusercontent.com/qoli/syncnextPlugin/main/plugin_libvio/config.json';
+    const oldOrigins = {'https://www.libvios.com', 'https://libviobd.com'};
+    final original = _str(json['host']);
+    final migrate =
+        configUri?.toString() == knownBundle &&
+        oldOrigins.contains(original.replaceFirst(RegExp(r'/$'), ''));
+    final host = migrate ? 'https://www.libvio.lat' : original;
+    final origins = migrate ? oldOrigins : const <String>{};
+    final search = _endpoint(json['search'], requireUrl: true);
+
     final pages = <SyncnextPluginPage>[];
     final rawPages = json['pages'];
     if (rawPages is List) {
@@ -73,7 +101,7 @@ class SyncnextPluginConfig {
           SyncnextPluginPage(
             key: _str(page['key'], fallback: 'page${pages.length}'),
             title: _str(page['title'], fallback: '分类'),
-            url: url,
+            url: _replaceOrigin(url, origins, host),
             javascript: javascript,
             timeout: _timeout(page['timeout']),
           ),
@@ -82,14 +110,21 @@ class SyncnextPluginConfig {
     }
     return SyncnextPluginConfig(
       name: _str(json['name'], fallback: '插件源'),
-      host: _str(json['host']),
+      host: host,
+      migratedOrigins: origins,
       files: [
         for (final file in _asList(json['files']))
           if (_str(file).isNotEmpty) _str(file),
       ],
       pages: pages,
       notification: _str(json['notification']),
-      search: _endpoint(json['search'], requireUrl: true),
+      search: search == null
+          ? null
+          : SyncnextPluginEndpoint(
+              javascript: search.javascript,
+              timeout: search.timeout,
+              url: _replaceOrigin(search.url, origins, host),
+            ),
       episodes: _endpoint(json['episodes']),
       player: _endpoint(json['player']),
     );

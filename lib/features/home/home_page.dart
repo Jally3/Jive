@@ -363,6 +363,12 @@ class _HomePageState extends ConsumerState<HomePage> {
     _discoveryClick++;
     _discoveryProgress = null;
     final retainedRecommendation = recommendedController;
+    if (!source.search &&
+        _selectedFeed != VideoFeed.updated &&
+        _selectedFeed != VideoFeed.doubanPopular) {
+      retainedRecommendation?.setViewActive(false);
+      _selectedFeed = VideoFeed.updated;
+    }
     if (_activeSourceId == source.id &&
         _activeSourceFingerprint != null &&
         _activeSourceFingerprint != sourceFingerprint) {
@@ -722,12 +728,17 @@ class _HomePageState extends ConsumerState<HomePage> {
     await MyChannelsStore.reset(source.id);
   }
 
+  bool _sourceStillEnabled(String id) =>
+      mounted &&
+      ref.read(vodSourceRegistryProvider).value?.findById(id)?.enabled == true;
+
   Future<void> _openDiscovery(HomeDiscoveryItem item, VodSource source) async {
     final registry = ref.read(vodSourceRegistryProvider).value;
     if (registry == null) return;
     final service = CrossSourceSearchService(
       repository: ref.read(videoRepositoryProvider),
       registry: registry,
+      isEnabled: _sourceStillEnabled,
     );
     final opener = _discoveryOpener ??= DiscoveryItemOpener(service);
     final click = ++_discoveryClick;
@@ -827,6 +838,7 @@ class _HomePageState extends ConsumerState<HomePage> {
     final service = CrossSourceSearchService(
       repository: ref.read(videoRepositoryProvider),
       registry: registry,
+      isEnabled: _sourceStillEnabled,
     );
     final results = await service.search(
       target,
@@ -838,8 +850,11 @@ class _HomePageState extends ConsumerState<HomePage> {
       (result) => result.status == CrossSourceSearchStatus.matched,
     )) {
       try {
-        resolved = await service.resolve(result);
-        break;
+        final video = await service.resolve(result);
+        if (_sourceStillEnabled(video.sourceId)) {
+          resolved = video;
+          break;
+        }
       } catch (_) {
         // 某一来源只有列表数据但无法解析播放时，继续尝试下一候选来源。
       }
@@ -848,7 +863,7 @@ class _HomePageState extends ConsumerState<HomePage> {
     setState(() => _crossSourceSearchingIds.remove(trackingId));
     if (resolved != null) {
       await onResolved?.call();
-      _open(resolved);
+      if (_sourceStillEnabled(resolved.sourceId)) _open(resolved);
       return;
     }
     final failed = results

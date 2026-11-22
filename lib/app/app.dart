@@ -15,6 +15,8 @@ import '../data/update/app_update_service.dart';
 import '../data/vod_source/vod_source_preferences.dart';
 import '../data/vod_source/vod_source_config.dart';
 import '../features/download/download_management_page.dart';
+import '../features/settings/local_source_import.dart';
+import '../features/settings/source_management_page.dart';
 import '../data/vod_source/vod_source_registry.dart';
 import '../features/home/home_page.dart';
 import '../features/home/widgets/home_hot_banners.dart';
@@ -85,13 +87,24 @@ class _StartupGateState extends ConsumerState<_StartupGate> {
   Widget build(BuildContext context) {
     final sourceState = ref.watch(selectedVodSourceProvider);
     final skipHold = MediaQuery.disableAnimationsOf(context);
+    final registry = ref.watch(vodSourceRegistryProvider).value;
+    final allOff =
+        registry != null &&
+        registry.allSources.isNotEmpty &&
+        registry.enabledSources.isEmpty;
     return sourceState.when(
       loading: () => SplashPage(),
       error: (error, _) => Scaffold(
         backgroundColor: context.appColors.background,
+        bottomNavigationBar: const SafeArea(child: LocalSourceImportButton()),
         body: AppErrorView(
-          message: '$error',
+          message: allOff ? '还没有开启的来源' : '$error',
+          retryLabel: allOff ? '选择要开启的来源' : '重试',
           onRetry: () {
+            if (allOff) {
+              SourceManagementPage.show(context);
+              return;
+            }
             ref.invalidate(vodSourceConfigProvider);
             ref.invalidate(vodSourceRegistryProvider);
           },

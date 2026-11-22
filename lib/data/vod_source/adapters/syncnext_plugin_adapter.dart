@@ -77,7 +77,7 @@ class SyncnextPluginAdapter implements EpisodePlaybackResolver {
     }
     final playable = playbackSourceFromPluginPlayer(
       result,
-      referer: source.baseUri,
+      referer: Uri.parse(session.config.catalogUrl(source.baseUri.toString())),
     );
     if (playable.url.scheme != 'https') {
       throw const VideoDataException('插件返回了无效播放地址');
@@ -179,7 +179,7 @@ class SyncnextPluginAdapter implements EpisodePlaybackResolver {
     if (spec == null) {
       throw const VideoDataException('插件未提供剧集入口');
     }
-    final detailUrl = ref.sourceVideoId;
+    final detailUrl = session.config.catalogUrl(ref.sourceVideoId);
     if (!detailUrl.startsWith('https://')) {
       throw const VideoDataException('视频详情地址无效');
     }

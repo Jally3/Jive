@@ -7,6 +7,7 @@ import '../../shared/app_states.dart';
 import '../../data/search_history_store.dart';
 import '../../data/library_repository.dart';
 import '../../data/video_repository.dart';
+import '../../data/vod_source/recent_playback_source.dart';
 import '../../data/vod_source/vod_source_preferences.dart';
 import '../../data/vod_source/vod_source_registry.dart';
 import '../../data/vod_source/vod_source_customization_provider.dart';
@@ -17,6 +18,7 @@ import '../../domain/vod_source_customization.dart';
 import '../../shared/video_grid.dart';
 import '../../shared/video_card.dart';
 import '../detail/detail_page.dart';
+import '../settings/source_management_page.dart';
 import './multi_source_search_controller.dart';
 import './search_launch_request.dart';
 import 'search_group.dart';
@@ -43,7 +45,6 @@ class SearchPage extends ConsumerStatefulWidget {
 class _SearchPageState extends ConsumerState<SearchPage> {
   final input = TextEditingController();
   MultiSourceSearchController? controller;
-  Timer? debounce;
   String? _globalSourceId;
   ProviderSubscription<AsyncValue<VodSource>>? _globalSourceSub;
   ProviderSubscription<SearchLaunchRequest?>? _searchLaunchSub;
@@ -54,6 +55,11 @@ class _SearchPageState extends ConsumerState<SearchPage> {
   SearchViewMode get _mode => _reviewCurrentSource
       ? SearchViewMode.source
       : (_normalMode ?? SearchViewMode.aggregated);
+  bool get _hasSubmittedResults {
+    final keyword = controller?.state.keyword ?? '';
+    return keyword.isNotEmpty && input.text.trim() == keyword;
+  }
+
   bool _toolsCollapsed = false;
   bool? _pendingToolsCollapsed;
   bool _headerChangeScheduled = false;
@@ -175,6 +181,11 @@ class _SearchPageState extends ConsumerState<SearchPage> {
       if (source == null) return;
       _onGlobalSourceChanged(source);
     });
+    ref.listenManual(vodSourceRegistryProvider, (previous, next) {
+      final registry = next.asData?.value;
+      if (registry == null || identical(previous?.value, registry)) return;
+      controller?.replaceSources(_orderedSearchSources(registry));
+    });
     _searchLaunchSub = ref.listenManual(searchLaunchRequestProvider, (
       _,
       request,
@@ -191,7 +202,6 @@ class _SearchPageState extends ConsumerState<SearchPage> {
   void dispose() {
     _globalSourceSub?.close();
     _searchLaunchSub?.close();
-    debounce?.cancel();
     _aggregateScroll.dispose();
     _sourceScroll.dispose();
     _sourceTabsScroll.dispose();
@@ -214,7 +224,9 @@ class _SearchPageState extends ConsumerState<SearchPage> {
       repository: ref.read(videoRepositoryProvider),
       globalSource: globalSource,
       allSources: _orderedSearchSources(registry),
-      sourceOrder: () => _orderedSearchSources(registry),
+      sourceOrder: () => _orderedSearchSources(
+        ref.read(vodSourceRegistryProvider).value ?? registry,
+      ),
       health: ref.read(sourceHealthServiceProvider),
     )..addListener(_onChanged);
   }
@@ -231,8 +243,10 @@ class _SearchPageState extends ConsumerState<SearchPage> {
     _globalSourceId = source.id;
     final current = controller;
     if (current == null) return;
+    final oldId = current.globalSource.id;
     current.onGlobalSourceChanged(source);
-    current.resetToGlobalSource();
+    final prior = ref.read(vodSourceRegistryProvider).value?.findById(oldId);
+    if (prior?.enabled == true) current.resetToGlobalSource();
   }
 
   void _onChanged() {
@@ -319,60 +333,49 @@ class _SearchPageState extends ConsumerState<SearchPage> {
 
   void _onInputChanged(String value) {
     _resetSearchTools();
-    setState(() => _reviewCurrentSource = false);
-    debounce?.cancel();
     if (value.trim().isEmpty) {
-      controller?.clear();
-      return;
+      _reviewCurrentSource = false;
+      final current = controller;
+      if (current != null && current.state.keyword.isNotEmpty) current.clear();
     }
-    controller?.search(value, sourceView: _mode == SearchViewMode.source);
+    setState(() {});
   }
 
   void _submit(String value) {
     final trimmed = value.trim();
-    if (trimmed.isEmpty) return;
+    final current = controller;
+    if (trimmed.isEmpty || current == null) return;
+    FocusScope.of(context).unfocus();
     _resetSearchTools();
-    if (_reviewCurrentSource) setState(() => _reviewCurrentSource = false);
+    _reviewCurrentSource = false;
     unawaited(ref.read(searchHistoryProvider.notifier).add(trimmed));
-    controller?.search(
-      trimmed,
-      immediate: true,
-      sourceView: _mode == SearchViewMode.source,
+    unawaited(
+      current.search(
+        trimmed,
+        sourceView: _mode == SearchViewMode.source,
+        recentSourceId: ref.read(recentPlaybackSourceProvider).value,
+      ),
     );
   }
 
   void _clear() {
-    _resetSearchTools();
     input.clear();
-    controller?.clear();
-    setState(() {});
-  }
-
-  void _rememberKeyword() {
-    final keyword = input.text.trim();
-    if (keyword.isEmpty) return;
-    unawaited(ref.read(searchHistoryProvider.notifier).add(keyword));
+    _onInputChanged('');
   }
 
   void _applyHistoryKeyword(String keyword) {
-    _resetSearchTools();
-    _reviewCurrentSource = false;
     input
       ..text = keyword
       ..selection = TextSelection.collapsed(offset: keyword.length);
-    unawaited(ref.read(searchHistoryProvider.notifier).add(keyword));
-    controller?.search(
-      keyword,
-      immediate: true,
-      sourceView: _mode == SearchViewMode.source,
-    );
-    setState(() {});
+    _submit(keyword);
   }
 
   void _applyPendingLaunch() {
     final request = _pendingLaunch;
     if (request == null || request.id <= _lastHandledLaunchId) return;
-    if (_normalMode == null && request.mode == SearchLaunchMode.normal) return;
+    final review = request.mode == SearchLaunchMode.reviewCurrentSource;
+    final recent = ref.read(recentPlaybackSourceProvider);
+    if (!review && (_normalMode == null || recent.isLoading)) return;
     _ensureController();
     final current = controller;
     if (current == null) return;
@@ -382,19 +385,20 @@ class _SearchPageState extends ConsumerState<SearchPage> {
       ..text = request.keyword
       ..selection = TextSelection.collapsed(offset: request.keyword.length);
     _resetSearchTools();
-    final review = request.mode == SearchLaunchMode.reviewCurrentSource;
     setState(() => _reviewCurrentSource = review);
     unawaited(ref.read(searchHistoryProvider.notifier).add(request.keyword));
-    current.searchFromSource(
-      request.keyword,
-      sourceId: request.sourceId,
-      includeBackups: !review,
-      sourceView: _mode == SearchViewMode.source,
+    unawaited(
+      current.searchFromSource(
+        request.keyword,
+        sourceId: request.sourceId,
+        currentSourceOnly: review,
+        sourceView: _mode == SearchViewMode.source,
+        recentSourceId: recent.value,
+      ),
     );
   }
 
   void _open(Video video) {
-    _rememberKeyword();
     Navigator.of(
       context,
     ).push(MaterialPageRoute(builder: (_) => VideoDetailPage(video: video)));
@@ -403,6 +407,7 @@ class _SearchPageState extends ConsumerState<SearchPage> {
   @override
   Widget build(BuildContext context) {
     final sourceState = ref.watch(selectedVodSourceProvider);
+    final recent = ref.watch(recentPlaybackSourceProvider);
     return SafeArea(
       // bottom: false：让结果网格延伸到底部毛玻璃导航栏下方透出。
       bottom: false,
@@ -417,12 +422,22 @@ class _SearchPageState extends ConsumerState<SearchPage> {
           _globalSourceId ??= source.id;
           _ensureController();
           if (controller == null) return AppLoadingView();
+          if (controller!.allSources.isEmpty) {
+            return AppEmptyView(
+              message: '当前开启的来源均不支持搜索',
+              actionLabel: '管理来源',
+              onAction: () => SourceManagementPage.show(context),
+            );
+          }
           if (_pendingLaunch != null) {
             WidgetsBinding.instance.addPostFrameCallback((_) {
               if (mounted) _applyPendingLaunch();
             });
           }
-          if (_normalMode == null) return AppLoadingView(label: '正在加载搜索设置…');
+          if (_normalMode == null ||
+              (recent.isLoading && !_reviewCurrentSource)) {
+            return AppLoadingView(label: '正在加载搜索设置…');
+          }
           return PageStorage(bucket: _sourceStorage, child: _buildContent());
         },
       ),
@@ -442,15 +457,25 @@ class _SearchPageState extends ConsumerState<SearchPage> {
           onSubmitted: _submit,
           textInputAction: TextInputAction.search,
           decoration: InputDecoration(
-            prefixIcon: Icon(Icons.search),
             hintText: '搜索视频',
-            suffixIcon: input.text.isEmpty
-                ? null
-                : IconButton(
-                    icon: Icon(Icons.close),
+            suffixIcon: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (input.text.isNotEmpty)
+                  IconButton(
+                    icon: const Icon(Icons.close),
                     tooltip: '清空',
                     onPressed: _clear,
                   ),
+                IconButton(
+                  icon: const Icon(Icons.search),
+                  tooltip: '提交搜索',
+                  onPressed: input.text.trim().isEmpty
+                      ? null
+                      : () => _submit(input.text),
+                ),
+              ],
+            ),
           ),
         ),
         SizedBox(height: 8),
@@ -475,7 +500,7 @@ class _SearchPageState extends ConsumerState<SearchPage> {
       duration: const Duration(milliseconds: 200),
       // Only the current toolbar participates in layout and hit testing.
       layoutBuilder: (current, previous) => current ?? const SizedBox.shrink(),
-      child: _toolsCollapsed && controller!.state.keyword.isNotEmpty
+      child: _toolsCollapsed && _hasSubmittedResults
           ? _compactSearchTools()
           : Column(
               key: const ValueKey('search-expanded-header'),
@@ -506,12 +531,12 @@ class _SearchPageState extends ConsumerState<SearchPage> {
                   selected: {_mode},
                   onSelectionChanged: (value) => _changeMode(value.single),
                 ),
-                if (controller!.state.keyword.isNotEmpty)
+                if (_hasSubmittedResults)
                   if (_mode == SearchViewMode.source)
                     _sourceLabelBar()
                   else
                     _aggregateProgress(),
-                if (_reviewCurrentSource)
+                if (_hasSubmittedResults && _reviewCurrentSource)
                   Padding(
                     padding: EdgeInsets.only(top: 4),
                     child: Text(
@@ -598,7 +623,9 @@ class _SearchPageState extends ConsumerState<SearchPage> {
         if (state.sources[id]?.hideTab != true)
           _sourceChip(
             id: id,
-            name: nameFor(id),
+            name: id == state.recentSourceId
+                ? '${nameFor(id)} · 上次观看'
+                : nameFor(id),
             pinned: settings.isPinned(id),
             state: state.sources[id],
             isActive: id == activeId,
@@ -700,7 +727,6 @@ class _SearchPageState extends ConsumerState<SearchPage> {
         .read(vodSourceRegistryProvider)
         .maybeWhen(data: (r) => r, orElse: () => null);
     if (registry == null) return;
-    final allSearchable = registry.searchableSources;
     showModalBottomSheet<void>(
       context: context,
       // 宽屏（电视/平板横屏）下收敛宽度居中。
@@ -716,7 +742,7 @@ class _SearchPageState extends ConsumerState<SearchPage> {
                 ? SearchSourcesFilter.problems
                 : SearchSourcesFilter.all,
             deferred: current.deferred,
-            sources: allSearchable,
+            sources: current.allSources,
             states: state.sources,
             activeSourceId:
                 _mode == SearchViewMode.aggregated ||
@@ -953,10 +979,10 @@ class _SearchPageState extends ConsumerState<SearchPage> {
                   loading
                       ? '正在搜索…'
                       : allFailed
-                      ? '当前范围请求失败，请重试'
+                      ? '搜索失败，请重试'
                       : incomplete
                       ? '当前未找到，部分来源未完成'
-                      : '当前范围未找到，换个关键词或补查来源',
+                      : '未找到相关影片，试试其他关键词',
                 ),
               ),
             for (final group in groups)
@@ -1031,11 +1057,6 @@ class _SearchPageState extends ConsumerState<SearchPage> {
                 onPressed: _refreshAggregate,
                 child: const Text('重试当前范围'),
               ),
-            if (groups.isEmpty && !loading)
-              TextButton(
-                onPressed: _showMoreSources,
-                child: const Text('补查来源'),
-              ),
           ],
         ),
       ),
@@ -1053,6 +1074,7 @@ class _SearchPageState extends ConsumerState<SearchPage> {
   void _showVersions(SearchGroup group) {
     final current = controller!;
     final generation = current.state.generation;
+    final recentSourceId = current.state.recentSourceId;
     final settings =
         ref.read(vodSourceCustomizationsProvider).value ??
         VodSourceCustomizations();
@@ -1060,6 +1082,9 @@ class _SearchPageState extends ConsumerState<SearchPage> {
       ref.read(vodSourceRegistryProvider).value?.searchableSources ?? [],
       settings,
     ).map((s) => s.source.id).toList();
+    if (recentSourceId != null && order.remove(recentSourceId)) {
+      order.insert(0, recentSourceId);
+    }
     final members = group.members.toList()
       ..sort((a, b) {
         final compare = order
@@ -1082,8 +1107,18 @@ class _SearchPageState extends ConsumerState<SearchPage> {
             animation: current,
             builder: (context, _) {
               final known = members.map((video) => video.globalId).toSet();
+              final added = group.members
+                  .where((video) => known.add(video.globalId))
+                  .toList();
+              final recentCount = members
+                  .takeWhile((video) => video.sourceId == recentSourceId)
+                  .length;
+              members.insertAll(
+                recentCount,
+                added.where((video) => video.sourceId == recentSourceId),
+              );
               members.addAll(
-                group.members.where((video) => known.add(video.globalId)),
+                added.where((video) => video.sourceId != recentSourceId),
               );
               if (generation != current.state.generation && !closing) {
                 closing = true;
@@ -1176,8 +1211,11 @@ class _SearchPageState extends ConsumerState<SearchPage> {
     final unreadUpdates = ref.watch(unreadFollowUpdatesByGlobalIdProvider);
     final current = controller!;
     final state = current.state;
-    if (state.keyword.isEmpty) {
-      return _SearchIdleView(onSelect: _applyHistoryKeyword);
+    if (!_hasSubmittedResults) {
+      return _SearchIdleView(
+        onSelect: _applyHistoryKeyword,
+        hasDraft: input.text.trim().isNotEmpty,
+      );
     }
     if (_mode == SearchViewMode.aggregated) return _aggregatedBody();
     final tabIds = current.sourceTabIds;
@@ -1273,15 +1311,19 @@ class _SearchPageState extends ConsumerState<SearchPage> {
 }
 
 class _SearchIdleView extends ConsumerWidget {
-  const _SearchIdleView({required this.onSelect});
+  const _SearchIdleView({required this.onSelect, required this.hasDraft});
 
   final ValueChanged<String> onSelect;
+  final bool hasDraft;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final history = ref.watch(searchHistoryProvider).value ?? <String>[];
     if (history.isEmpty) {
-      return AppEmptyView(icon: Icons.search, message: '输入片名开始搜索');
+      return AppEmptyView(
+        icon: Icons.search,
+        message: hasDraft ? '点击搜索或按键盘上的搜索键' : '输入片名开始搜索',
+      );
     }
     return ListView(
       padding: EdgeInsets.fromLTRB(0, 8, 0, _bottomContentPadding(context)),

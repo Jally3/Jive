@@ -56,6 +56,8 @@ mixin PlayerSourceSwitch on PlayerStateBase {
     final sources = _sourceController ??= DetailSourceController(
       repository: ref.read(videoRepositoryProvider),
       registry: registry,
+      currentRegistry: () =>
+          ref.read(vodSourceRegistryProvider).value ?? registry,
       initialVideo: _activeVideo,
       prepareSwitch: _prepareSourceSwitch,
     )..markActiveLoaded(_activeVideo);
@@ -64,7 +66,6 @@ mixin PlayerSourceSwitch on PlayerStateBase {
       isScrollControlled: true,
       constraints: const BoxConstraints(maxWidth: 600),
       builder: (sheetContext) => DetailMoreSourcesSheet(
-        sources: registry.enabledSources,
         controller: sources,
         hint: '为${episode.name}查找来源',
         onDetectAll: () => sources.detectOtherSources(all: true),
@@ -150,6 +151,7 @@ mixin PlayerSourceSwitch on PlayerStateBase {
       }
       setState(() {
         _activeVideo = candidate;
+        _sourceToRemember = candidate.sourceId;
         _pendingVideo = null;
         _sourceSnapshot = null;
         _sourceStart = null;

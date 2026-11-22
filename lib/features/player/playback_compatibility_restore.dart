@@ -68,7 +68,9 @@ class _PlaybackCompatibilityRestoreState
       } else {
         final registry = await ref.read(vodSourceRegistryProvider.future);
         final source = registry.findById(saved.sourceId);
-        if (source == null) throw StateError('source unavailable');
+        if (source == null || !source.enabled) {
+          throw StateError('source unavailable');
+        }
         video = await ref
             .read(videoRepositoryProvider)
             .resolvePlayback(
@@ -94,6 +96,7 @@ class _PlaybackCompatibilityRestoreState
             selection: restoredSelection,
             resumePosition: Duration(milliseconds: saved.positionMs),
             offlineOnly: saved.offlineOnly,
+            rememberSource: false,
           ),
         ),
       );

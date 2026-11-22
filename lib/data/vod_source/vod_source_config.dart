@@ -10,6 +10,9 @@ class VodSourceConfig {
   static const _remoteUrl = 'https://hey-rickytse.com/data/vod_sources.json';
   static const _remoteTimeout = Duration(seconds: 10);
   static const _remoteCacheKey = 'vod_source_config_remote_cache';
+  // Earlier versions cached these retired catalog entries. Skip them during
+  // startup even if the background refresh cannot reach the server.
+  static const _retiredCatalogIds = {'dbzy', 'kuaibo'};
 
   VodSourceConfig({SharedPreferences? preferences})
     : _preferences = preferences;
@@ -19,11 +22,11 @@ class VodSourceConfig {
   Future<SharedPreferences> get _prefs async =>
       _preferences ?? await SharedPreferences.getInstance();
 
-  /// 只允许加载启用、HTTPS 且 host 非空的内容源。
+  /// 仅接纳合法的 HTTPS 目录项。本地导入只接纳启用项；官方目录保留默认关闭项。
   /// `syncnext_plugin` 还要求 HTTPS 的 `pluginConfigUri`。
-  static bool isLoadable(VodSource source) {
+  static bool isLoadable(VodSource source, {bool catalog = false}) {
     if (source.id.isEmpty ||
-        !source.enabled ||
+        (!catalog && !source.enabled) ||
         !source.isHttps ||
         source.baseUri.host.isEmpty) {
       return false;
@@ -94,7 +97,10 @@ class VodSourceConfig {
       for (final item in list.whereType<Map<String, dynamic>>()) {
         try {
           final source = VodSource.fromJson(item);
-          if (isLoadable(source)) sources.add(source);
+          if (!_retiredCatalogIds.contains(source.id) &&
+              isLoadable(source, catalog: true)) {
+            sources.add(source);
+          }
         } catch (_) {
           // 单条格式损坏不影响同一份配置中的有效来源。
         }

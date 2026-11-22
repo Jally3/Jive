@@ -290,6 +290,10 @@ class VideoRepositoryImpl
           );
           request.result.complete(result);
         } catch (error, stack) {
+          // A list timeout also releases the transport before the batch advances.
+          if (error is TimeoutException && !request.abort.isCompleted) {
+            request.abort.complete();
+          }
           request.result.completeError(error, stack);
         } finally {
           if (identical(_pageRequests[key], request)) _pageRequests.remove(key);
@@ -548,11 +552,13 @@ class _DetailRequest {
 
 final videoRepositoryProvider = Provider<VideoRepository>((ref) {
   final filterEnabled = ref.watch(contentFilterEnabledProvider).value ?? true;
-  final registry = ref
-      .watch(vodSourceRegistryProvider)
-      .maybeWhen(data: (r) => r, orElse: () => null);
+  final adapters = ref.watch(
+    vodSourceRegistryProvider.select((state) => state.value?.adapterTable),
+  );
   final repository = VideoRepositoryImpl(
-    adapterResolver: registry?.adapterFor,
+    adapterResolver: adapters == null
+        ? null
+        : (source) => adapters[source.adapterType],
     contentFilterEnabled: filterEnabled,
     healthService: ref.read(sourceHealthServiceProvider),
   );

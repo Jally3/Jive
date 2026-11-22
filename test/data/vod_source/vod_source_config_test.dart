@@ -50,6 +50,19 @@ void main() {
     expect(sources.map((s) => s.id), ['remote-a', 'remote-b']);
   });
 
+  test('retains remote entries which are listed but default off', () async {
+    final raw = jsonEncode({
+      'sources': [
+        {'id': 'dytt', 'baseUri': 'https://example.com', 'enabled': false},
+      ],
+    });
+    final sources = await VodSourceConfig().load(
+      client: MockClient((_) async => http.Response(raw, 200)),
+    );
+    expect(sources.single.id, 'dytt');
+    expect(sources.single.enabled, isFalse);
+  });
+
   test('uses the last successful remote config when remote fails', () async {
     final preferences = await SharedPreferences.getInstance();
     final config = VodSourceConfig(preferences: preferences);

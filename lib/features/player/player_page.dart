@@ -34,6 +34,7 @@ import '../../data/history_repository.dart';
 import '../../data/offline_progress_repository.dart';
 import '../../data/video_repository.dart';
 import '../../data/vod_source/vod_source_adapter.dart';
+import '../../data/vod_source/recent_playback_source.dart';
 import '../../data/vod_source/vod_source_registry.dart';
 import '../../data/vod_source/vod_source_health_service.dart';
 import '../../domain/playback_progress.dart';
@@ -91,6 +92,7 @@ class PlayerPage extends ConsumerStatefulWidget {
     this.episodeSelections = const {},
     this.episodeResumePositions = const {},
     this.offlineOnly = false,
+    this.rememberSource = true,
     this.startupTrace,
   });
   final Video video;
@@ -100,6 +102,7 @@ class PlayerPage extends ConsumerStatefulWidget {
   final Map<String, PlaybackSelection> episodeSelections;
   final Map<String, Duration> episodeResumePositions;
   final bool offlineOnly;
+  final bool rememberSource;
   final PlaybackStartupTrace? startupTrace;
   @override
   ConsumerState<PlayerPage> createState() => _PlayerPageState();
@@ -121,6 +124,9 @@ class _PlayerPageState extends PlayerStateBase
   void initState() {
     super.initState();
     _activeVideo = widget.video;
+    if (widget.rememberSource && !widget.offlineOnly) {
+      _sourceToRemember = widget.video.sourceId;
+    }
     _lastSourcePosition = widget.resumePosition;
     ref.listenManual(playbackLoadingProvider(_loadingOwner), (_, _) {});
     _loadingController = ref.read(

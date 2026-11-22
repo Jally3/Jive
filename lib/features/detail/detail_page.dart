@@ -94,6 +94,7 @@ class _VideoDetailPageState extends ConsumerState<VideoDetailPage> {
     sc = DetailSourceController(
       repository: ref.read(videoRepositoryProvider),
       registry: reg,
+      currentRegistry: () => ref.read(vodSourceRegistryProvider).value ?? reg,
       initialVideo: widget.video,
     );
     _load();
@@ -108,6 +109,7 @@ class _VideoDetailPageState extends ConsumerState<VideoDetailPage> {
     try {
       final source = _src(sc!.activeVideo.sourceId);
       if (source == null) throw VideoDataException('未知来源');
+      if (!source.enabled) throw const VideoDataException('来源已关闭，请在来源管理中开启');
       final v = await ref
           .read(videoRepositoryProvider)
           .fetchDetail(source, sc!.activeVideo.ref);
@@ -203,6 +205,7 @@ class _VideoDetailPageState extends ConsumerState<VideoDetailPage> {
       }
       final source = _src(sc!.activeVideo.sourceId);
       if (source == null) throw VideoDataException('未知来源');
+      if (!source.enabled) throw const VideoDataException('来源已关闭，请在来源管理中开启');
       final detailResolve = startupTrace?.startStage(
         PlaybackTraceStage.detailResolvePlayback,
       );
@@ -351,6 +354,7 @@ class _VideoDetailPageState extends ConsumerState<VideoDetailPage> {
       // switching while resolving or enqueueing must not change the intent.
       final source = _src(video.sourceId);
       if (source == null) throw VideoDataException('未知来源');
+      if (!source.enabled) throw const VideoDataException('来源已关闭，请在来源管理中开启');
       final fresh = await ref
           .read(videoRepositoryProvider)
           .resolvePlayback(source, video.ref);
@@ -693,7 +697,6 @@ class _VideoDetailPageState extends ConsumerState<VideoDetailPage> {
       constraints: const BoxConstraints(maxWidth: 600),
       isScrollControlled: true,
       builder: (sheetContext) => DetailMoreSourcesSheet(
-        sources: reg.enabledSources,
         controller: sc!,
         onSourceTap: (id) async {
           final success = await _switchSource(id);

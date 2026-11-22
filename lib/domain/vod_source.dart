@@ -10,6 +10,7 @@ class VodSource {
     this.notification = '',
     this.featuredCategoryIds = const {},
     this.pluginConfigUri,
+    this.isLocalImport = false,
   });
 
   factory VodSource.fromJson(Map<String, dynamic> json) {
@@ -47,6 +48,27 @@ class VodSource {
   final String notification;
   final Set<int> featuredCategoryIds;
   final Uri? pluginConfigUri;
+
+  /// Registry provenance, deliberately excluded from imported/exported JSON.
+  final bool isLocalImport;
+
+  VodSource withAccess({
+    required bool enabled,
+    required bool search,
+    bool? localImport,
+  }) => VodSource(
+    id: id,
+    name: name,
+    baseUri: baseUri,
+    adapterType: adapterType,
+    search: search,
+    enabled: enabled,
+    priority: priority,
+    notification: notification,
+    featuredCategoryIds: featuredCategoryIds,
+    pluginConfigUri: pluginConfigUri,
+    isLocalImport: localImport ?? isLocalImport,
+  );
 
   bool get isHttps => baseUri.scheme == 'https';
 

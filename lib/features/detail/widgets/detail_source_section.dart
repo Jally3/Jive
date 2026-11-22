@@ -44,10 +44,12 @@ class DetailSourceSection extends ConsumerWidget {
 
   Widget _sourceBar(BuildContext context, VodSourceCustomizations settings) {
     final byId = {
-      for (final state in controller.shortcutStates) state.source.id: state,
+      for (final state in controller.shortcutStates)
+        if (controller.registry.findById(state.source.id)?.enabled == true)
+          state.source.id: state,
     };
     // Pinned entries are manual shortcuts; displaying them performs no probe.
-    for (final source in controller.registry.enabledSources) {
+    for (final source in controller.switchSources) {
       if (settings.isPinned(source.id)) {
         byId.putIfAbsent(
           source.id,

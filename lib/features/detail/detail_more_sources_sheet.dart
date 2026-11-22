@@ -5,8 +5,10 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../data/vod_source/vod_source_customization_provider.dart';
 import '../../data/vod_source/vod_source_presentation.dart';
+import '../../data/vod_source/vod_source_registry.dart';
 import '../../domain/vod_source_customization.dart';
 import '../../app/theme.dart';
+import '../settings/source_management_page.dart';
 import '../../domain/vod_source.dart';
 import '../../shared/source_personalization.dart';
 import './detail_source_controller.dart';
@@ -15,14 +17,14 @@ import './detail_source_order.dart';
 class DetailMoreSourcesSheet extends ConsumerStatefulWidget {
   const DetailMoreSourcesSheet({
     super.key,
-    required this.sources,
+    this.sources,
     required this.controller,
     required this.onSourceTap,
     required this.onDetectAll,
     this.hint,
   });
 
-  final List<VodSource> sources;
+  final List<VodSource>? sources;
   final DetailSourceController controller;
   final ValueChanged<String> onSourceTap;
   final VoidCallback onDetectAll;
@@ -205,10 +207,15 @@ class _DetailMoreSourcesSheetState
   @override
   Widget build(BuildContext context) {
     final controller = widget.controller;
+    final supplied = widget.sources;
+    if (supplied == null) ref.watch(vodSourceRegistryProvider);
     final settings =
         ref.watch(vodSourceCustomizationsProvider).value ??
         VodSourceCustomizations();
-    final presented = presentVodSources(widget.sources, settings);
+    final presented = presentVodSources(
+      supplied ?? controller.switchSources,
+      settings,
+    );
     final byId = {for (final item in presented) item.source.id: item};
     final baseIds = presented.map((item) => item.source.id).toList();
     final changed = !listEquals(_baseIds, baseIds);
@@ -250,12 +257,20 @@ class _DetailMoreSourcesSheetState
                   children: [
                     const Expanded(
                       child: Text(
-                        '全部来源',
+                        '影片来源',
                         style: TextStyle(
                           fontSize: 18,
                           fontWeight: FontWeight.w700,
                         ),
                       ),
+                    ),
+                    TextButton(
+                      onPressed: () => SourceManagementPage.show(
+                        context,
+                        closeSheet: true,
+                        openRestricted: true,
+                      ),
+                      child: const Text('管理来源'),
                     ),
                     IconButton(
                       tooltip: '关闭来源列表',

@@ -4,6 +4,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:jive/data/video_repository.dart';
+import 'package:jive/data/vod_source/recent_playback_source.dart';
+import 'package:jive/data/vod_source/vod_source_preferences.dart';
 import 'package:jive/data/vod_source/vod_source_registry.dart';
 import 'package:jive/features/search/search_launch_request.dart';
 import 'package:jive/features/search/search_mode_preferences.dart';
@@ -123,6 +125,7 @@ Future<ProviderContainer> launch(
   WidgetTester tester,
   Repository repo, {
   bool review = false,
+  bool submit = true,
   double scale = 1,
   List<VodSource>? availableSources,
 }) async {
@@ -151,6 +154,7 @@ Future<ProviderContainer> launch(
     ),
   );
   await tester.pumpAndSettle();
+  if (!submit) return container;
   container
       .read(searchLaunchRequestProvider.notifier)
       .launch(
@@ -161,8 +165,6 @@ Future<ProviderContainer> launch(
             : SearchLaunchMode.normal,
       );
   await tester.pumpAndSettle();
-  await tester.pump(const Duration(milliseconds: 350));
-  await tester.pumpAndSettle();
   return container;
 }
 
@@ -171,8 +173,142 @@ void main() {
     () =>
         SharedPreferences.setMockInitialValues({'selected_vod_source_id': 'a'}),
   );
+  testWidgets('recent source leads requests and tabs on each new search', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({
+      'selected_vod_source_id': 'a',
+      SearchModePreferences.key: 'source',
+      RecentPlaybackSource.key: 'c',
+    });
+    final repository = Repository();
+    final container = await launch(
+      tester,
+      repository,
+      availableSources: sources,
+      submit: false,
+    );
+    final field = find.byType(TextField);
+    await tester.enterText(field, '第一部');
+    await tester.testTextInput.receiveAction(TextInputAction.search);
+    await tester.pumpAndSettle();
+    expect(repository.queriedSources, ['c', 'a', 'b', 'd', 'e']);
+    final recent = find.widgetWithText(FilterChip, '来源c · 上次观看 有结果');
+    final defaultTab = find.widgetWithText(FilterChip, '来源a 有结果');
+    expect(
+      tester.getTopLeft(recent).dx,
+      lessThan(tester.getTopLeft(defaultTab).dx),
+    );
+    expect(tester.widget<FilterChip>(recent).selected, isTrue);
+    expect(container.read(selectedVodSourceProvider).value?.id, 'a');
+
+    await tester.tap(defaultTab);
+    await tester.pumpAndSettle();
+    expect(tester.widget<FilterChip>(defaultTab).selected, isTrue);
+    await tester.enterText(field, '另一部');
+    await tester.testTextInput.receiveAction(TextInputAction.search);
+    await tester.pumpAndSettle();
+    expect(tester.widget<FilterChip>(recent).selected, isTrue);
+    expect(repository.queriedSources.skip(5), ['c', 'a', 'b', 'd', 'e']);
+  });
+
+  testWidgets('recent source leads equivalent versions in the aggregate view', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({
+      'selected_vod_source_id': 'a',
+      RecentPlaybackSource.key: 'b',
+    });
+    final repository = Repository();
+    await launch(tester, repository);
+    expect(repository.queriedSources, ['b', 'a']);
+    await tester.tap(find.text('流浪地球').last);
+    await tester.pumpAndSettle();
+    final recent = find.byKey(const ValueKey('b:v'));
+    final other = find.byKey(const ValueKey('a:v'));
+    expect(tester.getTopLeft(recent).dy, lessThan(tester.getTopLeft(other).dy));
+    expect(repository.requests, 2);
+  });
+
+  testWidgets('review entry still searches its explicitly requested source', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({
+      'selected_vod_source_id': 'a',
+      RecentPlaybackSource.key: 'b',
+    });
+    final repository = Repository();
+    await launch(tester, repository, review: true);
+    expect(repository.queriedSources, ['a']);
+    expect(find.textContaining('上次观看'), findsNothing);
+  });
+
   testWidgets(
-    'source search queries the first ten and keeps zero tabs in place',
+    'a newly available source restores idle search without querying',
+    (tester) async {
+      final repository = Repository();
+      final catalog = [sources.first.withAccess(enabled: true, search: false)];
+      final container = await launch(
+        tester,
+        repository,
+        availableSources: catalog,
+        submit: false,
+      );
+      expect(find.text('当前开启的来源均不支持搜索'), findsOneWidget);
+      catalog.add(sources[1]);
+      container.invalidate(vodSourceRegistryProvider);
+      await tester.pumpAndSettle();
+      expect(find.byType(TextField), findsOneWidget);
+      expect(repository.requests, 0);
+      await tester.enterText(find.byType(TextField), '流浪地球');
+      await tester.testTextInput.receiveAction(TextInputAction.search);
+      await tester.pumpAndSettle();
+      expect(repository.queriedSources, ['b']);
+    },
+  );
+
+  testWidgets(
+    'typing, IME composition and leaving the field issue no requests',
+    (tester) async {
+      final repository = Repository();
+      await launch(
+        tester,
+        repository,
+        availableSources: moreSources(12),
+        submit: false,
+      );
+      final field = find.byType(TextField);
+      await tester.showKeyboard(field);
+      tester.testTextInput.updateEditingValue(
+        const TextEditingValue(
+          text: 'liu',
+          selection: TextSelection.collapsed(offset: 3),
+          composing: TextRange(start: 0, end: 3),
+        ),
+      );
+      await tester.pump(const Duration(seconds: 2));
+      expect(repository.requests, 0);
+      await tester.enterText(field, '  流  ');
+      await tester.tap(find.text('按来源'));
+      await tester.pumpAndSettle();
+      expect(repository.requests, 0);
+      expect(find.text('最近搜索'), findsNothing);
+
+      await tester.tap(find.byTooltip('提交搜索'));
+      await tester.pumpAndSettle();
+      expect(repository.queriedSources, moreSources(12).map((s) => s.id));
+
+      await tester.enterText(field, '新草稿');
+      await tester.pump(const Duration(seconds: 2));
+      expect(repository.requests, 12);
+      expect(find.text('流浪地球'), findsNothing);
+      expect(find.byKey(const ValueKey('search-history-流')), findsOneWidget);
+      expect(find.byKey(const ValueKey('search-history-新草稿')), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'source search queries every source and keeps zero tabs in place',
     (tester) async {
       SharedPreferences.setMockInitialValues({
         'selected_vod_source_id': 'a',
@@ -180,18 +316,7 @@ void main() {
       });
       final repository = Repository(emptySources: {'g'});
       await launch(tester, repository, availableSources: moreSources(12));
-      expect(repository.queriedSources, [
-        'a',
-        'b',
-        'c',
-        'd',
-        'e',
-        'f',
-        'g',
-        'h',
-        'i',
-        'j',
-      ]);
+      expect(repository.queriedSources, moreSources(12).map((s) => s.id));
       final tabs = find.byKey(const ValueKey('search-source-tabs'));
       final first = find.widgetWithText(FilterChip, '来源a 有结果');
       final second = find.widgetWithText(FilterChip, '来源b 有结果');
@@ -212,16 +337,16 @@ void main() {
       expect(tester.widget<FilterChip>(target).selected, isTrue);
       expect(tester.getTopLeft(target), position);
       expect(find.text('该来源未找到结果'), findsOneWidget);
-      expect(repository.requests, 10);
+      expect(repository.requests, 12);
     },
   );
 
   testWidgets(
-    'source mode fills missing sources and summarizes all zero results',
+    'both views share all results and source mode summarizes zero results',
     (tester) async {
       final repository = Repository(emptySources: {'a', 'b', 'c', 'd', 'e'});
       await launch(tester, repository, availableSources: sources);
-      expect(repository.queriedSources, ['a', 'b', 'c', 'd']);
+      expect(repository.queriedSources, ['a', 'b', 'c', 'd', 'e']);
       await tester.tap(find.text('按来源'));
       await tester.pumpAndSettle();
       expect(repository.queriedSources, ['a', 'b', 'c', 'd', 'e']);
@@ -835,8 +960,8 @@ void main() {
       expect(
         tester.getTopLeft(problems).dx,
         inInclusiveRange(
-          tester.getTopRight(find.text('已查 4 个来源')).dx,
-          tester.getTopRight(find.text('已查 4 个来源')).dx + 8,
+          tester.getTopRight(find.text('已查 5 个来源')).dx,
+          tester.getTopRight(find.text('已查 5 个来源')).dx + 8,
         ),
       );
       expect(
@@ -859,27 +984,31 @@ void main() {
         find.byKey(const ValueKey('search-source-problems')),
         findsNothing,
       );
-      expect(find.textContaining('已找到 4 个来源'), findsOneWidget);
+      expect(find.textContaining('已找到 5 个来源'), findsOneWidget);
     },
   );
 
   testWidgets(
-    'bulk unsearched selection skips failures and completed sources',
+    'bulk unsearched selection skips failed and completed review sources',
     (tester) async {
       final repository = Repository(failingSources: {'b'});
-      await launch(tester, repository, availableSources: sources);
-      final before = repository.requests;
+      await launch(tester, repository, review: true, availableSources: sources);
+      await tester.tap(find.text('更多 ▾'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('select-search-source-b')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('搜索所选来源（1）'));
+      await tester.pumpAndSettle();
+      expect(repository.queriedSources, ['a', 'b']);
       await tester.tap(find.text('搜索来源'));
       await tester.pumpAndSettle();
       await tester.tap(find.widgetWithText(ChoiceChip, '未搜索'));
       await tester.pumpAndSettle();
       await tester.tap(find.text('全选'));
       await tester.pumpAndSettle();
-      await tester.tap(find.text('搜索所选来源（1）'));
+      await tester.tap(find.text('搜索所选来源（3）'));
       await tester.pumpAndSettle();
-      expect(repository.requests, before + 1);
-      expect(repository.queriedSources.last, 'e');
-      expect(repository.queriedSources.where((id) => id == 'b').length, 1);
+      expect(repository.queriedSources, ['a', 'b', 'c', 'd', 'e']);
     },
   );
 
@@ -997,34 +1126,21 @@ void main() {
     },
   );
 
-  testWidgets('expanded sources remain accessible in source view', (
+  testWidgets('last queued source is accessible in either result view', (
     tester,
   ) async {
     final repository = Repository();
-    await launch(tester, repository, availableSources: sources);
-    await tester.tap(find.text('搜索来源'));
-    await tester.pumpAndSettle();
-    await tester.scrollUntilVisible(
-      find.text('来源e'),
-      150,
-      scrollable: find.byType(Scrollable).last,
-    );
-    await tester.tap(find.text('来源e'));
-    await tester.pumpAndSettle();
-    expect(repository.requests, 4);
-    await tester.tap(find.text('搜索所选来源（1）'));
-    await tester.pumpAndSettle();
-    expect(find.textContaining('已找到 5 个来源'), findsOneWidget);
-    final requests = repository.requests;
+    await launch(tester, repository, availableSources: moreSources(12));
+    expect(find.textContaining('已找到 12 个来源'), findsOneWidget);
+    expect(repository.requests, 12);
     await tester.tap(find.text('按来源'));
     await tester.pumpAndSettle();
-    final expandedSource = find.widgetWithText(FilterChip, '来源e 有结果');
-    expect(expandedSource, findsOneWidget);
-    await tester.ensureVisible(expandedSource);
-    await tester.tap(expandedSource);
+    final tab = find.widgetWithText(FilterChip, '来源l 有结果');
+    await tester.ensureVisible(tab);
+    await tester.tap(tab);
     await tester.pumpAndSettle();
-    expect(tester.widget<FilterChip>(expandedSource).selected, isTrue);
-    expect(repository.requests, requests);
+    expect(tester.widget<FilterChip>(tab).selected, isTrue);
+    expect(repository.requests, 12);
   });
 
   testWidgets(

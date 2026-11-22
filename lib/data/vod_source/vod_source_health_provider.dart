@@ -119,12 +119,17 @@ class VodSourceHealthNotifier extends AsyncNotifier<SourceHealthState> {
     return SourceHealthState(results: results, unsaved: service.unsaved);
   }
 
-  Future<void> check(VodSource source) async {
+  Future<void> check(VodSource source) => _enqueue(source);
+
+  Future<void> _enqueue(
+    VodSource source, {
+    bool Function(VodSource)? canStart,
+  }) async {
     await future;
     if (!ref.mounted) return;
     final pending = _pending[source.id];
     if (pending != null) return pending;
-    final task = _QueuedCheck(source);
+    final task = _QueuedCheck(source, canStart);
     _queue.add(task);
     _pending[source.id] = task.done.future;
     state = AsyncData(
@@ -141,6 +146,10 @@ class VodSourceHealthNotifier extends AsyncNotifier<SourceHealthState> {
   void _drain() {
     while (_active < 2 && _queue.isNotEmpty && ref.mounted) {
       final task = _queue.removeAt(0);
+      if (task.canStart?.call(task.source) == false) {
+        _finish(task);
+        continue;
+      }
       _active++;
       unawaited(_run(task));
     }
@@ -172,28 +181,34 @@ class VodSourceHealthNotifier extends AsyncNotifier<SourceHealthState> {
       reason = SourceHealthService.classifyError(error);
     }
     await service.flush();
+    _active--;
+    _finish(
+      task,
+      result: SourceHealth(
+        ok: ok,
+        latencyMs: stopwatch.elapsedMilliseconds,
+        checkedAt: DateTime.now(),
+        message: reason?.name,
+      ),
+      unsaved: service.unsaved,
+    );
+    _drain();
+  }
+
+  void _finish(_QueuedCheck task, {SourceHealth? result, bool? unsaved}) {
+    final id = task.source.id;
+    _pending.remove(id);
     if (ref.mounted) {
       final latest = state.requireValue;
       state = AsyncData(
         SourceHealthState(
-          results: {
-            ...latest.results,
-            source.id: SourceHealth(
-              ok: ok,
-              latencyMs: stopwatch.elapsedMilliseconds,
-              checkedAt: DateTime.now(),
-              message: reason?.name,
-            ),
-          },
-          checking: {...latest.checking}..remove(source.id),
-          unsaved: service.unsaved,
+          results: {...latest.results, if (result != null) id: result},
+          checking: {...latest.checking}..remove(id),
+          unsaved: unsaved ?? latest.unsaved,
         ),
       );
     }
-    _pending.remove(source.id);
-    _active--;
     task.done.complete();
-    _drain();
   }
 
   /// Active requests settle normally; tasks not started produce no sample.
@@ -218,12 +233,18 @@ class VodSourceHealthNotifier extends AsyncNotifier<SourceHealthState> {
     _queue.clear();
   }
 
-  Future<void> checkAll(Iterable<VodSource> sources) =>
-      Future.wait(sources.map(check));
+  Future<void> checkAll(
+    Iterable<VodSource> sources, {
+    bool Function(VodSource)? canStart,
+  }) => Future.wait([
+    for (final source in sources)
+      if (source.enabled) _enqueue(source, canStart: canStart),
+  ]);
 }
 
 class _QueuedCheck {
-  _QueuedCheck(this.source);
+  _QueuedCheck(this.source, this.canStart);
   final VodSource source;
+  final bool Function(VodSource)? canStart;
   final done = Completer<void>();
 }

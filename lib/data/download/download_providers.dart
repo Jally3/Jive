@@ -25,7 +25,7 @@ final downloadManagerProvider = FutureProvider<DownloadTaskManager>((
       final registry = await ref.read(vodSourceRegistryProvider.future);
       final repository = ref.read(videoRepositoryProvider);
       final source = registry.findById(task.sourceId);
-      if (source == null) return null;
+      if (source == null || !source.enabled) return null;
       final fresh = await repository.resolvePlayback(
         source,
         VideoRef(sourceId: task.sourceId, sourceVideoId: task.sourceVideoId),

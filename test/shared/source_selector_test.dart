@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:jive/data/vod_source/vod_source_registry.dart';
+import 'package:jive/data/vod_source/vod_source_config.dart';
 import 'package:jive/data/video_repository.dart';
 import 'package:jive/data/vod_source/vod_source_health_service.dart';
 import 'package:jive/domain/video.dart';
@@ -13,6 +14,7 @@ import 'package:jive/domain/vod_source_customization.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:jive/domain/vod_source.dart';
 import 'package:jive/shared/source_selector.dart';
+import 'package:jive/app/theme.dart';
 import 'package:jive/features/settings/source_management_page.dart';
 
 List<VodSource> _sources(int count) => List.generate(
@@ -30,6 +32,7 @@ Future<void> _pumpSheet(
   required List<VodSource> sources,
   String? selectedId,
   double textScale = 1,
+  ThemeData? theme,
   VodSourceCustomizationStore? store,
   VideoRepository? repository,
   SourceHealthService? healthService,
@@ -53,6 +56,7 @@ Future<void> _pumpSheet(
     UncontrolledProviderScope(
       container: container,
       child: MaterialApp(
+        theme: theme,
         builder: (context, child) => MediaQuery(
           data: MediaQuery.of(
             context,
@@ -102,7 +106,7 @@ Future<void> _openSourceMenu(WidgetTester tester, String id) async {
 double _sheetPixels(WidgetTester tester) => tester
     .state<ScrollableState>(
       find.descendant(
-        of: find.byKey(const ValueKey('source-list-collection')),
+        of: find.byKey(const ValueKey('source-list')),
         matching: find.byType(Scrollable),
       ),
     )
@@ -142,8 +146,189 @@ class _CheckRepository implements VideoRepository {
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
+class _ProbeRepository extends _CheckRepository
+    implements HealthAwareVideoRepository {
+  final requestedSizes = <int?>[];
+
+  @override
+  Future<VideoPage> fetchPageWithHealth(
+    VodSource source, {
+    int page = 1,
+    int? categoryId,
+    String? keyword,
+    int? pageSize,
+    Duration? timeout,
+    Future<void>? abortTrigger,
+    bool automatic = false,
+  }) {
+    requestedSizes.add(pageSize);
+    return fetchPage(source, page: page);
+  }
+}
+
 void main() {
   setUp(() => SharedPreferences.setMockInitialValues({}));
+
+  testWidgets('manage more opens the restricted group and updates the picker', (
+    tester,
+  ) async {
+    final sources = [
+      _site(id: 'age', name: '新 AGE', adapterType: 'age_v2'),
+      _site(id: 'dytt', name: '电影天堂', adapterType: 'mac_cms_v10'),
+    ];
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          vodSourceConfigProvider.overrideWith((ref) async => sources),
+        ],
+        child: MaterialApp(
+          home: Builder(
+            builder: (context) => Scaffold(
+              body: TextButton(
+                onPressed: () => SourceSelectorSheet.show(context),
+                child: const Text('打开来源'),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('打开来源'));
+    await tester.pumpAndSettle();
+    expect(find.text('新 AGE').hitTestable(), findsOneWidget);
+    expect(find.text('网络受限 · 1'), findsNothing);
+    expect(find.text('电影天堂'), findsNothing);
+    await tester.tap(find.text('管理更多来源'));
+    await tester.pumpAndSettle();
+    expect(find.byType(SourceManagementPage), findsOneWidget);
+    expect(find.text('网络受限 · 1'), findsOneWidget);
+    final toggle = find.byKey(const ValueKey('source-access-dytt'));
+    expect(tester.widget<Switch>(toggle).value, isFalse);
+    await tester.tap(toggle);
+    await tester.pumpAndSettle();
+    expect(tester.widget<Switch>(toggle).value, isTrue);
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    expect(find.text('网络受限 · 1'), findsOneWidget);
+    expect(
+      tester.getTopLeft(find.text('新 AGE')).dy,
+      lessThan(tester.getTopLeft(find.text('电影天堂')).dy),
+    );
+
+    await tester.tap(find.text('管理更多来源'));
+    await tester.pumpAndSettle();
+    await tester.tap(toggle);
+    await tester.pumpAndSettle();
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    expect(find.text('网络受限 · 1'), findsNothing);
+    expect(find.text('电影天堂'), findsNothing);
+  });
+
+  testWidgets(
+    'management follows the published catalog without adding retired sources',
+    (tester) async {
+      SharedPreferences.setMockInitialValues({
+        'vod_source_config_remote_cache':
+            '{"sources":[{"id":"subo","name":"速播资源","baseUri":"https://example.org"}]}',
+      });
+      await tester.pumpWidget(
+        const ProviderScope(child: MaterialApp(home: SourceManagementPage())),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('速播资源'), findsOneWidget);
+      expect(find.text('豆瓣资源'), findsNothing);
+      expect(find.text('快播资源'), findsNothing);
+      expect(find.textContaining('当前不可用 ·'), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'quick probe samples all enabled sources and publishes each result as it arrives',
+    (tester) async {
+      final repo = _ProbeRepository();
+      final sources = [..._sources(3), _site(id: 'site', name: '站点')];
+      await _pumpSheet(tester, sources: sources, repository: repo);
+      await tester.tap(find.text('快速检测'));
+      await tester.pump();
+      expect(repo.requestedSizes, [3, 3, 3, 3]);
+      expect(repo.pending.keys, contains('site'));
+      repo.pending['s0']!.complete(
+        const VideoPage(
+          items: [Video(id: '1', title: '影片')],
+          page: 1,
+          pageCount: 1,
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('有样本'), findsOneWidget);
+      expect(find.text('检测 1/4'), findsOneWidget);
+      repo.pending['s1']!.completeError(TimeoutException('timeout'));
+      repo.pending['s2']!.completeError(const FormatException());
+      repo.pending['site']!.complete(
+        const VideoPage(items: [], page: 1, pageCount: 1),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('超时'), findsOneWidget);
+      expect(find.text('检测失败'), findsOneWidget);
+      expect(find.text('快速检测'), findsOneWidget);
+      expect(find.text('样本无内容'), findsOneWidget);
+    },
+  );
+
+  testWidgets('closing the picker during a probe stops queued sources', (
+    tester,
+  ) async {
+    final repo = _ProbeRepository();
+    await _pumpSheet(tester, sources: _sources(6), repository: repo);
+    await tester.tap(find.text('快速检测'));
+    await tester.pump();
+    expect(repo.pending.length, 4);
+    await tester.tapAt(const Offset(10, 10));
+    await tester.pumpAndSettle();
+    for (final request in repo.pending.values) {
+      request.complete(const VideoPage(items: [], page: 1, pageCount: 1));
+    }
+    await tester.pumpAndSettle();
+    expect(repo.requestedSizes.length, 4);
+    expect(find.text('打开'), findsOneWidget);
+  });
+
+  for (final dark in [false, true]) {
+    testWidgets(
+      'current source has an inline highlight in ${dark ? 'dark' : 'light'} mode',
+      (tester) async {
+        await _pumpSheet(
+          tester,
+          sources: _sources(2),
+          selectedId: 's1',
+          theme: dark ? buildDarkTheme() : buildLightTheme(),
+        );
+        Finder row(String id) => find.byKey(ValueKey('source-row-$id'));
+        expect(
+          find.descendant(of: row('s1'), matching: find.text('当前')),
+          findsOneWidget,
+        );
+        expect(
+          find.descendant(of: row('s0'), matching: find.text('当前')),
+          findsNothing,
+        );
+        Color? rowColor(String id) => tester
+            .widget<Material>(
+              find
+                  .descendant(of: row(id), matching: find.byType(Material))
+                  .first,
+            )
+            .color;
+        expect(rowColor('s1'), isNot(rowColor('s0')));
+        expect(
+          tester.getSize(row('s1')).height,
+          tester.getSize(row('s0')).height,
+        );
+      },
+    );
+  }
 
   testWidgets(
     'selector shortcuts pin and edit notes without selecting a source',
@@ -163,20 +348,25 @@ void main() {
         selectedId: 's0',
         textScale: 1.3,
       );
-      final pin = find.byKey(const ValueKey('source-pin-s1'));
-      final edit = find.byKey(const ValueKey('source-edit-note-s1'));
-      expect(tester.getSize(pin).width, greaterThanOrEqualTo(44));
-      expect(tester.getSize(edit).width, greaterThanOrEqualTo(44));
-      await tester.tap(pin);
+      final menu = find.byKey(const ValueKey('source-quick-menu-s1'));
+      expect(tester.getSize(menu).width, greaterThanOrEqualTo(44));
+      expect(find.byIcon(Icons.check_rounded), findsOneWidget);
+      Future<void> choose(String label) async {
+        await tester.tap(menu);
+        await tester.pumpAndSettle();
+        await tester.tap(find.text(label).last);
+      }
+
+      await choose('置顶');
       await tester.pumpAndSettle();
       expect(find.text('选择来源'), findsOneWidget);
-      expect(find.byTooltip('取消置顶别名'), findsOneWidget);
+      expect(find.byIcon(Icons.push_pin), findsOneWidget);
       expect(
         tester.getTopLeft(find.text('别名')).dy,
-        lessThan(tester.getTopLeft(find.text('源0')).dy),
+        greaterThan(tester.getTopLeft(find.text('源0')).dy),
       );
 
-      await tester.tap(edit);
+      await choose('编辑备注');
       await tester.pumpAndSettle();
       expect(find.text('编辑备注'), findsOneWidget);
       expect(find.byKey(const ValueKey('source-display-name')), findsNothing);
@@ -194,7 +384,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('选择来源'), findsOneWidget);
       expect(find.text('新备注'), findsOneWidget);
-      expect(find.byTooltip('取消置顶别名'), findsOneWidget);
+      expect(find.byIcon(Icons.push_pin), findsOneWidget);
       final prefs = await SharedPreferences.getInstance();
       expect(prefs.getString('selected_vod_source_id'), 's0');
 
@@ -215,15 +405,15 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(find.text('完成'));
       await tester.pumpAndSettle();
-      await tester.tap(edit);
+      await choose('编辑备注');
       await tester.pumpAndSettle();
       await tester.enterText(note, '');
       await tester.tap(find.text('保存'));
       await tester.pumpAndSettle();
-      expect(find.text('api.s1.example.com'), findsOneWidget);
-      await tester.tap(pin);
+      expect(find.text('api.s1.example.com'), findsNothing);
+      await choose('取消置顶');
       await tester.pumpAndSettle();
-      expect(find.byTooltip('置顶别名'), findsOneWidget);
+      expect(find.byIcon(Icons.push_pin), findsNothing);
       expect(prefs.getString('selected_vod_source_id'), 's0');
     },
   );
@@ -254,13 +444,45 @@ void main() {
     },
   );
 
+  testWidgets(
+    'settings batch action cancels queued sources and shows the remaining count',
+    (tester) async {
+      final repository = _CheckRepository();
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            videoRepositoryProvider.overrideWithValue(repository),
+            vodSourceRegistryProvider.overrideWith(
+              (_) async => VodSourceRegistry(_sources(4), {}),
+            ),
+          ],
+          child: const MaterialApp(home: SourceManagementPage()),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('检测已开启来源'));
+      await tester.pump();
+      await tester.pump();
+      expect(find.text('检测列表中 · 剩余 4 个'), findsOneWidget);
+      await tester.tap(find.text('取消排队'));
+      await tester.pump();
+      expect(find.text('检测列表中 · 剩余 2 个'), findsOneWidget);
+      for (final request in repository.pending.values) {
+        request.complete(const VideoPage(items: [], page: 1, pageCount: 1));
+      }
+      await tester.pumpAndSettle();
+      expect(repository.pending, hasLength(2));
+      expect(find.text('检测已开启来源').hitTestable(), findsOneWidget);
+    },
+  );
+
   testWidgets('batch check reports each result without a duplicate header', (
     tester,
   ) async {
     final repository = _CheckRepository();
     await _pumpSheet(tester, sources: _sources(2), repository: repository);
     await _enterManagement(tester);
-    await tester.tap(find.text('检测全部列表'));
+    await tester.tap(find.text('检测已开启来源'));
     await tester.pump();
     await tester.pump();
     repository.pending['s0']!.complete(
@@ -390,7 +612,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(
       tester.getTopLeft(find.text('源0')).dy,
-      greaterThan(tester.getTopLeft(find.text('源2')).dy),
+      lessThan(tester.getTopLeft(find.text('源2')).dy),
     );
     await tester.tap(find.text('管理'));
     await tester.pumpAndSettle();
@@ -451,23 +673,31 @@ void main() {
   testWidgets('pinning a scrolled source reveals its new position', (
     tester,
   ) async {
-    await _pumpSheet(tester, sources: _sources(30), selectedId: 's25');
-    expect(_sheetPixels(tester), greaterThan(0));
+    await _pumpSheet(tester, sources: _sources(30), selectedId: 's0');
     await _enterManagement(tester);
+    await tester.ensureVisible(find.byKey(const ValueKey('source-pin-s25')));
+    await tester.pumpAndSettle();
+    expect(_sheetPixels(tester), greaterThan(0));
     await tester.tap(find.byKey(const ValueKey('source-pin-s25')));
     await tester.pumpAndSettle();
     expect(_sheetPixels(tester), 0);
     expect(find.text('源25').hitTestable(), findsOneWidget);
   });
 
-  testWidgets('mode changes retain the source scroll offset', (tester) async {
-    await _pumpSheet(tester, sources: _sources(30), selectedId: 's25');
-    final before = _sheetPixels(tester);
+  testWidgets('mode changes keep the same source in view', (tester) async {
+    await _pumpSheet(tester, sources: _sources(30), selectedId: 's0');
+    await Scrollable.ensureVisible(
+      tester.element(find.text('源25')),
+      alignment: .5,
+    );
+    await tester.pumpAndSettle();
+    final source = find.text('源25').hitTestable();
+    expect(source, findsOneWidget);
     await _enterManagement(tester);
-    expect(_sheetPixels(tester), before);
+    expect(source, findsOneWidget);
     await tester.tap(find.text('完成'));
     await tester.pumpAndSettle();
-    expect(_sheetPixels(tester), before);
+    expect(source, findsOneWidget);
     await tester.binding.handlePopRoute();
     await tester.pumpAndSettle();
     expect(find.text('打开'), findsOneWidget);
@@ -538,6 +768,8 @@ void main() {
             '{"schemaVersion":1,"sources":{"s0":{"tags":["variety"]}}}',
       });
       await _pumpSheet(tester, sources: _sources(2), selectedId: 's0');
+      await tester.tap(find.byKey(const ValueKey('source-tag-filter')));
+      await tester.pumpAndSettle();
       await tester.tap(find.byKey(const ValueKey('source-tag-variety')));
       await tester.pumpAndSettle();
       await _openSourceMenu(tester, 's0');
@@ -556,18 +788,11 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('源0'), findsOneWidget);
       expect(find.text('源1'), findsOneWidget);
-      expect(
-        tester
-            .widget<ChoiceChip>(find.widgetWithText(ChoiceChip, '全部'))
-            .selected,
-        isTrue,
-      );
+      expect(find.text('筛选'), findsOneWidget);
     },
   );
 
-  testWidgets('mode changes preserve filtering and the selected site tab', (
-    tester,
-  ) async {
+  testWidgets('mode changes preserve personal tag filtering', (tester) async {
     SharedPreferences.setMockInitialValues({
       VodSourceCustomizationStore.storageKey:
           '{"schemaVersion":1,"sources":{"s0":{"tags":["movie"]},"site":{"tags":["movie"]}}}',
@@ -580,21 +805,23 @@ void main() {
       ],
       selectedId: 's0',
     );
-    await tester.tap(find.byKey(const ValueKey('source-tag-movie')));
+    await tester.tap(find.byKey(const ValueKey('source-tag-filter')));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('高清站'));
+    await tester.tap(find.byKey(const ValueKey('source-tag-movie')));
     await tester.pumpAndSettle();
     await _enterManagement(tester);
     expect(find.text('高清源').hitTestable(), findsOneWidget);
-    expect(find.text('源0').hitTestable(), findsNothing);
+    expect(find.text('源0').hitTestable(), findsOneWidget);
+    expect(find.text('源1'), findsNothing);
     await tester.tap(find.text('完成'));
     await tester.pumpAndSettle();
     expect(find.text('高清源').hitTestable(), findsOneWidget);
     expect(
-      tester
-          .widget<ChoiceChip>(find.byKey(const ValueKey('source-tag-movie')))
-          .selected,
-      isTrue,
+      find.descendant(
+        of: find.byKey(const ValueKey('source-tag-filter')),
+        matching: find.text('电影'),
+      ),
+      findsOneWidget,
     );
     expect(find.byType(SourceManagementPage), findsNothing);
   });
@@ -699,6 +926,8 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('综艺库'), findsOneWidget);
     expect(find.text('更新快'), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('source-tag-filter')));
+    await tester.pumpAndSettle();
     await tester.tap(find.byKey(const ValueKey('source-tag-variety')));
     await tester.pumpAndSettle();
     expect(find.text('源0'), findsNothing);
@@ -710,6 +939,8 @@ void main() {
       ),
       isNull,
     );
+    await tester.tap(find.byKey(const ValueKey('source-tag-filter')));
+    await tester.pumpAndSettle();
     await tester.tap(find.byKey(const ValueKey('source-tag-movie')));
     await tester.pumpAndSettle();
     expect(find.textContaining('还没有标记为电影'), findsOneWidget);
@@ -741,7 +972,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(
         tester.getTopLeft(find.text('源2')).dy,
-        lessThan(tester.getTopLeft(find.text('源0')).dy),
+        lessThan(tester.getTopLeft(find.text('源1')).dy),
       );
       expect(
         (await SharedPreferences.getInstance()).getString(
@@ -801,17 +1032,27 @@ void main() {
     );
   });
 
-  testWidgets('source sheet scrolls the selected source into view', (
+  testWidgets('source sheet puts the selected source above available sources', (
     tester,
   ) async {
-    final sources = _sources(30);
+    SharedPreferences.setMockInitialValues({
+      VodSourceCustomizationStore.storageKey:
+          '{"schemaVersion":1,"pinnedSourceIds":["iqiyi"]}',
+    });
+    final sources = [
+      ..._sources(30),
+      _site(id: 'iqiyi', name: '爱奇艺资源', adapterType: 'mac_cms_v10'),
+    ];
     await _pumpSheet(tester, sources: sources, selectedId: 's25');
 
-    expect(_sheetPixels(tester), greaterThan(0));
-    final sheetRect = tester.getRect(find.byType(SourceSelectorSheet));
-    final selectedRect = tester.getRect(find.text('源25'));
-    expect(selectedRect.top, greaterThanOrEqualTo(sheetRect.top));
-    expect(selectedRect.bottom, lessThanOrEqualTo(sheetRect.bottom));
+    final selected = find.text('源25');
+    expect(selected.hitTestable(), findsOneWidget);
+    expect(selected, findsOneWidget);
+    expect(_sheetPixels(tester), 0);
+    expect(
+      tester.getBottomLeft(selected).dy,
+      lessThan(tester.getTopLeft(find.text('爱奇艺资源')).dy),
+    );
   });
 
   testWidgets(
@@ -824,40 +1065,32 @@ void main() {
     },
   );
 
-  testWidgets('source sheet splits collection and site sources into tabs', (
+  testWidgets('source sheet groups enabled sources by availability', (
     tester,
   ) async {
     await _pumpSheet(
       tester,
       sources: [
-        ..._sources(2),
+        ..._sources(1),
+        _site(id: 'iqiyi', name: '爱奇艺资源', adapterType: 'mac_cms_v10'),
         _site(id: 'age', name: '新 AGE', adapterType: 'age_v2'),
-        _site(id: 'dbku', name: '独播库'),
+        _site(id: 'guangsu', name: '光速资源', adapterType: 'mac_cms_v10'),
       ],
       selectedId: 's0',
     );
 
-    expect(find.text(SourceSelectorSheet.collectionTabLabel), findsOneWidget);
-    expect(find.text(SourceSelectorSheet.siteTabLabel), findsOneWidget);
-    expect(find.text('源0'), findsOneWidget);
-    expect(find.textContaining('不一定稳定').hitTestable(), findsNothing);
-
-    await tester.tap(find.text(SourceSelectorSheet.siteTabLabel));
-    await tester.pumpAndSettle();
-    expect(find.text('独播库'), findsOneWidget);
-    expect(find.text('新 AGE'), findsOneWidget);
-    expect(
-      tester.getTopLeft(find.text('新 AGE')).dy,
-      lessThan(tester.getTopLeft(find.text('独播库')).dy),
-    );
-    expect(
-      find.textContaining(SourceSelectorSheet.siteTabHint).hitTestable(),
-      findsOneWidget,
-    );
+    expect(find.byType(TabBar), findsNothing);
+    final rows = ['源0', '可用 · 2', '新 AGE', '爱奇艺资源', '部分可用 · 1', '光速资源'];
+    for (var i = 1; i < rows.length; i++) {
+      expect(
+        tester.getTopLeft(find.text(rows[i - 1])).dy,
+        lessThan(tester.getTopLeft(find.text(rows[i])).dy),
+      );
+    }
   });
 
   testWidgets(
-    'source sheet opens the site tab when a site source is selected',
+    'source sheet shows other sources when a site source is selected',
     (tester) async {
       await _pumpSheet(
         tester,
@@ -869,10 +1102,7 @@ void main() {
       );
 
       expect(find.text('独播库'), findsOneWidget);
-      expect(
-        find.textContaining(SourceSelectorSheet.siteTabHint).hitTestable(),
-        findsOneWidget,
-      );
+      expect(find.text('源0'), findsOneWidget);
     },
   );
 }

@@ -158,9 +158,7 @@ class _QuickActions extends ConsumerWidget {
           loading: () => '加载中',
           error: (_, _) => '来源异常',
         ),
-        onTap: () => Navigator.of(
-          context,
-        ).push(MaterialPageRoute(builder: (_) => SourceManagementPage())),
+        onTap: () => SourceManagementPage.show(context),
       ),
       _QuickActionCard(
         icon: Icons.settings_outlined,

@@ -59,7 +59,8 @@ TMDB 只提供排序、标题、海报和评分；客户端只显示当前 VOD �
 - Repository 屏蔽具体数据来源，方法必须接收 `VodSource` 或 `VideoRef`，不依赖一个可变的全局 `baseUrl`。
 - 同一协议源复用 Adapter，仅传入不同配置（`VodSource.baseUri` 等）。
 - 详情缓存键使用 `globalId = sourceId:sourceVideoId`，不同源缓存相互隔离。
-- 来源个性化设置通过独立本机存储和展示模型组合到 UI：别名、标签、备注及互斥置顶/置底不改写远端目录或来源身份。设置页与首页弹窗复用 SourcePanel，分别默认管理态/选择态，切换模式不新增路由；健康检测由共享数据层维护。来源列表按置顶/普通/置底排序，「按来源」搜索沿用此顺序。详情顶部保留当前源优先，未检测置顶源作为手动入口。
+- 来源注册表把远端目录、本地导入与手动开关合成同一快照。管理读取完整目录，浏览、关键词检索与跨源播放各取满足能力要求的已开启来源。关闭全局当前源时按目录优先级回退，内地来源优先。
+- 首页选择和设置管理复用 `SourcePanel`。首页顶部保留面板内的管理入口，底部「管理更多来源」打开统一的 `SourceManagementPage` 并展开网络受限分组。搜索、详情与播放器也可打开此管理页。搜索作用于当前查询，详情与播放器共用 `DetailMoreSourcesSheet` 并沿用同片匹配，播放器另校验当前集。个人备注与置顶保存在本机，健康记录由共享数据层维护。
 - 播放器作为独立 Feature 管理资源生命周期。
 - 第三方 VOD API 与自建后端通过 Repository/Data Source 解耦。
 
@@ -140,7 +141,7 @@ lib/features/
 ├── home/
 │   └── paged_video_controller.dart          # 首页/单源分页（绑定 VodSource + VideoFeed）
 ├── search/
-│   └── multi_source_search_controller.dart  # 搜索页 1+3 多源探测协调器
+│   └── multi_source_search_controller.dart  # 已提交关键词的全来源搜索协调器
 └── detail/
     ├── detail_source_controller.dart        # 详情页局部切源协调器
     └── detail_more_sources_sheet.dart       # 详情"更多来源"底部弹窗
@@ -190,7 +191,7 @@ SharedPreferences.getInstance();
 
 - 首页分页
 - 分类切换
-- 搜索防抖和分页
+- 搜索提交和分页
 - 视频详情加载
 - 当前剧集选择
 - 播放器状态
@@ -287,18 +288,19 @@ watchHistoryControllerProvider
 
 搜索需要同时具备：
 
-- 约 300～500ms 防抖（当前实现 600ms）
+- 搜索按钮、键盘「搜索」、历史关键词和跨页搜索请求负责提交
 - 取消上一次未完成请求
 - 空关键词不发请求
-- 新关键词结果覆盖旧关键词（generation 隔离）
+- 新提交的关键词使用独立会话（generation 隔离）
 - 支持清空、刷新、分页和重试
 
 ### 5.4 多源状态管理
 
-全局浏览源与详情页/搜索页局部源是两个独立状态：
+全局浏览源、最近观看来源和页面当前来源分别保存：
 
-- `selectedVodSourceProvider`：全局浏览源，持久化到 SharedPreferences，决定首页、分类和新搜索会话。
-- 搜索页：`MultiSourceSearchController` 维护 `SearchSessionState`（keyword + activeSourceId + 每源状态 + generation）。「综合」默认搜索当前源和最多 3 个备用源。「按来源」按个性化顺序查询前 10 个可搜索源，共享双并发请求槽。切入「按来源」时复用已经查询的结果，补齐未查来源。各来源独立保存分页、加载、错误、总数和结果列表滚动位置。首次查询失败时隐藏 Tab，可在「更多」重试，成功后按原顺序插回。暴风资源关键词搜索使用每页 10 条、最多 3 页的预算，并按完整关键词过滤标题。相同「关键词 + 来源 + 页码」的结果缓存约 7 分钟。
+- `selectedVodSourceProvider`：全局浏览源，持久化到 SharedPreferences，决定首页与分类，并提供普通搜索的默认来源。
+- `recentPlaybackSourceProvider`：本机最近观看的来源 ID。主动播放和手动换源在连续在线播放约 5 秒后写入。
+- 搜索页：`MultiSourceSearchController` 维护 `SearchSessionState`（关键词、当前来源、上次观看来源、每源状态与 generation）。普通搜索优先派发可用的上次观看来源，其余按现有顺序双并发查询。「综合」与「按来源」共享队列及结果。当前源复核入口先查指定来源，可手动补查。首轮显式搜索和综合刷新尝试各来源，自动分页继续遵守健康退避。各来源独立保存分页、加载、错误、总数和结果列表滚动位置。首次查询失败时隐藏 Tab，可在「更多」重试，成功后按原顺序插回。暴风资源关键词搜索使用每页 10 条、最多 3 页的预算，并按完整关键词过滤标题。相同「关键词 + 来源 + 页码」的结果缓存约 7 分钟。
 - 跨源：`CrossSourceSearchService` 接收不依赖 `VideoRef` 的 `VideoSearchTarget`，为首页策展未匹配卡片与详情页提供共享的最多 3 源检索、`VideoMatcher` 严格匹配和播放解析。`DetailSourceController` 维护 `activeVideo`、各源检测状态与独立切换/检测代次；点击来源后自动严格匹配并校验播放信息，原子切换且失败保留旧详情。批量检测最多 3 源并发，结果在全部来源弹窗逐行刷新，检测后未确认有资源的来源（未找到同片、缺集、匹配歧义、请求失败）按结果确认顺序实时移至末尾（200ms 合并，按压/滚动/切源时延后并保护可见行锚点）；未检测及检测中不改变分组，重试找到资源后恢复正常组。当前源固定顶部，普通组沿用个人排序；关闭/停止后不再派发，顶部来源栏保持有限手动入口。
 
 ## 6. 数据层设计

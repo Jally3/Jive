@@ -1,4 +1,6 @@
 import 'package:flutter/material.dart';
+
+import '../data/vod_source/vod_source_access.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../app/theme.dart';
@@ -6,13 +8,10 @@ import '../data/vod_source/vod_source_customization_provider.dart';
 import '../data/vod_source/vod_source_presentation.dart';
 import '../data/vod_source/vod_source_health_provider.dart';
 import '../domain/vod_source.dart';
+import '../data/vod_source/local_vod_sources.dart';
 import '../features/settings/source_edit_sheet.dart';
 import 'app_anchored_menu.dart';
 import 'app_toast.dart';
-
-const vodCollectionTabLabel = '资源站';
-const vodSiteTabLabel = '高清站';
-const vodSiteTabHint = '画质更高、速度更快，但线路不一定稳定。失败时可切回资源站。';
 
 /// Resolves aliases at the view boundary, without replacing source identity.
 class SourceNameText extends ConsumerWidget {
@@ -65,6 +64,9 @@ class PersonalizedSourceTile extends StatelessWidget {
     this.onCheck,
     this.managing = false,
     this.quickActions = false,
+    this.onAccessChanged,
+    this.settingsPage = false,
+    this.imported = false,
   });
   final VodSourcePresentation item;
   final bool selected;
@@ -73,12 +75,108 @@ class PersonalizedSourceTile extends StatelessWidget {
   final VoidCallback? onCheck;
   final bool managing;
   final bool quickActions;
+  final bool settingsPage;
+  final bool imported;
+  final ValueChanged<bool>? onAccessChanged;
 
   @override
   Widget build(BuildContext context) {
     final colors = context.appColors;
+    final selectedBackground = selected
+        ? Color.alphaBlend(
+            colors.accentForeground.withValues(alpha: .14),
+            colors.surface,
+          )
+        : Colors.transparent;
+    if (settingsPage) return _settingsRow(context, selectedBackground);
+    if (quickActions) {
+      final radius = selected ? BorderRadius.circular(14) : BorderRadius.zero;
+      final note = item.customization.note;
+      final description = [
+        if (imported) '本地导入',
+        if (item.source.accessNote.isNotEmpty) item.source.accessNote,
+        if (note.isNotEmpty)
+          note
+        else if (item.source.accessNote.isEmpty &&
+            item.source.notification.isNotEmpty)
+          item.source.notification,
+      ].join(' · ');
+      return Semantics(
+        selected: selected,
+        child: Material(
+          color: selectedBackground,
+          borderRadius: radius,
+          child: InkWell(
+            onTap: onSelect,
+            borderRadius: radius,
+            child: ConstrainedBox(
+              constraints: BoxConstraints(
+                minHeight: description.isEmpty && status == null ? 52 : 64,
+              ),
+              child: Padding(
+                padding: selected
+                    ? const EdgeInsets.fromLTRB(8, 4, 0, 4)
+                    : const EdgeInsets.fromLTRB(20, 4, 12, 4),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            item.name,
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 16,
+                              height: 1.35,
+                              fontWeight: selected
+                                  ? FontWeight.w700
+                                  : FontWeight.w500,
+                              color: colors.text,
+                            ),
+                          ),
+                          if (description.isNotEmpty)
+                            Padding(
+                              padding: const EdgeInsets.only(top: 3),
+                              child: Text(
+                                description,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: 13,
+                                  color: colors.secondary,
+                                ),
+                              ),
+                            ),
+                          if (status != null) status!,
+                        ],
+                      ),
+                    ),
+                    if (item.pinned)
+                      Icon(
+                        Icons.push_pin,
+                        size: 14,
+                        color: colors.accentForeground,
+                        semanticLabel: '已置顶',
+                      ),
+                    if (selected)
+                      Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 4),
+                        child: const _CurrentSourceBadge(),
+                      ),
+                    SourceCustomizationMenu(item: item, quick: true),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+    }
     final subtitle = Text(
-      item.subtitle,
+      imported ? '本地导入 · ${item.subtitle}' : item.subtitle,
       maxLines: 1,
       overflow: TextOverflow.ellipsis,
       style: TextStyle(fontSize: 12, height: 16 / 12, color: colors.secondary),
@@ -115,7 +213,7 @@ class PersonalizedSourceTile extends StatelessWidget {
                               ),
                             ),
                           ),
-                          if (item.pinned && !quickActions) ...[
+                          if (item.pinned) ...[
                             const SizedBox(width: 8),
                             Icon(
                               Icons.push_pin,
@@ -197,36 +295,149 @@ class PersonalizedSourceTile extends StatelessWidget {
                     ],
                   ),
                 ),
-                if (managing || quickActions) ...[
+                if (managing) ...[
                   const SizedBox(width: 4),
-                  SourcePinButton(
+                  SourcePinButton(item: item),
+                  SourceCustomizationMenu(
                     item: item,
-                    icon: quickActions ? Icons.vertical_align_top : null,
+                    onCheck: onCheck,
+                    imported: imported,
                   ),
-                  if (managing)
-                    SourceCustomizationMenu(item: item, onCheck: onCheck)
-                  else
-                    IconButton(
-                      key: ValueKey('source-edit-note-${item.source.id}'),
-                      tooltip: '编辑${item.name}备注',
-                      constraints: const BoxConstraints(
-                        minWidth: 44,
-                        minHeight: 44,
-                      ),
-                      padding: const EdgeInsets.all(12),
-                      icon: Icon(
-                        Icons.edit_outlined,
-                        size: 20,
-                        color: colors.secondary,
-                      ),
-                      onPressed: () => SourceEditSheet.show(
-                        context,
-                        item.source,
-                        item.customization,
-                        includeDisplayName: false,
+                ],
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _settingsRow(BuildContext context, Color selectedBackground) {
+    final colors = context.appColors;
+    final tags = item.customization.tags;
+    final metadataStyle = TextStyle(
+      color: colors.secondary,
+      fontSize: 12,
+      height: 1.35,
+    );
+    return Semantics(
+      selected: selected,
+      child: Material(
+        color: selectedBackground,
+        child: InkWell(
+          onTap: onSelect,
+          child: Padding(
+            padding: const EdgeInsetsDirectional.fromSTEB(16, 9, 8, 10),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Wrap(
+                            spacing: 6,
+                            runSpacing: 3,
+                            crossAxisAlignment: WrapCrossAlignment.center,
+                            children: [
+                              Text(
+                                item.name,
+                                maxLines: 2,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: 16,
+                                  height: 1.35,
+                                  fontWeight: selected
+                                      ? FontWeight.w700
+                                      : FontWeight.w600,
+                                  color: colors.text,
+                                ),
+                              ),
+                              if (selected) const _CurrentSourceBadge(),
+                              if (item.pinned && !managing)
+                                Icon(
+                                  Icons.push_pin,
+                                  size: 14,
+                                  color: colors.accentForeground,
+                                  semanticLabel: '已置顶',
+                                ),
+                              if (item.demoted)
+                                Icon(
+                                  Icons.vertical_align_bottom,
+                                  size: 14,
+                                  color: colors.secondary,
+                                  semanticLabel: '已置底',
+                                ),
+                            ],
+                          ),
+                          const SizedBox(height: 3),
+                          Text(
+                            [
+                              if (imported) '本地导入',
+                              if (item.source.accessNote.isNotEmpty)
+                                item.source.accessNote,
+                              if (item.source.accessNote.isEmpty ||
+                                  item.customization.note.isNotEmpty)
+                                item.subtitle,
+                            ].join(' · '),
+                            maxLines: 3,
+                            overflow: TextOverflow.ellipsis,
+                            style: metadataStyle.copyWith(fontSize: 13),
+                          ),
+                        ],
                       ),
                     ),
-                ],
+                    if (managing) ...[
+                      const SizedBox(width: 4),
+                      Semantics(
+                        label: '启用${item.name}',
+                        child: Switch.adaptive(
+                          key: ValueKey('source-access-${item.source.id}'),
+                          value: item.source.enabled,
+                          onChanged: onAccessChanged,
+                        ),
+                      ),
+                      SourcePinButton(item: item),
+                      SourceCustomizationMenu(
+                        item: item,
+                        onCheck: onCheck,
+                        imported: imported,
+                      ),
+                    ],
+                  ],
+                ),
+                if (status != null || tags.isNotEmpty)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 5),
+                    child: Wrap(
+                      spacing: 8,
+                      runSpacing: 4,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: [
+                        if (status != null)
+                          DefaultTextStyle.merge(
+                            style: metadataStyle,
+                            child: status!,
+                          ),
+                        for (final tag in tags)
+                          DecoratedBox(
+                            decoration: BoxDecoration(
+                              color: colors.secondary.withValues(alpha: .1),
+                              borderRadius: BorderRadius.circular(5),
+                            ),
+                            child: Padding(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 6,
+                                vertical: 2,
+                              ),
+                              child: Text(tag.label, style: metadataStyle),
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
               ],
             ),
           ),
@@ -236,10 +447,44 @@ class PersonalizedSourceTile extends StatelessWidget {
   }
 }
 
+class _CurrentSourceBadge extends StatelessWidget {
+  const _CurrentSourceBadge();
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.appColors;
+    return DecoratedBox(
+      decoration: ShapeDecoration(
+        color: colors.accentForeground,
+        shape: const StadiumBorder(),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(Icons.check_rounded, size: 14, color: colors.surface),
+            const SizedBox(width: 3),
+            Text(
+              '当前',
+              semanticsLabel: '当前来源',
+              style: TextStyle(
+                fontSize: 12,
+                height: 1.3,
+                fontWeight: FontWeight.w600,
+                color: colors.surface,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
 class SourcePinButton extends ConsumerWidget {
-  const SourcePinButton({super.key, required this.item, this.icon});
+  const SourcePinButton({super.key, required this.item});
   final VodSourcePresentation item;
-  final IconData? icon;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) => IconButton(
@@ -248,7 +493,7 @@ class SourcePinButton extends ConsumerWidget {
     constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
     padding: const EdgeInsets.all(12),
     icon: Icon(
-      icon ?? (item.pinned ? Icons.push_pin : Icons.push_pin_outlined),
+      item.pinned ? Icons.push_pin : Icons.push_pin_outlined,
       size: 20,
       color: item.pinned
           ? context.appColors.accentForeground
@@ -267,17 +512,59 @@ class SourcePinButton extends ConsumerWidget {
 }
 
 class SourceCustomizationMenu extends ConsumerWidget {
-  const SourceCustomizationMenu({super.key, required this.item, this.onCheck});
+  const SourceCustomizationMenu({
+    super.key,
+    required this.item,
+    this.onCheck,
+    this.quick = false,
+    this.imported = false,
+  });
+  final bool imported;
+  final bool quick;
   final VodSourcePresentation item;
   final VoidCallback? onCheck;
 
   Future<void> _act(BuildContext context, WidgetRef ref, String action) async {
+    if (action == 'remove') {
+      final confirmed = await showDialog<bool>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: Text('移除「${item.name}」？'),
+          content: const Text('仅移除本地来源，保留观看记录、备注和下载。'),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context),
+              child: const Text('取消'),
+            ),
+            TextButton(
+              onPressed: () => Navigator.pop(context, true),
+              child: const Text('移除'),
+            ),
+          ],
+        ),
+      );
+      if (confirmed == true && context.mounted) {
+        try {
+          await ref
+              .read(localVodSourcesProvider.notifier)
+              .remove(item.source.id);
+        } catch (_) {
+          if (context.mounted) showAppToast(context, '移除失败，请重试');
+        }
+      }
+      return;
+    }
     if (action == 'check') {
       onCheck?.call();
       return;
     }
     if (action == 'edit') {
-      await SourceEditSheet.show(context, item.source, item.customization);
+      await SourceEditSheet.show(
+        context,
+        item.source,
+        item.customization,
+        includeDisplayName: !quick,
+      );
       return;
     }
     if (action == 'reset') {
@@ -302,7 +589,9 @@ class SourceCustomizationMenu extends ConsumerWidget {
     }
     try {
       final notifier = ref.read(vodSourceCustomizationsProvider.notifier);
-      if (action == 'bottom') {
+      if (action == 'pin') {
+        await notifier.togglePinned(item.source.id);
+      } else if (action == 'bottom') {
         await notifier.toggleDemoted(item.source.id);
         if (context.mounted) {
           showAppToast(context, item.demoted ? '已取消置底' : '已置底');
@@ -318,7 +607,11 @@ class SourceCustomizationMenu extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) => Builder(
     builder: (anchorContext) => IconButton(
-      key: ValueKey('source-menu-${item.source.id}'),
+      key: ValueKey(
+        quick
+            ? 'source-quick-menu-${item.source.id}'
+            : 'source-menu-${item.source.id}',
+      ),
       tooltip: '${item.name}更多操作',
       constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
       padding: const EdgeInsets.all(12),
@@ -336,16 +629,29 @@ class SourceCustomizationMenu extends ConsumerWidget {
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
-                for (final entry in [
-                  (
-                    'bottom',
-                    item.demoted ? '取消置底' : '置底',
-                    Icons.vertical_align_bottom,
-                  ),
-                  ('edit', '编辑', Icons.edit_outlined),
-                  if (onCheck != null) ('check', '检测来源', Icons.network_check),
-                  ('reset', '恢复此源设置', Icons.restore),
-                ])
+                for (final entry
+                    in quick
+                        ? [
+                            (
+                              'pin',
+                              item.pinned ? '取消置顶' : '置顶',
+                              Icons.push_pin_outlined,
+                            ),
+                            ('edit', '编辑备注', Icons.edit_outlined),
+                          ]
+                        : [
+                            (
+                              'bottom',
+                              item.demoted ? '取消置底' : '置底',
+                              Icons.vertical_align_bottom,
+                            ),
+                            ('edit', '编辑', Icons.edit_outlined),
+                            if (onCheck != null)
+                              ('check', '检测来源', Icons.network_check),
+                            ('reset', '恢复此源设置', Icons.restore),
+                            if (imported)
+                              ('remove', '移除本地来源', Icons.delete_outline),
+                          ])
                   ListTile(
                     minTileHeight: 44,
                     visualDensity: VisualDensity.standard,

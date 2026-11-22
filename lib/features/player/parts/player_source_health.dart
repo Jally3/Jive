@@ -53,6 +53,14 @@ mixin PlayerSourceHealth on PlayerStateBase {
         operation,
         SourceHealthOutcome.success,
       );
+      if (_sourceToRemember == operation.sourceId) {
+        _sourceToRemember = null;
+        unawaited(
+          ref
+              .read(recentPlaybackSourceProvider.notifier)
+              .remember(operation.sourceId),
+        );
+      }
     }
   }
 

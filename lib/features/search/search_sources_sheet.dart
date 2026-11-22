@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../app/theme.dart';
+import '../settings/source_management_page.dart';
 import '../../data/vod_source/vod_source_customization_provider.dart';
 import '../../data/vod_source/vod_source_presentation.dart';
 import '../../domain/vod_source.dart';
@@ -138,6 +139,14 @@ class _SearchSourcesSheetState extends ConsumerState<SearchSourcesSheet> {
                             fontWeight: FontWeight.w700,
                           ),
                         ),
+                      ),
+                      TextButton(
+                        onPressed: () => SourceManagementPage.show(
+                          context,
+                          closeSheet: true,
+                          openRestricted: true,
+                        ),
+                        child: const Text('管理来源'),
                       ),
                       IconButton(
                         tooltip: '关闭',

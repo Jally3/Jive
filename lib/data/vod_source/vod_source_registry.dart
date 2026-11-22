@@ -8,6 +8,8 @@ import './adapters/olevod_adapter.dart';
 import './adapters/syncnext_plugin_adapter.dart';
 import './vod_source_adapter.dart';
 import './vod_source_config.dart';
+import 'local_vod_sources.dart';
+import 'vod_source_access.dart';
 
 Map<String, VodSourceAdapter> builtInVodSourceAdapters(http.Client client) => {
   'mac_cms_v10': MacCmsV10Adapter(client),
@@ -17,7 +19,12 @@ Map<String, VodSourceAdapter> builtInVodSourceAdapters(http.Client client) => {
 };
 
 class VodSourceRegistry {
-  VodSourceRegistry(this._sources, this._adapters);
+  VodSourceRegistry(
+    this._sources,
+    this._adapters, {
+    this.importedIds = const {},
+  });
+  final Set<String> importedIds;
 
   factory VodSourceRegistry.excludingUnregistered(
     List<VodSource> sources,
@@ -31,6 +38,7 @@ class VodSourceRegistry {
 
   final List<VodSource> _sources;
   final Map<String, VodSourceAdapter> _adapters;
+  Map<String, VodSourceAdapter> get adapterTable => _adapters;
 
   List<VodSource> get allSources => List.unmodifiable(_sources);
 
@@ -59,14 +67,63 @@ class VodSourceRegistry {
   }
 }
 
-final vodSourceRegistryProvider = FutureProvider<VodSourceRegistry>((
-  ref,
-) async {
-  final sources = await ref.watch(vodSourceConfigProvider.future);
+final _adaptersProvider = Provider((ref) {
   final client = createDiagnosticClient('vod');
   ref.onDispose(client.close);
-  return VodSourceRegistry.excludingUnregistered(
-    sources,
+  return Map<String, VodSourceAdapter>.unmodifiable(
     builtInVodSourceAdapters(client),
   );
+});
+
+final vodSourceRegistryProvider = FutureProvider<VodSourceRegistry>((ref) {
+  final adapters = ref.watch(_adaptersProvider);
+  final remoteFuture = ref.watch(vodSourceConfigProvider.future);
+  final localFuture = ref.watch(localVodSourcesProvider.future);
+  final overridesFuture = ref.watch(sourceAccessOverridesProvider.future);
+  final overrides = ref.read(sourceAccessOverridesProvider);
+  final defaults = ref.read(vodSourceConfigProvider);
+  final locals = ref.read(localVodSourcesProvider);
+  VodSourceRegistry merge(
+    List<VodSource> remote,
+    List<VodSource> imported,
+    Map<String, bool> overrides,
+  ) {
+    final reserved = remote.map((source) => source.id).toSet();
+    final appended = imported.where((source) => !reserved.contains(source.id));
+    final catalog = [
+      for (final source in remote)
+        if (adapters.containsKey(source.adapterType))
+          source.effectiveAccess(overrides[source.id]),
+      for (final source in appended)
+        source
+            .withAccess(
+              enabled: source.enabled,
+              search: source.search,
+              localImport: true,
+            )
+            .effectiveAccess(overrides[source.id]),
+    ];
+    return VodSourceRegistry(
+      [
+        ...catalog.where((s) => s.accessGroup == SourceAccessGroup.mainland),
+        ...catalog.where((s) => s.accessGroup != SourceAccessGroup.mainland),
+      ],
+      adapters,
+      importedIds: appended.map((source) => source.id).toSet(),
+    );
+  }
+
+  if (!defaults.isLoading &&
+      !locals.isLoading &&
+      defaults is AsyncData<List<VodSource>> &&
+      locals is AsyncData<List<VodSource>> &&
+      overrides is AsyncData<Map<String, bool>> &&
+      !overrides.isLoading) {
+    return merge(defaults.value, locals.value, overrides.value);
+  }
+  return (
+    remoteFuture,
+    localFuture,
+    overridesFuture,
+  ).wait.then((data) => merge(data.$1, data.$2, data.$3));
 });

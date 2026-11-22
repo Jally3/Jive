@@ -509,10 +509,15 @@ void main() {
     await tester.tap(find.text('播放源'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 300));
-    expect(find.text('资源站'), findsOneWidget);
-    expect(find.text('高清站'), findsOneWidget);
+    expect(
+      find.descendant(
+        of: find.byType(SourceManagementPage),
+        matching: find.byType(TabBar),
+      ),
+      findsNothing,
+    );
     expect(find.text('搜索尚未验证'), findsNWidgets(2));
-    await tester.tap(find.text('检测全部列表'));
+    await tester.tap(find.text('检测已开启来源'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 500));
     expect(find.text('搜索尚未验证'), findsNWidgets(2));
@@ -539,12 +544,12 @@ void main() {
       );
       await tester.pumpAndSettle();
       final originalId = container.read(selectedVodSourceProvider).value!.id;
-      final rowSemantics = tester
-          .getSemantics(find.byKey(const ValueKey('managed-source-alt')))
-          .getSemanticsData();
+      final healthLabel = find.descendant(
+        of: find.byKey(const ValueKey('managed-source-alt')),
+        matching: find.bySemanticsLabel(RegExp('搜索尚未验证')),
+      );
+      expect(healthLabel, findsOneWidget);
       semantics.dispose();
-      expect('搜索尚未验证'.allMatches(rowSemantics.label), hasLength(1));
-      expect(rowSemantics.tooltip, isEmpty);
       expect(find.text('检测来源'), findsNothing);
       await tester.tap(find.byKey(const ValueKey('source-menu-alt')));
       await tester.pumpAndSettle();
@@ -583,16 +588,31 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('完成'), findsOneWidget);
       final original = container.read(selectedVodSourceProvider).value!.id;
+      Finder currentBadge(String sourceId) => find.descendant(
+        of: find.byKey(ValueKey('managed-source-$sourceId')),
+        matching: find.text('当前'),
+      );
+      expect(currentBadge(original), findsOneWidget);
+      expect(currentBadge('alt'), findsNothing);
       await tester.tap(find.text('备用源'));
       await tester.pumpAndSettle();
       expect(container.read(selectedVodSourceProvider).value!.id, original);
       await tester.tap(find.text('完成'));
       await tester.pumpAndSettle();
       expect(find.byKey(const ValueKey('source-menu-alt')), findsNothing);
+      expect(find.text('来源管理'), findsOneWidget);
+      expect(find.text('导入 JSON'), findsNothing);
+      expect(find.text('检测已开启来源'), findsNothing);
       expect(find.text('管理'), findsOneWidget);
       await tester.tap(find.text('备用源'));
       await tester.pumpAndSettle();
       expect(container.read(selectedVodSourceProvider).value!.id, 'alt');
+      expect(currentBadge('alt'), findsOneWidget);
+      expect(currentBadge(original), findsNothing);
+      await tester.tap(find.text('管理'));
+      await tester.pumpAndSettle();
+      expect(currentBadge('alt'), findsOneWidget);
+      expect(find.byKey(const ValueKey('source-menu-alt')), findsOneWidget);
       expect(find.byType(SourceManagementPage), findsOneWidget);
     },
   );
@@ -636,6 +656,48 @@ void main() {
     },
   );
 
+  testWidgets('settings retains personal sorting within access groups', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({
+      VodSourceCustomizationStore.storageKey: jsonEncode({
+        'schemaVersion': 1,
+        'pinnedSourceIds': [_altSource.id],
+        'demotedSourceIds': [_testSource.id],
+      }),
+    });
+    final regular = VodSource(
+      id: 'regular',
+      name: '普通源',
+      baseUri: Uri.parse('https://regular.example.com/api'),
+      adapterType: 'mac_cms_v10',
+    );
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          vodSourceRegistryProvider.overrideWith(
+            (ref) async =>
+                VodSourceRegistry([_testSource, regular, _altSource], {}),
+          ),
+        ],
+        child: const MaterialApp(home: SourceManagementPage()),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final labels = [
+      '其他来源 · 3',
+      _altSource.name,
+      regular.name,
+      _testSource.name,
+    ];
+    for (var i = 1; i < labels.length; i++) {
+      expect(
+        tester.getTopLeft(find.text(labels[i])).dy,
+        greaterThan(tester.getTopLeft(find.text(labels[i - 1])).dy),
+      );
+    }
+  });
+
   testWidgets('source management fits six unannotated sources on a phone', (
     tester,
   ) async {
@@ -666,6 +728,7 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
+    expect(find.text('其他来源'), findsNothing);
     final last = find.byKey(const ValueKey('managed-source-source5'));
     expect(last.hitTestable(), findsOneWidget);
     expect(tester.getBottomRight(last).dy, lessThanOrEqualTo(844));
@@ -717,6 +780,16 @@ void main() {
         );
         await tester.pumpAndSettle();
         expect(tester.takeException(), isNull);
+        for (final label in ['完成', '导入 JSON', '检测已开启来源', '筛选']) {
+          expect(find.text(label).hitTestable(), findsOneWidget, reason: label);
+        }
+        final firstRow = find.byKey(const ValueKey('managed-source-storm'));
+        expect(
+          tester.element(firstRow).appColors.accentForeground,
+          brightness == Brightness.dark
+              ? const Color(0xffb4acff)
+              : const Color(0xff6353b5),
+        );
         await tester.tap(find.byKey(const ValueKey('source-menu-storm')));
         await tester.pumpAndSettle();
         expect(find.text('检测来源').hitTestable(), findsOneWidget);
@@ -747,28 +820,29 @@ void main() {
     expect(find.text('测试影片'), findsOneWidget);
   });
 
-  testWidgets('search debounces, displays results and clears input', (
-    tester,
-  ) async {
-    final container = ProviderContainer(overrides: _testOverrides);
-    await container.read(vodSourceRegistryProvider.future);
-    addTearDown(container.dispose);
-    await _pumpReadyApp(tester, container);
-    await tester.tap(find.text('搜索'));
-    await tester.pump(const Duration(milliseconds: 300));
-    expect(find.text('搜索'), findsOneWidget);
-    expect(find.text('输入片名开始搜索'), findsOneWidget);
-    await tester.enterText(find.byType(TextField), '测试');
-    await tester.pump(const Duration(milliseconds: 599));
-    expect(find.text('测试影片'), findsNothing);
-    await tester.pump(const Duration(milliseconds: 2));
-    await tester.pump();
-    expect(find.text('测试影片'), findsOneWidget);
-    await tester.tap(find.byTooltip('清空'));
-    await tester.pump();
-    expect(find.text('输入片名开始搜索'), findsOneWidget);
-    expect(find.byTooltip('清空'), findsNothing);
-  });
+  testWidgets(
+    'search waits for the submit button, displays results and clears input',
+    (tester) async {
+      final container = ProviderContainer(overrides: _testOverrides);
+      await container.read(vodSourceRegistryProvider.future);
+      addTearDown(container.dispose);
+      await _pumpReadyApp(tester, container);
+      await tester.tap(find.text('搜索'));
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(find.text('搜索'), findsOneWidget);
+      expect(find.text('输入片名开始搜索'), findsOneWidget);
+      await tester.enterText(find.byType(TextField), '测试');
+      await tester.pump(const Duration(seconds: 2));
+      expect(find.text('测试影片'), findsNothing);
+      await tester.tap(find.byTooltip('提交搜索'));
+      await tester.pumpAndSettle();
+      expect(find.text('测试影片'), findsOneWidget);
+      await tester.tap(find.byTooltip('清空'));
+      await tester.pumpAndSettle();
+      expect(find.text('最近搜索'), findsOneWidget);
+      expect(find.byTooltip('清空'), findsNothing);
+    },
+  );
 
   testWidgets(
     'Douban lookup failure opens normal search and finds an alternate source',
@@ -857,9 +931,9 @@ void main() {
     await tester.tap(find.text('搜索'));
     await tester.pump();
     await tester.enterText(find.byType(TextField), '不存在');
-    await tester.pump(const Duration(milliseconds: 601));
-    await tester.pump();
-    expect(find.text('当前范围未找到，换个关键词或补查来源'), findsOneWidget);
+    await tester.testTextInput.receiveAction(TextInputAction.search);
+    await tester.pumpAndSettle();
+    expect(find.text('未找到相关影片，试试其他关键词'), findsOneWidget);
   });
 
   testWidgets('home uses two-level category navigation', (tester) async {

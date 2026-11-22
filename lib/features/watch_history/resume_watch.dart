@@ -77,6 +77,7 @@ Future<void> resumeWatchRecord({
               video: record.video,
               episode: selection.episode,
               selection: selection,
+              offlineOnly: true,
               resumePosition: PlaybackProgress(
                 positionMs: record.positionMs,
                 durationMs: record.durationMs,
@@ -95,6 +96,7 @@ Future<void> resumeWatchRecord({
           orElse: () => null,
         );
     if (source == null) throw const VideoDataException('未知来源');
+    if (!source.enabled) throw const VideoDataException('来源已关闭，请在来源管理中开启');
     final detail = await ref
         .read(videoRepositoryProvider)
         .resolvePlayback(source, record.video.ref);

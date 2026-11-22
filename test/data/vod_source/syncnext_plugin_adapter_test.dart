@@ -97,6 +97,41 @@ void main() {
     expect(config.player?.javascript, 'Player');
   });
 
+  test(
+    'migrates only the known libvio bundle and preserves URL templates',
+    () async {
+      final plugin = Uri.parse(
+        'https://raw.githubusercontent.com/qoli/syncnextPlugin/main/plugin_libvio/config.json',
+      );
+      final json = jsonEncode(
+        _configJson,
+      ).replaceAll('www.dbku.tv', 'libviobd.com');
+      final client = MockClient(
+        (request) async => http.Response.bytes(
+          utf8.encode(
+            request.url.path.endsWith('config.json') ? json : '// script',
+          ),
+          200,
+        ),
+      );
+      final migrated = (await SyncnextPluginBundle.load(client, plugin)).config;
+      expect(migrated.host, 'https://www.libvio.lat');
+      expect(
+        fillPluginTemplate(migrated.pages.first.url, pageNumber: 3),
+        'https://www.libvio.lat/vodtype/2--------3---.html',
+      );
+      expect(
+        fillPluginTemplate(migrated.search!.url, keyword: 'A B'),
+        'https://www.libvio.lat/vodsearch/-------------.html?wd=A%20B',
+      );
+      final unrelated = (await SyncnextPluginBundle.load(
+        client,
+        _source.pluginConfigUri!,
+      )).config;
+      expect(unrelated.host, 'https://libviobd.com');
+    },
+  );
+
   test('fills page and keyword placeholders', () {
     expect(
       fillPluginTemplate(

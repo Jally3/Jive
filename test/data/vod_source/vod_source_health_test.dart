@@ -226,6 +226,50 @@ void main() {
     },
   );
 
+  test(
+    'batch skips sources switched off before their request starts',
+    () async {
+      final repository = _Repository();
+      final container = ProviderContainer(
+        overrides: [videoRepositoryProvider.overrideWithValue(repository)],
+      );
+      addTearDown(container.dispose);
+      await container.read(vodSourceHealthProvider.future);
+      final sources = [
+        for (var i = 0; i < 5; i++)
+          VodSource(
+            id: 'source-$i',
+            name: 'Source $i',
+            baseUri: _source.baseUri,
+            adapterType: _source.adapterType,
+            enabled: i != 4,
+          ),
+      ];
+      final enabledIds = sources
+          .where((s) => s.enabled)
+          .map((s) => s.id)
+          .toSet();
+      final batch = container
+          .read(vodSourceHealthProvider.notifier)
+          .checkAll(
+            sources,
+            canStart: (source) => enabledIds.contains(source.id),
+          );
+      await Future<void>.delayed(Duration.zero);
+      expect(repository.calls, 2);
+      enabledIds.remove('source-2');
+      repository.pending.complete(
+        const VideoPage(items: [], page: 1, pageCount: 1),
+      );
+      await batch;
+      expect(repository.calls, 3);
+      expect(
+        container.read(vodSourceHealthProvider).requireValue.results.keys,
+        unorderedEquals(['source-0', 'source-1', 'source-3']),
+      );
+    },
+  );
+
   for (final throwsOnWrite in [false, true]) {
     test(
       'health write failure retains new in-memory result and permits retry (throws=$throwsOnWrite)',

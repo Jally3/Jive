@@ -54,17 +54,16 @@ class DetailSourceState {
 class DetailSourceController extends ChangeNotifier {
   DetailSourceController({
     required this.repository,
-    required this.registry,
+    required VodSourceRegistry registry,
+    this.currentRegistry,
     required Video initialVideo,
     this.prepareSwitch,
-  }) : activeVideo = initialVideo {
+  }) : _registry = registry,
+       activeVideo = initialVideo {
     _shortcuts.add(initialVideo.sourceId);
     _sourceStates = [
-      DetailSourceState(
-        source:
-            _lookupSource(initialVideo.sourceId) ??
-            registry.enabledSources.first,
-      ),
+      if (registry.findById(initialVideo.sourceId) case final source?)
+        DetailSourceState(source: source),
     ];
   }
 
@@ -72,7 +71,19 @@ class DetailSourceController extends ChangeNotifier {
   final Future<void> Function(Video video)? prepareSwitch;
   final unavailableSourceIds = ValueNotifier<List<String>>(const []);
   final switchMessage = ValueNotifier<String>('切换中…');
-  final VodSourceRegistry registry;
+  final VodSourceRegistry _registry;
+  final VodSourceRegistry Function()? currentRegistry;
+  VodSourceRegistry get registry => currentRegistry?.call() ?? _registry;
+
+  List<VodSource> get switchSources => [
+    if (registry.findById(activeSourceId) case final active?
+        when active.enabled)
+      active,
+    ..._crossSourceSearch.candidateSources(
+      excludedSourceId: activeSourceId,
+      limit: null,
+    ),
+  ];
   Video activeVideo;
   List<DetailSourceState> _sourceStates = [];
   final switchTarget = ValueNotifier<String?>(null);
@@ -116,8 +127,11 @@ class DetailSourceController extends ChangeNotifier {
   List<DetailSourceState> get sourceStates => List.unmodifiable(_sourceStates);
   String get activeSourceId => activeVideo.sourceId;
 
-  CrossSourceSearchService get _crossSourceSearch =>
-      CrossSourceSearchService(repository: repository, registry: registry);
+  CrossSourceSearchService get _crossSourceSearch => CrossSourceSearchService(
+    repository: repository,
+    registry: registry,
+    isEnabled: (id) => !_disposed && _lookupSource(id)?.enabled == true,
+  );
 
   VodSource? _lookupSource(String id) => registry.findById(id);
 
@@ -137,7 +151,7 @@ class DetailSourceController extends ChangeNotifier {
     if (_disposed || switching || detectionProgress.value.running) return;
     final generation = ++_generation;
     final target = VideoSearchTarget.fromVideo(activeVideo);
-    final candidates = (all ? registry.searchableSources : _backupCandidates)
+    final candidates = (all ? switchSources : _backupCandidates)
         .where((source) => source.id != activeSourceId)
         .toList();
     final pending = candidates.where((source) {
@@ -156,13 +170,22 @@ class DetailSourceController extends ChangeNotifier {
     Future<void> runOne() async {
       while (cursor < pending.length && _isCurrent(generation)) {
         final source = pending[cursor++];
-        _updateState(
-          source.id,
-          (s) => s.copyWith(status: DetailSourceStatus.detecting),
-        );
-        final result = await _search(source, target);
-        if (!_isCurrent(generation)) return;
-        _applySearchResult(result);
+        if (_lookupSource(source.id)?.enabled == true) {
+          _updateState(
+            source.id,
+            (s) => s.copyWith(status: DetailSourceStatus.detecting),
+          );
+          final result = await _search(source, target);
+          if (!_isCurrent(generation)) return;
+          if (_lookupSource(source.id)?.enabled == true) {
+            _applySearchResult(result);
+          } else {
+            _updateState(
+              source.id,
+              (s) => s.copyWith(status: DetailSourceStatus.notDetected),
+            );
+          }
+        }
         completed++;
         detectionProgress.value = (
           running: completed < candidates.length,
@@ -205,6 +228,12 @@ class DetailSourceController extends ChangeNotifier {
   /// Same source shares the operation; a different source supersedes it.
   Future<bool> switchSource(String sourceId, {Video? candidate}) {
     if (_disposed) return Future.value(false);
+    final source = _lookupSource(sourceId);
+    if (source == null ||
+        !source.enabled ||
+        (sourceId != activeSourceId && !source.search && candidate == null)) {
+      return Future.value(false);
+    }
     if (switchingSourceId == sourceId && _switchFuture != null) {
       return _switchFuture!;
     }
@@ -215,8 +244,6 @@ class DetailSourceController extends ChangeNotifier {
       notifyListeners();
       return Future.value(true);
     }
-    final source = _lookupSource(sourceId);
-    if (source == null) return Future.value(false);
     ensureSourceState(source);
     switchMessage.value = '正在查找同一影片…';
     switchingSourceId = sourceId;
@@ -247,7 +274,9 @@ class DetailSourceController extends ChangeNotifier {
           source,
           VideoSearchTarget.fromVideo(activeVideo),
         );
-        if (!current()) return false;
+        if (!current() || _lookupSource(source.id)?.enabled != true) {
+          return false;
+        }
         _applySearchResult(result);
         candidate = result.candidate;
         if (candidate == null) return false;
@@ -261,9 +290,9 @@ class DetailSourceController extends ChangeNotifier {
           _resolutions.remove(playbackRef.globalId);
         }),
       );
-      if (!current()) return false;
+      if (!current() || _lookupSource(source.id)?.enabled != true) return false;
       await prepareSwitch?.call(detail);
-      if (!current()) return false;
+      if (!current() || _lookupSource(source.id)?.enabled != true) return false;
       activeVideo = detail;
       _updateState(
         source.id,
@@ -317,7 +346,7 @@ class DetailSourceController extends ChangeNotifier {
     stopDetection();
     final generation = _generation;
     final source = _lookupSource(sourceId);
-    if (source == null) return;
+    if (source == null || !source.enabled || !source.search) return;
     _updateState(
       source.id,
       (s) =>

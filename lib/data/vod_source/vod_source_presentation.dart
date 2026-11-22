@@ -1,5 +1,6 @@
 import '../../domain/vod_source.dart';
 import '../../domain/vod_source_customization.dart';
+import 'vod_source_access.dart';
 
 String vodSourceDisplayName(
   VodSource source,
@@ -52,6 +53,9 @@ List<VodSourcePresentation> presentVodSources(
       )
       .toList();
   sorted.sort((a, b) {
+    final mainlandA = a.accessGroup == SourceAccessGroup.mainland;
+    final mainlandB = b.accessGroup == SourceAccessGroup.mainland;
+    if (mainlandA != mainlandB) return mainlandA ? -1 : 1;
     final pinA = pins[a.id];
     final pinB = pins[b.id];
     if (pinA != null && pinB != null) return pinA.compareTo(pinB);

@@ -26,6 +26,7 @@ import 'package:jive/data/playback/trace/playback_startup_trace.dart';
 import 'package:jive/data/playback/trace/playback_trace_config.dart';
 import 'package:jive/data/history_repository.dart';
 import 'package:jive/data/video_repository.dart';
+import 'package:jive/data/vod_source/recent_playback_source.dart';
 import 'package:jive/data/vod_source/vod_source_registry.dart';
 import 'package:jive/data/vod_source/adapters/mac_cms_v10_adapter.dart';
 import 'package:jive/data/playback/ad_filter.dart';
@@ -360,6 +361,7 @@ Future<ProviderContainer> _pumpPlayerPage(
   double textScale = 1,
   bool isTv = false,
   bool offlineOnly = false,
+  bool rememberSource = true,
   ThemeData? theme,
   Map<String, Duration> episodeResumePositions = const {},
   PlaybackStartupTrace? startupTrace,
@@ -415,6 +417,7 @@ Future<ProviderContainer> _pumpPlayerPage(
           episodeResumePositions: episodeResumePositions,
           startupTrace: startupTrace,
           offlineOnly: offlineOnly,
+          rememberSource: rememberSource,
         ),
       ),
     ),
@@ -437,6 +440,19 @@ Future<void> _pumpUntil(
 Future<void> _unmountPlayerPage(WidgetTester tester) async {
   await tester.pumpWidget(const SizedBox.shrink());
   await tester.pump();
+}
+
+Future<void> _advancePlayback(
+  WidgetTester tester,
+  _FakeVideoPlayerPlatform platform, {
+  required int playerId,
+  required int seconds,
+}) async {
+  for (var i = 0; i < seconds * 2; i++) {
+    const step = Duration(milliseconds: 500);
+    platform.positions[playerId] = platform.positions[playerId]! + step;
+    await tester.pump(step);
+  }
 }
 
 /// 控制条整体的透明度（0 = 隐藏，1 = 显示）。
@@ -508,6 +524,39 @@ void main() {
     WakelockPlusPlatformInterface.instance = originalWakelockPlatform;
     wakelockPlusPlatformInstance = originalWakelockPlusPlatformInstance;
   });
+
+  for (final rememberSource in [true, false]) {
+    testWidgets(
+      'sustained online playback remembers source only for a user start ($rememberSource)',
+      (tester) async {
+        SharedPreferences.setMockInitialValues({
+          RecentPlaybackSource.key: 'previous',
+        });
+        final video = _playableSeries('https://example.com/recent-source');
+        final container = await _pumpPlayerPage(
+          tester,
+          video: video,
+          repository: _FakeVideoRepository(video),
+          rememberSource: rememberSource,
+        );
+        await _pumpUntil(tester, () => videoPlatform.playing[0] == true);
+        final prefs = await SharedPreferences.getInstance();
+        await _advancePlayback(tester, videoPlatform, playerId: 0, seconds: 4);
+        expect(prefs.getString(RecentPlaybackSource.key), 'previous');
+        await _advancePlayback(tester, videoPlatform, playerId: 0, seconds: 2);
+        await tester.pump();
+        expect(
+          prefs.getString(RecentPlaybackSource.key),
+          rememberSource ? _testSource.id : 'previous',
+        );
+        expect(
+          await container.read(recentPlaybackSourceProvider.future),
+          rememberSource ? _testSource.id : 'previous',
+        );
+        await _unmountPlayerPage(tester);
+      },
+    );
+  }
 
   testWidgets(
     'compatibility restart requires confirmation and preserves failed startup position',
@@ -2438,6 +2487,15 @@ void main() {
                   .sourceId,
               'backup',
             );
+            final prefs = await SharedPreferences.getInstance();
+            expect(prefs.getString(RecentPlaybackSource.key), isNull);
+            await _advancePlayback(
+              tester,
+              videoPlatform,
+              playerId: 1,
+              seconds: 6,
+            );
+            expect(prefs.getString(RecentPlaybackSource.key), 'backup');
             await tester.tap(find.widgetWithText(ChoiceChip, '第2集'));
             await _pumpUntil(
               tester,
@@ -2462,6 +2520,10 @@ void main() {
             );
             expect(repository.resolvedSources.last, 'backup');
           }
+        }
+        if (outcome != 'success') {
+          final prefs = await SharedPreferences.getInstance();
+          expect(prefs.getString(RecentPlaybackSource.key), isNull);
         }
         expect(tester.takeException(), isNull);
         await _unmountPlayerPage(tester);

@@ -454,6 +454,7 @@ mixin PlayerSessionLifecycle on PlayerStateBase {
     final registry = ref.read(vodSourceRegistryProvider).value;
     final source = registry?.findById(_video.sourceId);
     if (source == null ||
+        !source.enabled ||
         registry?.adapterFor(source) is! ReusablePlaybackDetailAdapter) {
       return false;
     }
@@ -916,6 +917,7 @@ mixin PlayerSessionLifecycle on PlayerStateBase {
             orElse: () => null,
           );
       if (source == null) throw const VideoDataException('未知来源');
+      if (!source.enabled) throw const VideoDataException('来源已关闭，请在来源管理中开启');
       final fresh = await ref
           .read(videoRepositoryProvider)
           .resolvePlayback(source, _video.ref, forceRefresh: true);

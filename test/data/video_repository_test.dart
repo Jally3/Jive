@@ -6,6 +6,7 @@ import 'package:http/testing.dart';
 import 'package:jive/data/vod_source/adapters/mac_cms_v10_adapter.dart';
 import 'package:jive/data/video_repository.dart';
 import 'package:jive/data/vod_source/video_detail_cache.dart';
+import 'package:jive/data/vod_source/source_quick_probe.dart';
 import 'package:jive/data/vod_source/vod_source_adapter.dart';
 import 'package:jive/data/vod_source/vod_source_health_service.dart';
 import 'package:jive/domain/video.dart';
@@ -22,6 +23,43 @@ final _testSource = VodSource(
 VideoRef _ref(String id) => VideoRef(sourceId: 'storm', sourceVideoId: id);
 
 void main() {
+  test(
+    'quick probe sends one page request per run and uses filtered items',
+    () async {
+      final queries = <Map<String, String>>[];
+      var category = '伦理片';
+      final adapter = MacCmsV10Adapter(
+        MockClient((request) async {
+          queries.add(request.url.queryParameters);
+          return http.Response.bytes(
+            utf8.encode(
+              jsonEncode({
+                'code': 1,
+                'list': [
+                  {'vod_id': 1, 'vod_name': '样片', 'type_name': category},
+                ],
+              }),
+            ),
+            200,
+          );
+        }),
+      );
+      final repository = VideoRepositoryImpl(adapterResolver: (_) => adapter);
+      addTearDown(repository.dispose);
+      final probe = SourceQuickProbe();
+      addTearDown(probe.dispose);
+      await probe.run(repository, [_testSource]);
+      expect(probe.status(_testSource.id), QuickProbeStatus.empty);
+      category = '电影';
+      await probe.run(repository, [_testSource]);
+      expect(probe.status(_testSource.id), QuickProbeStatus.available);
+      expect(
+        queries,
+        List.filled(2, {'ac': 'detail', 'pg': '1', 'pagesize': '3'}),
+      );
+    },
+  );
+
   test(
     '暴风资源 search filters titles and stops after three pages of ten',
     () async {
@@ -62,15 +100,7 @@ void main() {
         allSources: [source],
       );
       addTearDown(controller.dispose);
-      final initial = Completer<void>();
-      controller.addListener(() {
-        if (controller.state.sources[source.id]?.pending == false &&
-            !initial.isCompleted) {
-          initial.complete();
-        }
-      });
-      controller.search('现在就出发', immediate: true, sourceView: true);
-      await initial.future;
+      await controller.search('现在就出发', sourceView: true);
       expect(controller.state.sources[source.id]!.error, isNull);
       expect(requests.map((query) => query['pg']), ['1', '2']);
       expect(controller.groups.single.displayMember.title, '现在就出发第二季');

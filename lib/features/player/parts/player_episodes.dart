@@ -54,12 +54,18 @@ mixin PlayerEpisodeNavigation on PlayerStateBase {
     final resolver = _urlResolver ??= PlaybackUrlResolver(client: client);
     final tried = <String>{};
     var current = start;
-    final registry = ref
-        .read(vodSourceRegistryProvider)
-        .maybeWhen(data: (value) => value, orElse: () => null);
+    final registry = ref.read(vodSourceRegistryProvider).value;
     final source = registry?.findById(current.sourceId);
     final adapter = source == null ? null : registry?.adapterFor(source);
     while (true) {
+      if (ref
+              .read(vodSourceRegistryProvider)
+              .value
+              ?.findById(current.sourceId)
+              ?.enabled ==
+          false) {
+        throw const PlaybackUrlResolutionException('来源已关闭，请在来源管理中开启');
+      }
       tried.add(current.playbackLineIdentity);
       try {
         if (adapter is EpisodePlaybackResolver && source != null) {
