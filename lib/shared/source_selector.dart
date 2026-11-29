@@ -484,6 +484,7 @@ class _SourcePanelState extends ConsumerState<SourcePanel> {
     // A source directory is small. Eager layout allows precise positioning with
     // variable-height notes/tags and text scaling, without guessing row heights.
     final importedIds = ref.watch(vodSourceRegistryProvider).value?.importedIds;
+    final checking = ref.watch(vodSourceHealthProvider).value?.checking;
     Widget tile(VodSourcePresentation item) => KeyedSubtree(
       key: _rowKeys.putIfAbsent(item.source.id, GlobalKey.new),
       child: PersonalizedSourceTile(
@@ -502,15 +503,12 @@ class _SourcePanelState extends ConsumerState<SourcePanel> {
         status: _managing
             ? _HealthSummary(source: item.source)
             : _probeStatus(item.source),
-        onCheck:
-            ref
-                    .watch(vodSourceHealthProvider)
-                    .value
-                    ?.checking
-                    .contains(item.source.id) ==
-                true
-            ? null
-            : () => _check(item.source),
+        onProbe: _managing && checking?.contains(item.source.id) != true
+            ? () => _probeSource(item.source)
+            : null,
+        onCheck: _managing && checking?.contains(item.source.id) != true
+            ? () => _check(item.source)
+            : null,
         onSelect: _managing
             ? null
             : () async {
@@ -569,43 +567,11 @@ class _SourcePanelState extends ConsumerState<SourcePanel> {
             SliverMainAxisGroup(
               slivers: [
                 PinnedHeaderSliver(
-                  child: Material(
-                    key: group == SourceAccessGroup.restricted
-                        ? _restrictedHeading
-                        : null,
-                    color: context.appColors.surface,
-                    child: InkWell(
-                      onTap: !_managing
-                          ? null
-                          : () => setState(() {
-                              if (!_expanded.remove(group)) {
-                                _expanded.add(group);
-                              }
-                            }),
-                      child: Padding(
-                        padding: const EdgeInsets.fromLTRB(20, 10, 16, 10),
-                        child: Row(
-                          children: [
-                            Expanded(
-                              child: Text(
-                                '${_groupLabel(group, picker: picker)} · ${groups[group]!.length}',
-                                style: TextStyle(
-                                  fontSize: 13,
-                                  fontWeight: FontWeight.w600,
-                                  color: context.appColors.secondary,
-                                ),
-                              ),
-                            ),
-                            if (_managing)
-                              Icon(
-                                _expanded.contains(group)
-                                    ? Icons.expand_less
-                                    : Icons.expand_more,
-                              ),
-                          ],
-                        ),
-                      ),
-                    ),
+                  child: _groupHeader(
+                    group,
+                    groups[group]!,
+                    picker: picker,
+                    checking: checking,
                   ),
                 ),
                 if (!_managing || _expanded.contains(group))
@@ -625,6 +591,84 @@ class _SourcePanelState extends ConsumerState<SourcePanel> {
           ),
         if (showMissing) SliverToBoxAdapter(child: _missingSettings(settings)),
       ],
+    );
+  }
+
+  Widget _groupHeader(
+    SourceAccessGroup group,
+    List<VodSourcePresentation> items, {
+    required bool picker,
+    required Set<String>? checking,
+  }) {
+    final colors = context.appColors;
+    final label = _groupLabel(group, picker: picker);
+    final expanded = _expanded.contains(group);
+    final busy = items.any(
+      (item) => checking?.contains(item.source.id) == true,
+    );
+    final heading = Padding(
+      padding: const EdgeInsetsDirectional.fromSTEB(20, 10, 16, 10),
+      child: Text(
+        '$label · ${items.length}',
+        style: TextStyle(
+          fontSize: 13,
+          fontWeight: FontWeight.w600,
+          color: colors.secondary,
+        ),
+      ),
+    );
+
+    void toggle() => setState(() {
+      if (!_expanded.remove(group)) _expanded.add(group);
+    });
+
+    return Material(
+      key: group == SourceAccessGroup.restricted ? _restrictedHeading : null,
+      color: colors.surface,
+      child: !_managing
+          ? heading
+          : Padding(
+              padding: const EdgeInsetsDirectional.only(end: 6),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: InkWell(
+                      onTap: toggle,
+                      child: ConstrainedBox(
+                        constraints: const BoxConstraints(minHeight: 44),
+                        child: Align(
+                          alignment: AlignmentDirectional.centerStart,
+                          child: heading,
+                        ),
+                      ),
+                    ),
+                  ),
+                  IconButton(
+                    tooltip: busy ? '正在检测$label' : '检测$label',
+                    color: colors.accentForeground,
+                    onPressed: busy
+                        ? null
+                        : () => _checkSources(
+                            items.map((item) => item.source),
+                            includeDisabled: true,
+                          ),
+                    icon: busy
+                        ? const SizedBox.square(
+                            dimension: 16,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          )
+                        : const Icon(Icons.network_check, size: 20),
+                  ),
+                  IconButton(
+                    tooltip: '${expanded ? '收起' : '展开'}$label',
+                    onPressed: toggle,
+                    icon: Icon(
+                      expanded ? Icons.expand_less : Icons.expand_more,
+                    ),
+                  ),
+                ],
+              ),
+            ),
     );
   }
 
@@ -786,20 +830,22 @@ class _SourcePanelState extends ConsumerState<SourcePanel> {
   }
 
   Widget _managementToolbar(List<VodSource> sources) {
-    final checking =
-        ref.watch(vodSourceHealthProvider).value?.checking.isNotEmpty ?? false;
+    final health = ref.watch(vodSourceHealthProvider).value;
+    final checking = health?.checking.isNotEmpty ?? false;
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 16),
       child: Row(
         children: [
           Expanded(
-            child: Text(
-              '管理中 · 点击图钉置顶${ref.watch(vodSourceHealthProvider).value?.unsaved == true ? ' · 本次结果未保存' : ''}',
-              style: TextStyle(
-                fontSize: 12,
-                color: context.appColors.secondary,
-              ),
-            ),
+            child: health?.unsaved == true
+                ? Text(
+                    '本次结果未保存',
+                    style: TextStyle(
+                      fontSize: 12,
+                      color: context.appColors.secondary,
+                    ),
+                  )
+                : const SizedBox.shrink(),
           ),
           if (checking)
             TextButton(
@@ -827,20 +873,32 @@ class _SourcePanelState extends ConsumerState<SourcePanel> {
   Future<void> _check(VodSource source) =>
       showSourceHealthDialog(context, source: source, autoStart: true);
 
-  Future<void> _checkSources(List<VodSource> sources) async {
+  Future<void> _probeSource(VodSource source) async {
+    try {
+      await ref.read(vodSourceHealthProvider.notifier).check(source);
+    } catch (_) {
+      if (mounted) showAppToast(context, '来源探测未完成，请重试');
+    }
+  }
+
+  Future<void> _checkSources(
+    Iterable<VodSource> sources, {
+    bool includeDisabled = false,
+  }) async {
     try {
       final container = ProviderScope.containerOf(context, listen: false);
       await ref
           .read(vodSourceHealthProvider.notifier)
           .checkAll(
             sources,
-            canStart: (source) =>
-                container
-                    .read(vodSourceRegistryProvider)
-                    .value
-                    ?.findById(source.id)
-                    ?.enabled ==
-                true,
+            includeDisabled: includeDisabled,
+            canStart: (source) {
+              final current = container
+                  .read(vodSourceRegistryProvider)
+                  .value
+                  ?.findById(source.id);
+              return current != null && (includeDisabled || current.enabled);
+            },
           );
     } catch (_) {
       if (mounted) showAppToast(context, '列表检测未完成，请重试');

@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- 取自应用图标夜幕底色（tool/generate_app_icon.py 的 FALLBACK_BACKGROUND） -->
+    <!-- 取自应用图标的夜幕底色。 -->
     <color name="banner_background">#131930</color>
     <!-- 日间模式启动背景；values-night 中覆盖为夜间色。 -->
     <color name="splash_background">#F7F5F0</color>

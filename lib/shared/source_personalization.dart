@@ -61,6 +61,7 @@ class PersonalizedSourceTile extends StatelessWidget {
     required this.selected,
     required this.onSelect,
     this.status,
+    this.onProbe,
     this.onCheck,
     this.managing = false,
     this.quickActions = false,
@@ -72,6 +73,7 @@ class PersonalizedSourceTile extends StatelessWidget {
   final bool selected;
   final VoidCallback? onSelect;
   final Widget? status;
+  final VoidCallback? onProbe;
   final VoidCallback? onCheck;
   final bool managing;
   final bool quickActions;
@@ -297,7 +299,7 @@ class PersonalizedSourceTile extends StatelessWidget {
                 ),
                 if (managing) ...[
                   const SizedBox(width: 4),
-                  SourcePinButton(item: item),
+                  _probeButton(context),
                   SourceCustomizationMenu(
                     item: item,
                     onCheck: onCheck,
@@ -356,7 +358,7 @@ class PersonalizedSourceTile extends StatelessWidget {
                                 ),
                               ),
                               if (selected) const _CurrentSourceBadge(),
-                              if (item.pinned && !managing)
+                              if (item.pinned)
                                 Icon(
                                   Icons.push_pin,
                                   size: 14,
@@ -399,7 +401,7 @@ class PersonalizedSourceTile extends StatelessWidget {
                           onChanged: onAccessChanged,
                         ),
                       ),
-                      SourcePinButton(item: item),
+                      _probeButton(context),
                       SourceCustomizationMenu(
                         item: item,
                         onCheck: onCheck,
@@ -445,6 +447,15 @@ class PersonalizedSourceTile extends StatelessWidget {
       ),
     );
   }
+
+  Widget _probeButton(BuildContext context) => IconButton(
+    tooltip: '探测${item.name}',
+    constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
+    padding: const EdgeInsets.all(12),
+    icon: const Icon(Icons.network_check, size: 20),
+    color: context.appColors.secondary,
+    onPressed: onProbe,
+  );
 }
 
 class _CurrentSourceBadge extends StatelessWidget {
@@ -480,35 +491,6 @@ class _CurrentSourceBadge extends StatelessWidget {
       ),
     );
   }
-}
-
-class SourcePinButton extends ConsumerWidget {
-  const SourcePinButton({super.key, required this.item});
-  final VodSourcePresentation item;
-
-  @override
-  Widget build(BuildContext context, WidgetRef ref) => IconButton(
-    key: ValueKey('source-pin-${item.source.id}'),
-    tooltip: '${item.pinned ? '取消置顶' : '置顶'}${item.name}',
-    constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
-    padding: const EdgeInsets.all(12),
-    icon: Icon(
-      item.pinned ? Icons.push_pin : Icons.push_pin_outlined,
-      size: 20,
-      color: item.pinned
-          ? context.appColors.accentForeground
-          : context.appColors.secondary,
-    ),
-    onPressed: () async {
-      try {
-        await ref
-            .read(vodSourceCustomizationsProvider.notifier)
-            .togglePinned(item.source.id);
-      } catch (_) {
-        if (context.mounted) showAppToast(context, '保存失败，请重试');
-      }
-    },
-  );
 }
 
 class SourceCustomizationMenu extends ConsumerWidget {
@@ -629,29 +611,22 @@ class SourceCustomizationMenu extends ConsumerWidget {
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
-                for (final entry
-                    in quick
-                        ? [
-                            (
-                              'pin',
-                              item.pinned ? '取消置顶' : '置顶',
-                              Icons.push_pin_outlined,
-                            ),
-                            ('edit', '编辑备注', Icons.edit_outlined),
-                          ]
-                        : [
-                            (
-                              'bottom',
-                              item.demoted ? '取消置底' : '置底',
-                              Icons.vertical_align_bottom,
-                            ),
-                            ('edit', '编辑', Icons.edit_outlined),
-                            if (onCheck != null)
-                              ('check', '检测来源', Icons.network_check),
-                            ('reset', '恢复此源设置', Icons.restore),
-                            if (imported)
-                              ('remove', '移除本地来源', Icons.delete_outline),
-                          ])
+                for (final entry in [
+                  ('pin', item.pinned ? '取消置顶' : '置顶', Icons.push_pin_outlined),
+                  if (quick)
+                    ('edit', '编辑备注', Icons.edit_outlined)
+                  else ...[
+                    (
+                      'bottom',
+                      item.demoted ? '取消置底' : '置底',
+                      Icons.vertical_align_bottom,
+                    ),
+                    ('edit', '编辑', Icons.edit_outlined),
+                    if (onCheck != null) ('check', '检测来源', Icons.network_check),
+                    ('reset', '恢复此源设置', Icons.restore),
+                    if (imported) ('remove', '移除本地来源', Icons.delete_outline),
+                  ],
+                ])
                   ListTile(
                     minTileHeight: 44,
                     visualDensity: VisualDensity.standard,

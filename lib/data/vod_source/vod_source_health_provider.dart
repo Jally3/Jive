@@ -235,10 +235,12 @@ class VodSourceHealthNotifier extends AsyncNotifier<SourceHealthState> {
 
   Future<void> checkAll(
     Iterable<VodSource> sources, {
+    bool includeDisabled = false,
     bool Function(VodSource)? canStart,
   }) => Future.wait([
     for (final source in sources)
-      if (source.enabled) _enqueue(source, canStart: canStart),
+      if (includeDisabled || source.enabled)
+        _enqueue(source, canStart: canStart),
   ]);
 }
 

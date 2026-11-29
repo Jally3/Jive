@@ -322,6 +322,8 @@ lib/features/
 
 ```text
 tool/
+├── app_icon_source.png                # 应用图标母图，也是闪屏 Logo 的素材来源
+├── build_unsigned_ipa.sh              # 构建 iOS 真机 Release 包，输出无签名 IPA
 ├── check_flutter_sdk.sh               # 校验生成配置引用的 Flutter SDK 与 .fvmrc 一致
 ├── restore_fvm.sh                     # 恢复其他 Flutter 发行版命令运行后受影响的 FVM 生成配置
 ├── prepare_pgyer_release.py           # 从同一最终 APK 校验包名/版本，生成静态清单、兼容 APK 与摘要文件

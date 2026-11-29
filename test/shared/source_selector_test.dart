@@ -103,6 +103,13 @@ Future<void> _openSourceMenu(WidgetTester tester, String id) async {
   await tester.tap(find.byKey(ValueKey('source-menu-$id')));
 }
 
+Future<void> _pinSource(WidgetTester tester, String id) async {
+  await _openSourceMenu(tester, id);
+  await tester.pumpAndSettle();
+  await tester.tap(find.text('置顶'));
+  await tester.pumpAndSettle();
+}
+
 double _sheetPixels(WidgetTester tester) => tester
     .state<ScrollableState>(
       find.descendant(
@@ -445,6 +452,111 @@ void main() {
   );
 
   testWidgets(
+    'settings probes only the tapped source and leaves a disabled source disabled',
+    (tester) async {
+      final repository = _CheckRepository();
+      final sources = _sources(2);
+      sources[1] = sources[1].withAccess(enabled: false, search: true);
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            videoRepositoryProvider.overrideWithValue(repository),
+            vodSourceRegistryProvider.overrideWith(
+              (_) async => VodSourceRegistry(sources, {}),
+            ),
+          ],
+          child: const MaterialApp(home: SourceManagementPage()),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final probe = find.byWidgetPredicate(
+        (widget) => widget is IconButton && widget.tooltip == '探测源1',
+      );
+      final row = find.byKey(const ValueKey('managed-source-s1'));
+      final toggle = find.byKey(const ValueKey('source-access-s1'));
+      await tester.tap(probe);
+      await tester.pump();
+      await tester.pump();
+
+      expect(repository.pending.keys, unorderedEquals(['s1']));
+      expect(tester.widget<IconButton>(probe).onPressed, isNull);
+      expect(
+        find.descendant(of: row, matching: find.text('列表检测中')),
+        findsOneWidget,
+      );
+      expect(find.text('来源健康记录'), findsNothing);
+
+      repository.pending['s1']!.completeError(TimeoutException('timeout'));
+      await tester.pumpAndSettle();
+
+      expect(
+        find.descendant(of: row, matching: find.text('列表检测失败')),
+        findsOneWidget,
+      );
+      expect(find.text('列表检测失败'), findsOneWidget);
+      expect(tester.widget<IconButton>(probe).onPressed, isNotNull);
+      expect(tester.widget<Switch>(toggle).value, isFalse);
+    },
+  );
+
+  testWidgets(
+    'a collapsed management group probes its own sources without expanding',
+    (tester) async {
+      final repository = _CheckRepository();
+      final sources = [
+        _site(id: 'subo', name: '速播资源', adapterType: 'mac_cms_v10'),
+        _site(
+          id: 'dytt',
+          name: '电影天堂',
+          adapterType: 'mac_cms_v10',
+        ).withAccess(enabled: false, search: true),
+        _site(id: 'bfzy', name: '暴风资源', adapterType: 'mac_cms_v10'),
+      ];
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            videoRepositoryProvider.overrideWithValue(repository),
+            vodSourceRegistryProvider.overrideWith(
+              (_) async => VodSourceRegistry(sources, {}),
+            ),
+          ],
+          child: const MaterialApp(home: SourceManagementPage()),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final probe = find.byTooltip('检测网络受限');
+      final expand = find.byTooltip('展开网络受限');
+      expect(find.text('电影天堂'), findsNothing);
+      expect(tester.getCenter(probe).dx, lessThan(tester.getCenter(expand).dx));
+      await tester.tap(probe);
+      await tester.pump();
+      await tester.pump();
+
+      expect(repository.pending.keys, unorderedEquals(['dytt', 'bfzy']));
+      expect(find.text('电影天堂'), findsNothing);
+      expect(expand, findsOneWidget);
+      repository.pending['dytt']!.completeError(TimeoutException('timeout'));
+      repository.pending['bfzy']!.complete(
+        const VideoPage(items: [], page: 1, pageCount: 1),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(expand);
+      await tester.pumpAndSettle();
+      final row = find.byKey(const ValueKey('managed-source-dytt'));
+      expect(
+        find.descendant(of: row, matching: find.text('列表检测失败')),
+        findsOneWidget,
+      );
+      expect(find.textContaining('列表可用'), findsOneWidget);
+      final toggle = find.byKey(const ValueKey('source-access-dytt'));
+      expect(tester.widget<Switch>(toggle).value, isFalse);
+    },
+  );
+
+  testWidgets(
     'settings batch action cancels queued sources and shows the remaining count',
     (tester) async {
       final repository = _CheckRepository();
@@ -531,7 +643,12 @@ void main() {
         'source_health_s0':
             '{"ok":true,"latencyMs":12,"checkedAt":"2026-10-28T12:00:00"}',
       });
-      await _pumpSheet(tester, sources: _sources(1));
+      final service = SourceHealthService(
+        clock: () => DateTime(2026, 10, 29),
+        preferences: SharedPreferences.getInstance,
+      );
+      addTearDown(service.dispose);
+      await _pumpSheet(tester, sources: _sources(1), healthService: service);
       await _enterManagement(tester);
       expect(find.textContaining('列表可用'), findsOneWidget);
       await tester.tap(find.text('搜索尚未验证'));
@@ -566,8 +683,7 @@ void main() {
       ),
       isNull,
     );
-    await tester.tap(find.byKey(const ValueKey('source-pin-s1')));
-    await tester.pumpAndSettle();
+    await _pinSource(tester, 's1');
     expect(
       tester.getTopLeft(find.text('源1')).dy,
       lessThan(tester.getTopLeft(find.text('源0')).dy),
@@ -616,8 +732,7 @@ void main() {
     );
     await tester.tap(find.text('管理'));
     await tester.pumpAndSettle();
-    await tester.tap(find.byKey(const ValueKey('source-pin-s0')));
-    await tester.pumpAndSettle();
+    await _pinSource(tester, 's0');
     expect(
       tester.getTopLeft(find.text('源0')).dy,
       lessThan(tester.getTopLeft(find.text('源1')).dy),
@@ -675,11 +790,10 @@ void main() {
   ) async {
     await _pumpSheet(tester, sources: _sources(30), selectedId: 's0');
     await _enterManagement(tester);
-    await tester.ensureVisible(find.byKey(const ValueKey('source-pin-s25')));
+    await tester.ensureVisible(find.byKey(const ValueKey('source-menu-s25')));
     await tester.pumpAndSettle();
     expect(_sheetPixels(tester), greaterThan(0));
-    await tester.tap(find.byKey(const ValueKey('source-pin-s25')));
-    await tester.pumpAndSettle();
+    await _pinSource(tester, 's25');
     expect(_sheetPixels(tester), 0);
     expect(find.text('源25').hitTestable(), findsOneWidget);
   });
@@ -993,8 +1107,7 @@ void main() {
     (tester) async {
       await _pumpSheet(tester, sources: _sources(3), selectedId: 's0');
       await _enterManagement(tester);
-      await tester.tap(find.byKey(const ValueKey('source-pin-s2')));
-      await tester.pumpAndSettle();
+      await _pinSource(tester, 's2');
       expect(
         tester.getTopLeft(find.text('源2')).dy,
         lessThan(tester.getTopLeft(find.text('源0')).dy),

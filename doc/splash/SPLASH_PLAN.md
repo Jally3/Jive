@@ -113,7 +113,6 @@ AppErrorView（重试 → 回到等待源，再进 AppShell）
 | 文件 | 用途 |
 |---|---|
 | `tool/app_icon_source.png` | 图标母图（新月 + 播放键，透明圆角） |
-| `tool/app_icon_master.png` | 1024 方图，由 `tool/generate_app_icon.py` 生成 |
 | `assets/branding/splash_logo.png` | **闪屏用**（新增）：从母图导出，透明底，不要桌面图标那层圆角遮罩外的多余边 |
 
 桌面图标（`mipmap/ic_launcher`、`AppIcon.appiconset`）带圆角遮罩，**不能**直接 `Image.asset` 当闪屏 Logo，否则夜幕底上再叠一块圆角方。闪屏 Logo 用透明底图形，铺在 `#0B0D10` 上。

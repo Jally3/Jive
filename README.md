@@ -43,6 +43,11 @@ VS Code 已通过 `.vscode/settings.json` 指向 `.fvm/flutter_sdk`。Android St
 IntelliJ 也应将 Flutter SDK 设为项目下的 `.fvm/flutter_sdk`，不要指向
 `~/fvm/default` 或具体的全局版本目录。
 
+### 打包无签名 iOS IPA
+
+在已配置 Xcode 和 FVM 的 macOS 上运行 `./tool/build_unsigned_ipa.sh`。
+输出文件为 `build/ios/ipa/Jive-unsigned.ipa`，需另行签名后才能安装到真机。
+
 ### 生成 TMDB 在线榜单
 
 App 不直连 TMDB，也不包含 TMDB Token。定时任务使用本地生成器产出 `manifest.json` 和三份 Feed JSON：
