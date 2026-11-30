@@ -80,6 +80,10 @@ class _PlayerInfoPanelState extends State<PlayerInfoPanel> {
     return ListView(
       padding: const EdgeInsets.fromLTRB(16, 12, 16, 32),
       children: [
+        if (video.episodes.length > 1) ...[
+          ..._episodes(video, colors),
+          const SizedBox(height: 16),
+        ],
         Text(
           '简介',
           style: TextStyle(
@@ -110,36 +114,45 @@ class _PlayerInfoPanelState extends State<PlayerInfoPanel> {
           onMarkCurrentPosition: widget.onMarkCurrentPosition,
           onSaved: widget.onSkipSaved,
         ),
-        const SizedBox(height: 16),
-        Row(
-          children: [
-            Expanded(
-              child: Text(
-                '选集（${video.episodes.length}）',
-                style: TextStyle(
-                  color: colors.text,
-                  fontSize: 16,
-                  fontWeight: FontWeight.w700,
-                ),
-              ),
-            ),
-            if (video.episodes.length > 1)
-              TextButton.icon(
-                onPressed: _toggleOrder,
-                style: TextButton.styleFrom(foregroundColor: colors.secondary),
-                icon: const Icon(Icons.swap_vert, size: 18),
-                label: Text(_reversed ? '正序' : '倒序'),
-              ),
-          ],
-        ),
-        const SizedBox(height: 12),
-        if (video.episodes.length <= _epsGroupSize)
-          _episodeGrid(video.episodes, 0, video.episodes.length)
-        else
-          _epsGroups(video.episodes),
       ],
     );
   }
+
+  List<Widget> _episodes(Video video, AppPalette colors) => [
+    Row(
+      children: [
+        Expanded(
+          child: Text(
+            '选集（${video.episodes.length}）',
+            style: TextStyle(
+              color: colors.text,
+              fontSize: 16,
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+        ),
+        if (video.episodes.length > 1)
+          TextButton.icon(
+            onPressed: _toggleOrder,
+            style: TextButton.styleFrom(foregroundColor: colors.secondary),
+            icon: const Icon(Icons.swap_vert, size: 18),
+            label: Text(_reversed ? '正序' : '倒序'),
+          ),
+      ],
+    ),
+    if (widget.current.name.isNotEmpty)
+      Text(
+        '正在播放 · ${widget.current.name}',
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        style: TextStyle(color: colors.secondary),
+      ),
+    const SizedBox(height: 12),
+    if (video.episodes.length <= _epsGroupSize)
+      _episodeGrid(video.episodes, 0, video.episodes.length)
+    else
+      _epsGroups(video.episodes),
+  ];
 
   Widget _epsGroups(List<Episode> episodes) {
     final total = episodes.length;

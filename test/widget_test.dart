@@ -603,13 +603,13 @@ void main() {
       expect(find.text('来源管理'), findsOneWidget);
       expect(find.text('导入 JSON'), findsNothing);
       expect(find.text('检测已开启来源'), findsNothing);
-      expect(find.text('管理'), findsOneWidget);
+      expect(find.text('管理来源'), findsOneWidget);
       await tester.tap(find.text('备用源'));
       await tester.pumpAndSettle();
       expect(container.read(selectedVodSourceProvider).value!.id, 'alt');
       expect(currentBadge('alt'), findsOneWidget);
       expect(currentBadge(original), findsNothing);
-      await tester.tap(find.text('管理'));
+      await tester.tap(find.text('管理来源'));
       await tester.pumpAndSettle();
       expect(currentBadge('alt'), findsOneWidget);
       expect(find.byKey(const ValueKey('source-menu-alt')), findsOneWidget);

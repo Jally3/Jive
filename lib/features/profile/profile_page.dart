@@ -171,9 +171,22 @@ class _QuickActions extends ConsumerWidget {
     ];
     return ConstrainedBox(
       constraints: const BoxConstraints(maxWidth: 720),
-      child: Row(
-        spacing: 10,
-        children: [for (final card in cards) Expanded(child: card)],
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final cellWidth = (constraints.maxWidth - 20) / 3;
+          final titleWidth = MediaQuery.textScalerOf(context).scale(14) * 4;
+          if (cellWidth < titleWidth + 46) {
+            return Column(
+              spacing: 4,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: cards,
+            );
+          }
+          return Row(
+            spacing: 10,
+            children: [for (final card in cards) Expanded(child: card)],
+          );
+        },
       ),
     );
   }
@@ -246,12 +259,18 @@ class _QuickActionCard extends StatelessWidget {
         borderRadius: BorderRadius.circular(12),
         onTap: onTap,
         child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+          padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 8),
           child: Row(
             children: [
-              leading ??
-                  Icon(icon, size: 18, color: context.appColors.secondary),
-              SizedBox(width: 8),
+              SizedBox.square(
+                dimension: 24,
+                child: Center(
+                  child:
+                      leading ??
+                      Icon(icon, size: 18, color: context.appColors.secondary),
+                ),
+              ),
+              const SizedBox(width: 4),
               Expanded(
                 child: Column(
                   mainAxisSize: MainAxisSize.min,

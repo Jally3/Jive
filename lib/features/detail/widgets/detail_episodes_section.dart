@@ -6,10 +6,8 @@ import '../../../shared/episode_grid.dart';
 import '../../../domain/video.dart';
 import '../../../shared/app_states.dart';
 
-/// 详情页「剧集」区块：排序切换、超过 100 集时按组折叠、
-/// 两端对齐的共享等宽胶囊网格，列数按实际可用宽度和字号调整。
-/// 纯展示组件；选中集/分组展开状态由详情页持有，经回调上抛。
-class DetailEpisodesSection extends StatelessWidget {
+/// 默认预览选中集附近的剧集，展开后支持倒序和每百集分组。
+class DetailEpisodesSection extends StatefulWidget {
   const DetailEpisodesSection({
     super.key,
     required this.video,
@@ -33,7 +31,24 @@ class DetailEpisodesSection extends StatelessWidget {
   final void Function(int index) onEpisodeTap;
 
   @override
+  State<DetailEpisodesSection> createState() => _DetailEpisodesSectionState();
+}
+
+class _DetailEpisodesSectionState extends State<DetailEpisodesSection> {
+  bool _showAll = false;
+  Video get video => widget.video;
+  int get selected => widget.selected;
+  bool get reversed => widget.reversed;
+
+  @override
   Widget build(BuildContext context) {
+    final longList = video.episodes.length > 4;
+    final displayIndex = reversed
+        ? video.episodes.length - 1 - selected
+        : selected;
+    final start = longList
+        ? (displayIndex - 1).clamp(0, video.episodes.length - 3)
+        : 0;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -49,9 +64,14 @@ class DetailEpisodesSection extends StatelessWidget {
               '${video.episodes.length} 集',
               style: TextStyle(color: context.appColors.secondary),
             ),
-            if (video.episodes.length > 1)
+            if (longList)
+              TextButton(
+                onPressed: () => setState(() => _showAll = !_showAll),
+                child: Text(_showAll ? '收起' : '全部'),
+              ),
+            if (video.episodes.length > 1 && (!longList || _showAll))
               TextButton.icon(
-                onPressed: onToggleReversed,
+                onPressed: widget.onToggleReversed,
                 style: TextButton.styleFrom(
                   foregroundColor: context.appColors.secondary,
                 ),
@@ -66,7 +86,9 @@ class DetailEpisodesSection extends StatelessWidget {
             padding: EdgeInsets.symmetric(vertical: 32),
             child: AppEmptyView(message: '暂时没有可用剧集'),
           )
-        else if (video.episodes.length <= groupSize)
+        else if (longList && !_showAll)
+          _episodeGrid(video, start, start + 3)
+        else if (video.episodes.length <= DetailEpisodesSection.groupSize)
           _episodeGrid(video, 0, video.episodes.length)
         else
           _epsGroups(context, video),
@@ -77,18 +99,20 @@ class DetailEpisodesSection extends StatelessWidget {
   /// 超过 100 集时按 100 集一组折叠展示，默认只展开选中集所在分组。
   Widget _epsGroups(BuildContext context, Video video) {
     final total = video.episodes.length;
-    final groupCount = (total + groupSize - 1) ~/ groupSize;
+    final groupCount =
+        (total + DetailEpisodesSection.groupSize - 1) ~/
+        DetailEpisodesSection.groupSize;
     return Column(
       children: [
         for (var g = 0; g < groupCount; g++) ...[
           _epsGroupHeader(context, total, g),
-          if (expandedGroups.contains(g))
+          if (widget.expandedGroups.contains(g))
             Padding(
               padding: EdgeInsets.only(bottom: 8),
               child: _episodeGrid(
                 video,
-                g * groupSize,
-                math.min((g + 1) * groupSize, total),
+                g * DetailEpisodesSection.groupSize,
+                math.min((g + 1) * DetailEpisodesSection.groupSize, total),
               ),
             ),
         ],
@@ -97,16 +121,16 @@ class DetailEpisodesSection extends StatelessWidget {
   }
 
   Widget _epsGroupHeader(BuildContext context, int total, int group) {
-    final start = group * groupSize;
-    final end = math.min(start + groupSize, total);
+    final start = group * DetailEpisodesSection.groupSize;
+    final end = math.min(start + DetailEpisodesSection.groupSize, total);
     // 显示顺序对应的实际集号范围（倒序时组内集号从大到小）。
     final first = reversed ? total - start : start + 1;
     final last = reversed ? total - end + 1 : end;
     final lo = math.min(first, last);
     final hi = math.max(first, last);
-    final isExpanded = expandedGroups.contains(group);
+    final isExpanded = widget.expandedGroups.contains(group);
     return InkWell(
-      onTap: () => onToggleGroup(group),
+      onTap: () => widget.onToggleGroup(group),
       child: Padding(
         padding: EdgeInsets.symmetric(vertical: 10),
         child: Row(
@@ -144,7 +168,7 @@ class DetailEpisodesSection extends StatelessWidget {
         for (var i = 0; i < end - start; i++) video.episodes[originalIndex(i)],
       ],
       selectedIndex: displaySelected - start,
-      onEpisodeTap: (index) => onEpisodeTap(originalIndex(index)),
+      onEpisodeTap: (index) => widget.onEpisodeTap(originalIndex(index)),
     );
   }
 }

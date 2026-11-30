@@ -635,27 +635,24 @@ class _SearchPageState extends ConsumerState<SearchPage> {
               unawaited(current.switchSource(id));
             },
           ),
-      Padding(
-        padding: const EdgeInsets.only(right: 6),
-        child: ActionChip(
-          label: const Text('更多 ▾'),
-          onPressed: _showMoreSources,
-        ),
-      ),
     ];
-
-    return SizedBox(
+    return Row(
       key: const ValueKey('search-source-tabs'),
-      height: 40,
-      child: KeyedSubtree(
-        key: _sourceTabsViewport,
-        child: SingleChildScrollView(
-          key: PageStorageKey('search-source-tabs:${state.generation}'),
-          controller: _sourceTabsScroll,
-          scrollDirection: Axis.horizontal,
-          child: Row(children: labels),
+      children: [
+        Expanded(
+          child: KeyedSubtree(
+            key: _sourceTabsViewport,
+            child: SingleChildScrollView(
+              key: PageStorageKey('search-source-tabs:${state.generation}'),
+              controller: _sourceTabsScroll,
+              scrollDirection: Axis.horizontal,
+              child: Row(children: labels),
+            ),
+          ),
         ),
-      ),
+        const SizedBox(width: 4),
+        ActionChip(label: const Text('更多来源'), onPressed: _showMoreSources),
+      ],
     );
   }
 

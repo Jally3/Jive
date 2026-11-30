@@ -17,12 +17,14 @@ class SkipSettingsBlock extends ConsumerWidget {
     super.key,
     required this.videoGlobalId,
     this.duration,
+    this.collapsible = false,
     this.onMarkCurrentPosition,
     this.onSaved,
   });
 
   final String videoGlobalId;
   final Duration? duration;
+  final bool collapsible;
   final Future<void> Function(bool isIntro)? onMarkCurrentPosition;
   final ValueChanged<SkipPolicyEdit>? onSaved;
 
@@ -43,7 +45,7 @@ class SkipSettingsBlock extends ConsumerWidget {
         current: intro ? policy.introSeconds : policy.outroSeconds,
       ),
     );
-    return Material(
+    final toolbar = Material(
       key: const ValueKey('episode-settings-toolbar'),
       color: Colors.transparent,
       child: Padding(
@@ -101,6 +103,21 @@ class SkipSettingsBlock extends ConsumerWidget {
           },
         ),
       ),
+    );
+    if (!collapsible) return toolbar;
+    final intro = policy.introSeconds;
+    final outro = policy.outroSeconds;
+    return ExpansionTile(
+      tilePadding: EdgeInsets.zero,
+      title: const Text('播放偏好'),
+      subtitle: Text(
+        [
+          intro > 0 ? '片头 $intro秒' : '片头关闭',
+          outro > 0 ? '片尾 $outro秒' : '片尾关闭',
+          (ref.watch(autoPlayNextProvider).value ?? true) ? '连播开启' : '连播关闭',
+        ].join(' · '),
+      ),
+      children: [toolbar],
     );
   }
 

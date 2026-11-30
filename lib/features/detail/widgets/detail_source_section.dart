@@ -68,22 +68,28 @@ class DetailSourceSection extends ConsumerWidget {
       for (final item in ordered)
         if (item.source.id != controller.activeSourceId) byId[item.source.id]!,
     ];
-    return SizedBox(
-      height: 40,
-      child: ListView(
-        scrollDirection: Axis.horizontal,
-        children: [
-          for (final s in states)
-            _chip(context, s, pinned: settings.isPinned(s.source.id)),
-          Padding(
-            padding: EdgeInsets.only(right: 6),
-            child: ActionChip(
-              label: Text(states.length <= 1 ? '查找其他来源' : '更多 ▾'),
-              onPressed: onMoreSources,
+    return Row(
+      children: [
+        Expanded(
+          child: SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            child: Row(
+              children: [
+                for (final state in states)
+                  _chip(
+                    context,
+                    state,
+                    pinned: settings.isPinned(state.source.id),
+                  ),
+              ],
             ),
           ),
-        ],
-      ),
+        ),
+        TextButton(
+          onPressed: onMoreSources,
+          child: Text(states.length <= 1 ? '查找其他来源' : '更多 ▾'),
+        ),
+      ],
     );
   }
 

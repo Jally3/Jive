@@ -18,14 +18,12 @@ class SourceNameText extends ConsumerWidget {
   const SourceNameText({
     super.key,
     required this.source,
-    this.maxCharacters,
     this.format,
     this.style,
     this.maxLines,
     this.overflow,
   });
   final VodSource source;
-  final int? maxCharacters;
   final String Function(String name)? format;
   final TextStyle? style;
   final int? maxLines;
@@ -37,20 +35,7 @@ class SourceNameText extends ConsumerWidget {
     final alias = settings?.forSource(source.id).displayName ?? '';
     final name = alias.isEmpty ? source.name : alias;
     final label = format?.call(name) ?? name;
-    final limit = maxCharacters;
-    final shortName = limit == null
-        ? name
-        : name.characters.take(limit).toString();
-    final displayLabel = shortName == name
-        ? label
-        : format?.call(shortName) ?? shortName;
-    return Text(
-      displayLabel,
-      semanticsLabel: displayLabel == label ? null : label,
-      style: style,
-      maxLines: maxLines,
-      overflow: overflow,
-    );
+    return Text(label, style: style, maxLines: maxLines, overflow: overflow);
   }
 }
 
@@ -316,6 +301,9 @@ class PersonalizedSourceTile extends StatelessWidget {
 
   Widget _settingsRow(BuildContext context, Color selectedBackground) {
     final colors = context.appColors;
+    final compactActions =
+        MediaQuery.sizeOf(context).width < 380 ||
+        MediaQuery.textScalerOf(context).scale(14) >= 21;
     final tags = item.customization.tags;
     final metadataStyle = TextStyle(
       color: colors.secondary,
@@ -401,8 +389,9 @@ class PersonalizedSourceTile extends StatelessWidget {
                           onChanged: onAccessChanged,
                         ),
                       ),
-                      _probeButton(context),
+                      if (!compactActions) _probeButton(context),
                       SourceCustomizationMenu(
+                        onProbe: compactActions ? onProbe : null,
                         item: item,
                         onCheck: onCheck,
                         imported: imported,
@@ -498,9 +487,11 @@ class SourceCustomizationMenu extends ConsumerWidget {
     super.key,
     required this.item,
     this.onCheck,
+    this.onProbe,
     this.quick = false,
     this.imported = false,
   });
+  final VoidCallback? onProbe;
   final bool imported;
   final bool quick;
   final VodSourcePresentation item;
@@ -534,6 +525,10 @@ class SourceCustomizationMenu extends ConsumerWidget {
           if (context.mounted) showAppToast(context, '移除失败，请重试');
         }
       }
+      return;
+    }
+    if (action == 'probe') {
+      onProbe?.call();
       return;
     }
     if (action == 'check') {
@@ -622,6 +617,7 @@ class SourceCustomizationMenu extends ConsumerWidget {
                       Icons.vertical_align_bottom,
                     ),
                     ('edit', '编辑', Icons.edit_outlined),
+                    if (onProbe != null) ('probe', '探测列表', Icons.network_check),
                     if (onCheck != null) ('check', '检测来源', Icons.network_check),
                     ('reset', '恢复此源设置', Icons.restore),
                     if (imported) ('remove', '移除本地来源', Icons.delete_outline),

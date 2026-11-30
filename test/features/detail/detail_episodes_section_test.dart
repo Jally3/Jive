@@ -44,6 +44,15 @@ void main() {
             ),
           ),
         );
+        expect(find.byType(ChoiceChip), findsNWidgets(3));
+        expect(
+          tester
+              .widget<ChoiceChip>(find.widgetWithText(ChoiceChip, '第120集'))
+              .selected,
+          isTrue,
+        );
+        await tester.tap(find.text('全部'));
+        await tester.pump();
         expect(find.byType(EpisodeGrid), findsOneWidget);
         final chips = find.byType(ChoiceChip);
         final first = tester.getRect(chips.first);

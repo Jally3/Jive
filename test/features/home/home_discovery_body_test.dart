@@ -76,13 +76,9 @@ void main() {
             ).toJson(),
           ]),
       });
-      final (
-        sourceId,
-        fullSourceName,
-        shortSourceName,
-      ) = platform == TargetPlatform.android
-          ? ('movie', '电影天堂', '电影')
-          : ('subo', '速播资源', '速播');
+      final (sourceId, fullSourceName) = platform == TargetPlatform.android
+          ? ('movie', '电影天堂')
+          : ('subo', '速播资源');
       final json = discoveryFixture(
         fetchedAt: DateTime.now().toUtc().toIso8601String(),
       );
@@ -161,10 +157,7 @@ void main() {
       expect(tester.getTopLeft(intro).dy, statusBarHeight);
       expect(source.hitTestable(), findsOneWidget);
       expect(
-        find.descendant(
-          of: source,
-          matching: find.text(isPhone ? shortSourceName : fullSourceName),
-        ),
+        find.descendant(of: source, matching: find.text(fullSourceName)),
         findsOneWidget,
       );
       expect(
@@ -189,7 +182,7 @@ void main() {
         expect(brandStyle.fontWeight, FontWeight.w600);
         expect(brandStyle.color, const Color(0xFFF7F4EE));
         expect(
-          tester.widget<Text>(find.text(shortSourceName)).style?.fontSize,
+          tester.widget<Text>(find.text(fullSourceName)).style?.fontSize,
           12,
         );
         expect(tester.getSize(intro).height, tapHeight);
@@ -222,7 +215,10 @@ void main() {
           tester.getSize(carousel).height,
           isTablet
               ? inInclusiveRange(320, 360)
-              : inInclusiveRange(220 + statusBarHeight, 280 + statusBarHeight),
+              : inInclusiveRange(
+                  (withHistory ? 172 : 220) + statusBarHeight,
+                  (withHistory ? 220 : 280) + statusBarHeight,
+                ),
         );
         final edge = find.byKey(const ValueKey('home-content-top-edge'));
         expect(tester.getRect(edge).bottom, tester.getRect(carousel).bottom);

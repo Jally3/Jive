@@ -310,17 +310,25 @@ void main() {
   testWidgets(
     'source search queries every source and keeps zero tabs in place',
     (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(360, 800);
+      tester.platformDispatcher.textScaleFactorTestValue = 1.5;
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
       SharedPreferences.setMockInitialValues({
         'selected_vod_source_id': 'a',
         SearchModePreferences.key: 'source',
       });
       final repository = Repository(emptySources: {'g'});
-      await launch(tester, repository, availableSources: moreSources(12));
-      expect(repository.queriedSources, moreSources(12).map((s) => s.id));
+      await launch(tester, repository, availableSources: moreSources(20));
+      expect(repository.queriedSources, moreSources(20).map((s) => s.id));
       final tabs = find.byKey(const ValueKey('search-source-tabs'));
       final first = find.widgetWithText(FilterChip, '来源a 有结果');
       final second = find.widgetWithText(FilterChip, '来源b 有结果');
       expect(tester.getRect(second).left - tester.getRect(first).right, 6);
+      final more = find.text('更多来源').hitTestable();
+      final morePosition = tester.getTopLeft(more);
       final target = find.widgetWithText(FilterChip, '来源g 0 条');
       await tester.scrollUntilVisible(
         target,
@@ -331,13 +339,15 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
+      expect(tester.getTopLeft(more), morePosition);
       final position = tester.getTopLeft(target);
       await tester.tap(target);
       await tester.pumpAndSettle();
       expect(tester.widget<FilterChip>(target).selected, isTrue);
       expect(tester.getTopLeft(target), position);
       expect(find.text('该来源未找到结果'), findsOneWidget);
-      expect(repository.requests, 12);
+      expect(repository.requests, 20);
+      expect(tester.takeException(), isNull);
     },
   );
 
@@ -384,7 +394,7 @@ void main() {
       expect(repository.queriedSources, ['a', 'b', 'c', 'd', 'e']);
 
       repository.failingSources.clear();
-      await tester.tap(find.text('更多 ▾'));
+      await tester.tap(find.text('更多来源'));
       await tester.pumpAndSettle();
       final retry = find.byKey(const ValueKey('retry-search-source-d'));
       await tester.ensureVisible(retry);
@@ -485,7 +495,7 @@ void main() {
     (tester) async {
       final repository = Repository();
       await launch(tester, repository, review: true, availableSources: sources);
-      await tester.tap(find.text('更多 ▾'));
+      await tester.tap(find.text('更多来源'));
       await tester.pumpAndSettle();
       expect(find.text('请选择来源'), findsOneWidget);
       await tester.tap(find.byKey(const ValueKey('search-source-b')));
@@ -518,7 +528,7 @@ void main() {
     (tester) async {
       final repository = Repository();
       await launch(tester, repository, review: true, availableSources: sources);
-      await tester.tap(find.text('更多 ▾'));
+      await tester.tap(find.text('更多来源'));
       await tester.pumpAndSettle();
       await tester.tap(find.widgetWithText(ChoiceChip, '未搜索'));
       await tester.pumpAndSettle();
@@ -544,7 +554,7 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(find.byTooltip('关闭'));
       await tester.pumpAndSettle();
-      await tester.tap(find.text('更多 ▾'));
+      await tester.tap(find.text('更多来源'));
       await tester.pumpAndSettle();
       expect(find.text('请选择来源'), findsOneWidget);
       expect(repository.requests, 1);
@@ -560,7 +570,7 @@ void main() {
         review: true,
         availableSources: moreSources(9),
       );
-      await tester.tap(find.text('更多 ▾'));
+      await tester.tap(find.text('更多来源'));
       await tester.pumpAndSettle();
       await tester.tap(find.text('全选'));
       await tester.pumpAndSettle();
@@ -591,7 +601,7 @@ void main() {
         review: true,
         availableSources: moreSources(9),
       );
-      await tester.tap(find.text('更多 ▾'));
+      await tester.tap(find.text('更多来源'));
       await tester.pumpAndSettle();
       await tester.tap(find.text('全选'));
       await tester.pumpAndSettle();
@@ -924,7 +934,7 @@ void main() {
       }
       await tester.tap(find.byKey(const ValueKey('view-search-source-b')));
       await tester.pumpAndSettle();
-      await tester.tap(find.text('更多 ▾'));
+      await tester.tap(find.text('更多来源'));
       await tester.pumpAndSettle();
       final row = find.byKey(const ValueKey('search-source-b'));
       expect(tester.widget<ListTile>(row).selected, isFalse);
@@ -993,7 +1003,7 @@ void main() {
     (tester) async {
       final repository = Repository(failingSources: {'b'});
       await launch(tester, repository, review: true, availableSources: sources);
-      await tester.tap(find.text('更多 ▾'));
+      await tester.tap(find.text('更多来源'));
       await tester.pumpAndSettle();
       await tester.tap(find.byKey(const ValueKey('select-search-source-b')));
       await tester.pumpAndSettle();

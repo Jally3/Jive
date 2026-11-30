@@ -92,8 +92,8 @@ VodSource _site({
 );
 
 Future<void> _enterManagement(WidgetTester tester) async {
-  if (find.text('管理').hitTestable().evaluate().isNotEmpty) {
-    await tester.tap(find.text('管理').hitTestable());
+  if (find.text('管理来源').hitTestable().evaluate().isNotEmpty) {
+    await tester.tap(find.text('管理来源').hitTestable());
     await tester.pumpAndSettle();
   }
 }
@@ -176,62 +176,65 @@ class _ProbeRepository extends _CheckRepository
 void main() {
   setUp(() => SharedPreferences.setMockInitialValues({}));
 
-  testWidgets('manage more opens the restricted group and updates the picker', (
-    tester,
-  ) async {
-    final sources = [
-      _site(id: 'age', name: '新 AGE', adapterType: 'age_v2'),
-      _site(id: 'dytt', name: '电影天堂', adapterType: 'mac_cms_v10'),
-    ];
-    await tester.pumpWidget(
-      ProviderScope(
-        overrides: [
-          vodSourceConfigProvider.overrideWith((ref) async => sources),
-        ],
-        child: MaterialApp(
-          home: Builder(
-            builder: (context) => Scaffold(
-              body: TextButton(
-                onPressed: () => SourceSelectorSheet.show(context),
-                child: const Text('打开来源'),
+  testWidgets(
+    'one management entry can enable and disable a restricted source',
+    (tester) async {
+      final sources = [
+        _site(id: 'age', name: '新 AGE', adapterType: 'age_v2'),
+        _site(id: 'dytt', name: '电影天堂', adapterType: 'mac_cms_v10'),
+      ];
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            vodSourceConfigProvider.overrideWith((ref) async => sources),
+          ],
+          child: MaterialApp(
+            home: Builder(
+              builder: (context) => Scaffold(
+                body: TextButton(
+                  onPressed: () => SourceSelectorSheet.show(context),
+                  child: const Text('打开来源'),
+                ),
               ),
             ),
           ),
         ),
-      ),
-    );
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('打开来源'));
-    await tester.pumpAndSettle();
-    expect(find.text('新 AGE').hitTestable(), findsOneWidget);
-    expect(find.text('网络受限 · 1'), findsNothing);
-    expect(find.text('电影天堂'), findsNothing);
-    await tester.tap(find.text('管理更多来源'));
-    await tester.pumpAndSettle();
-    expect(find.byType(SourceManagementPage), findsOneWidget);
-    expect(find.text('网络受限 · 1'), findsOneWidget);
-    final toggle = find.byKey(const ValueKey('source-access-dytt'));
-    expect(tester.widget<Switch>(toggle).value, isFalse);
-    await tester.tap(toggle);
-    await tester.pumpAndSettle();
-    expect(tester.widget<Switch>(toggle).value, isTrue);
-    await tester.pageBack();
-    await tester.pumpAndSettle();
-    expect(find.text('网络受限 · 1'), findsOneWidget);
-    expect(
-      tester.getTopLeft(find.text('新 AGE')).dy,
-      lessThan(tester.getTopLeft(find.text('电影天堂')).dy),
-    );
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('打开来源'));
+      await tester.pumpAndSettle();
+      expect(find.text('新 AGE').hitTestable(), findsOneWidget);
+      expect(find.text('网络受限 · 1'), findsNothing);
+      expect(find.text('电影天堂'), findsNothing);
+      await tester.tap(find.text('管理来源'));
+      await tester.pumpAndSettle();
+      expect(find.text('管理更多来源'), findsNothing);
+      await tester.tap(find.byTooltip('展开网络受限'));
+      await tester.pumpAndSettle();
+      expect(find.text('网络受限 · 1'), findsOneWidget);
+      final toggle = find.byKey(const ValueKey('source-access-dytt'));
+      expect(tester.widget<Switch>(toggle).value, isFalse);
+      await tester.tap(toggle);
+      await tester.pumpAndSettle();
+      expect(tester.widget<Switch>(toggle).value, isTrue);
+      await tester.tap(find.text('完成'));
+      await tester.pumpAndSettle();
+      expect(find.text('网络受限 · 1'), findsOneWidget);
+      expect(
+        tester.getTopLeft(find.text('新 AGE')).dy,
+        lessThan(tester.getTopLeft(find.text('电影天堂')).dy),
+      );
 
-    await tester.tap(find.text('管理更多来源'));
-    await tester.pumpAndSettle();
-    await tester.tap(toggle);
-    await tester.pumpAndSettle();
-    await tester.pageBack();
-    await tester.pumpAndSettle();
-    expect(find.text('网络受限 · 1'), findsNothing);
-    expect(find.text('电影天堂'), findsNothing);
-  });
+      await tester.tap(find.text('管理来源'));
+      await tester.pumpAndSettle();
+      await tester.tap(toggle);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('完成'));
+      await tester.pumpAndSettle();
+      expect(find.text('网络受限 · 1'), findsNothing);
+      expect(find.text('电影天堂'), findsNothing);
+    },
+  );
 
   testWidgets(
     'management follows the published catalog without adding retired sources',
@@ -526,7 +529,7 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      final probe = find.byTooltip('检测网络受限');
+      final probe = find.byTooltip('检测网络受限（2 个来源）');
       final expand = find.byTooltip('展开网络受限');
       expect(find.text('电影天堂'), findsNothing);
       expect(tester.getCenter(probe).dx, lessThan(tester.getCenter(expand).dx));
@@ -670,7 +673,7 @@ void main() {
   ) async {
     await _pumpSheet(tester, sources: _sources(3), selectedId: 's0');
     expect(find.byKey(const ValueKey('source-menu-s1')), findsNothing);
-    await tester.tap(find.text('管理'));
+    await tester.tap(find.text('管理来源'));
     await tester.pumpAndSettle();
     expect(find.byType(SourceSelectorSheet), findsOneWidget);
     expect(find.byType(SourceManagementPage), findsNothing);
@@ -706,7 +709,7 @@ void main() {
     tester,
   ) async {
     await _pumpSheet(tester, sources: _sources(3), selectedId: 's0');
-    await tester.tap(find.text('管理'));
+    await tester.tap(find.text('管理来源'));
     await tester.pumpAndSettle();
     await _openSourceMenu(tester, 's0');
     await tester.pumpAndSettle();
@@ -730,7 +733,7 @@ void main() {
       tester.getTopLeft(find.text('源0')).dy,
       lessThan(tester.getTopLeft(find.text('源2')).dy),
     );
-    await tester.tap(find.text('管理'));
+    await tester.tap(find.text('管理来源'));
     await tester.pumpAndSettle();
     await _pinSource(tester, 's0');
     expect(

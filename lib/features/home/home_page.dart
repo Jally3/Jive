@@ -1284,8 +1284,17 @@ class _HomePageState extends ConsumerState<HomePage> {
       return (window.width * 0.4).clamp(320.0, 360.0) +
           (titleSize - 50).clamp(0.0, 100.0);
     }
-    final artworkHeight = (window.width * 0.60)
-        .clamp(220.0, 280.0)
+    final compactWithHistory =
+        window.shortestSide < 600 &&
+        !ref.watch(continueWatchingSessionHiddenProvider) &&
+        ref.watch(
+          watchHistoryProvider.select(
+            (history) =>
+                homeContinueWatchingRecord(history.value ?? []) != null,
+          ),
+        );
+    final artworkHeight = (window.width * (compactWithHistory ? .48 : .60))
+        .clamp(compactWithHistory ? 172.0 : 220.0, 280.0)
         .clamp(0.0, window.height * 0.55);
     return _heroTopInset +
         artworkHeight +
@@ -1364,7 +1373,6 @@ class _HomePageState extends ConsumerState<HomePage> {
               heightFactor: 1,
               child: SourceIndicatorButton(
                 compact: compact,
-                nameCharacterLimit: _isPhone ? 2 : null,
                 style: overArtwork
                     ? TextButton.styleFrom(
                         foregroundColor: foreground,

@@ -160,7 +160,7 @@ void main() {
     final repository = _Repository();
     final container = _container(repository);
     await _search(tester, container);
-    await tester.tap(find.text('更多 ▾'));
+    await tester.tap(find.text('更多来源'));
     await tester.pumpAndSettle();
     expect(
       tester.getTopLeft(_text('Delta')).dy,

@@ -348,23 +348,27 @@ _installPlayerPlatforms() {
   );
 }
 
-ProviderContainer _playerAwareContainer(VideoRepository repository) =>
-    ProviderContainer(
-      overrides: [
-        videoRepositoryProvider.overrideWithValue(repository),
-        historyRepositoryProvider.overrideWithValue(_FakeHistoryRepository()),
-        vodSourceRegistryProvider.overrideWith(
-          (ref) async => VodSourceRegistry(_sources, const {}),
-        ),
-        downloadTasksProvider.overrideWith(
-          (ref) => Stream.value(const <DownloadTask>[]),
-        ),
-        downloadManagerProvider.overrideWith(
-          (ref) async => throw StateError('unused'),
-        ),
-        prefetchAheadProvider.overrideWithValue(Duration.zero),
-      ],
-    );
+ProviderContainer _playerAwareContainer(
+  VideoRepository repository, {
+  HistoryRepository? history,
+}) => ProviderContainer(
+  overrides: [
+    videoRepositoryProvider.overrideWithValue(repository),
+    historyRepositoryProvider.overrideWithValue(
+      history ?? _FakeHistoryRepository(),
+    ),
+    vodSourceRegistryProvider.overrideWith(
+      (ref) async => VodSourceRegistry(_sources, const {}),
+    ),
+    downloadTasksProvider.overrideWith(
+      (ref) => Stream.value(const <DownloadTask>[]),
+    ),
+    downloadManagerProvider.overrideWith(
+      (ref) async => throw StateError('unused'),
+    ),
+    prefetchAheadProvider.overrideWithValue(Duration.zero),
+  ],
+);
 
 Future<void> _pumpUntil(
   WidgetTester tester,
@@ -609,6 +613,44 @@ void main() {
     expect(find.text('保存这部内容'), findsNothing);
   });
 
+  testWidgets('detail previews the unfinished episode and adjacent episodes', (
+    tester,
+  ) async {
+    final platforms = _installPlayerPlatforms();
+    addTearDown(platforms.restore);
+    final container = _playerAwareContainer(
+      _FakeDetailRepository(),
+      history: HistoryRepository(),
+    );
+    addTearDown(container.dispose);
+    final record = WatchRecord(
+      video: _entryVideo,
+      episodeId: '7',
+      episodeName: '第8集',
+      playbackLineIdentity: 'line',
+      positionMs: 42000,
+      durationMs: 600000,
+      updatedAt: DateTime.now(),
+    );
+    await container.read(historyRepositoryProvider).save(record);
+    await container.read(vodSourceRegistryProvider.future);
+    await _pumpDetailPage(tester, container);
+    await tester.pumpAndSettle();
+    expect(find.text('继续播放 第8集'), findsOneWidget);
+    expect(find.widgetWithText(ChoiceChip, '第9集'), findsOneWidget);
+    expect(find.widgetWithText(ChoiceChip, '第1集'), findsNothing);
+    await tester.tap(find.text('继续播放 第8集'));
+    await _pumpUntil(
+      tester,
+      () => find.byType(PlayerPage).evaluate().isNotEmpty,
+    );
+    final player = tester.widget<PlayerPage>(find.byType(PlayerPage));
+    expect(player.episode.name, '第8集');
+    expect(player.resumePosition, const Duration(seconds: 42));
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump(Duration.zero);
+  });
+
   testWidgets('skip settings persist for the current video', (tester) async {
     final container = _container(_FakeDetailRepository());
     await container.read(vodSourceRegistryProvider.future);
@@ -616,6 +658,10 @@ void main() {
     await _pumpDetailPage(tester, container);
     await tester.pump();
     await tester.pump();
+    await _scrollDetailToBottom(tester);
+    await tester.ensureVisible(find.text('播放偏好'));
+    await tester.tap(find.text('播放偏好'));
+    await tester.pumpAndSettle();
     expect(find.byKey(const ValueKey('skip-intro-button')), findsOneWidget);
     expect(find.byKey(const ValueKey('skip-outro-button')), findsOneWidget);
     await tester.ensureVisible(find.byKey(const ValueKey('skip-intro-button')));
@@ -664,6 +710,8 @@ void main() {
       await _pumpDetailPage(tester, container);
       await tester.pumpAndSettle();
       await tester.ensureVisible(find.text('查找其他来源'));
+      await tester.pumpAndSettle();
+      expect(find.text('查找其他来源').hitTestable(), findsOneWidget);
       final shortcutCount = find
           .descendant(
             of: find.byType(DetailSourceSection),
@@ -994,7 +1042,9 @@ void main() {
     await _pumpDetailPage(tester, container);
     await tester.pump();
     expect(tester.takeException(), isNull);
-    await _scrollDetailToBottom(tester);
+    await tester.ensureVisible(find.text('全部'));
+    await tester.tap(find.text('全部'));
+    await tester.pumpAndSettle();
 
     List<String> episodeNames() {
       final container = find.byType(EpisodeGrid);
@@ -1027,7 +1077,9 @@ void main() {
     await tester.pump();
     expect(tester.takeException(), isNull);
 
-    await _scrollDetailToBottom(tester);
+    await tester.ensureVisible(find.text('全部'));
+    await tester.tap(find.text('全部'));
+    await tester.pumpAndSettle();
     await tester.ensureVisible(find.text('第 1–100 集'));
     await tester.pumpAndSettle();
     expect(find.text('第 101–200 集'), findsOneWidget);
@@ -1061,7 +1113,9 @@ void main() {
     await tester.pump();
     expect(tester.takeException(), isNull);
 
-    await _scrollDetailToBottom(tester);
+    await tester.ensureVisible(find.text('全部'));
+    await tester.tap(find.text('全部'));
+    await tester.pumpAndSettle();
     await tester.ensureVisible(find.text('倒序'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('倒序'));
@@ -1240,7 +1294,9 @@ void main() {
       );
       expect(find.byType(PlayerPage), findsNothing);
       expect(find.text('播放 第120集'), findsOneWidget);
-      await _scrollDetailToBottom(tester);
+      await tester.ensureVisible(find.text('全部'));
+      await tester.tap(find.text('全部'));
+      await tester.pumpAndSettle();
       expect(find.text('第 101–200 集', skipOffstage: false), findsOneWidget);
       expect(find.text('第120集', skipOffstage: false), findsOneWidget);
       expect(find.text('第1集', skipOffstage: false), findsNothing);

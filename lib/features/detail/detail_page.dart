@@ -12,6 +12,8 @@ import '../../data/playback/trace/playback_startup_trace.dart';
 import '../../data/playback/trace/playback_trace_stage.dart';
 import '../../data/video_repository.dart';
 import '../../data/library_repository.dart';
+import '../../data/history_repository.dart';
+import '../../domain/watch_record.dart';
 import '../../data/vod_source/vod_source_registry.dart';
 import '../../domain/video.dart';
 import '../../domain/player_exit_result.dart';
@@ -115,8 +117,17 @@ class _VideoDetailPageState extends ConsumerState<VideoDetailPage> {
           .fetchDetail(source, sc!.activeVideo.ref);
       if (!mounted) return;
       final merged = _withListMetadata(widget.video, v);
+      final history = await ref
+          .read(watchHistoryProvider.future)
+          .catchError((Object _) => <WatchRecord>[]);
+      if (!mounted) return;
+      final saved = _savedEpisode(merged, history);
       setState(() {
         detail = merged;
+        selected = saved?.index ?? 0;
+        _expandedEpsGroups
+          ..clear()
+          ..add(selected ~/ DetailEpisodesSection.groupSize);
       });
       sc!.markActiveLoaded(merged);
       unawaited(
@@ -151,6 +162,55 @@ class _VideoDetailPageState extends ConsumerState<VideoDetailPage> {
           ? listed.description
           : fetched.description,
     );
+  }
+
+  ({int index, WatchRecord record})? _savedEpisode(
+    Video video,
+    List<WatchRecord> history,
+  ) {
+    final record = history
+        .where((item) => item.video.globalId == video.globalId)
+        .firstOrNull;
+    if (record == null || record.completed || record.positionMs <= 0) {
+      return null;
+    }
+    final line = preferredPlaybackLine(video);
+    if (record.playbackLineIdentity.isNotEmpty &&
+        record.playbackLineIdentity != line?.identity) {
+      return null;
+    }
+    final episode = playbackEpisodeFor(
+      video,
+      Episode(
+        id: record.episodeId,
+        identity: record.episodeIdentity,
+        name: record.episodeName,
+        url: '',
+      ),
+    );
+    if (episode == null) return null;
+    final index = indexOfEpisode(video.episodes, episode);
+    return index == null ? null : (index: index, record: record);
+  }
+
+  Duration _resumePositionFor(
+    Video video,
+    Episode episode,
+    PlaybackSelection? selection,
+  ) {
+    final saved = _savedEpisode(
+      video,
+      ref.read(watchHistoryProvider).value ?? [],
+    );
+    if (saved == null ||
+        indexOfEpisode(video.episodes, episode) != saved.index ||
+        (selection != null &&
+            saved.record.playbackLineIdentity.isNotEmpty &&
+            saved.record.playbackLineIdentity !=
+                selection.playbackLineIdentity)) {
+      return Duration.zero;
+    }
+    return Duration(milliseconds: saved.record.positionMs);
   }
 
   Future<void> _play({int? episodeIndex}) async {
@@ -190,12 +250,18 @@ class _VideoDetailPageState extends ConsumerState<VideoDetailPage> {
       if (cachedSelection != null) {
         if (!mounted) return;
         _finishPlaybackPreparation();
+        final resume = _resumePositionFor(
+          active,
+          cachedSelection.episode,
+          cachedSelection,
+        );
         final played = await Navigator.of(context).push<PlayerExitResult>(
           MaterialPageRoute(
             builder: (_) => PlayerPage(
               video: sc!.activeVideo,
               episode: cachedSelection.episode,
               selection: cachedSelection,
+              resumePosition: resume,
               startupTrace: startupTrace,
             ),
           ),
@@ -229,6 +295,7 @@ class _VideoDetailPageState extends ConsumerState<VideoDetailPage> {
       }
       final selection = selectionFor(fresh, ep);
       if (!mounted) return;
+      final resume = _resumePositionFor(fresh, ep, selection);
       setState(() => detail = fresh);
       _finishPlaybackPreparation();
       final played = await Navigator.of(context).push<PlayerExitResult>(
@@ -237,6 +304,7 @@ class _VideoDetailPageState extends ConsumerState<VideoDetailPage> {
             video: fresh,
             episode: ep,
             selection: selection,
+            resumePosition: resume,
             startupTrace: startupTrace,
           ),
         ),
@@ -501,19 +569,21 @@ class _VideoDetailPageState extends ConsumerState<VideoDetailPage> {
       _layout.pagePadding,
       32,
     ),
-    // section 间距统一为 24/28，模块内部 4/8/12（8pt 体系）。
     children: [
       _header(v),
       SizedBox(height: 24),
       _actionRow(v),
-      SizedBox(height: 28),
+      const SizedBox(height: 16),
+      if (v.episodes.length > 1) _eps(v) else _desc(v),
+      const SizedBox(height: 20),
       _sourceSection(),
-      SizedBox(height: 28),
-      _desc(v),
-      SizedBox(height: 20),
-      SkipSettingsBlock(videoGlobalId: v.globalId),
-      SizedBox(height: 16),
-      _eps(v),
+      if (v.episodes.length > 1) ...[
+        const SizedBox(height: 20),
+        _desc(v),
+      ] else if (v.episodes.isEmpty)
+        _eps(v),
+      const SizedBox(height: 16),
+      SkipSettingsBlock(videoGlobalId: v.globalId, collapsible: true),
     ],
   );
 
@@ -588,6 +658,8 @@ class _VideoDetailPageState extends ConsumerState<VideoDetailPage> {
             children: [
               Text(
                 v.title,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
                 style: TextStyle(
                   fontSize: _layout.titleSize,
                   height: 1.35,
@@ -618,23 +690,27 @@ class _VideoDetailPageState extends ConsumerState<VideoDetailPage> {
     );
   }
 
-  Widget _playBtn(Video v) => SizedBox(
-    height: 48,
-    child: FilledButton.icon(
-      key: const ValueKey('detail-play-button'),
-      focusNode: _playFocusNode,
-      onPressed: v.episodes.isEmpty || resolving ? null : _play,
-      icon: resolving
-          ? SizedBox.square(
-              dimension: 18,
-              child: CircularProgressIndicator(strokeWidth: 2),
-            )
-          : Icon(Icons.play_arrow),
-      label: Text(
-        v.episodes.isEmpty ? '暂无可播放剧集' : '播放 ${v.episodes[selected].name}',
+  Widget _playBtn(Video v) {
+    final saved = _savedEpisode(v, ref.watch(watchHistoryProvider).value ?? []);
+    final verb = saved?.index == selected ? '继续播放' : '播放';
+    return SizedBox(
+      height: 48,
+      child: FilledButton.icon(
+        key: const ValueKey('detail-play-button'),
+        focusNode: _playFocusNode,
+        onPressed: v.episodes.isEmpty || resolving ? null : _play,
+        icon: resolving
+            ? SizedBox.square(
+                dimension: 18,
+                child: CircularProgressIndicator(strokeWidth: 2),
+              )
+            : Icon(Icons.play_arrow),
+        label: Text(
+          v.episodes.isEmpty ? '暂无可播放剧集' : '$verb ${v.episodes[selected].name}',
+        ),
       ),
-    ),
-  );
+    );
+  }
 
   Widget _downloadButtonIcon() => downloadResolving
       ? const SizedBox.square(

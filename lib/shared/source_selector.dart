@@ -293,7 +293,7 @@ class _SourcePanelState extends ConsumerState<SourcePanel> {
               : null,
         ),
         onPressed: _toggleMode,
-        child: Text(_managing ? '完成' : '管理'),
+        child: Text(_managing ? '完成' : '管理来源'),
       ),
     ];
     return Padding(
@@ -582,13 +582,6 @@ class _SourcePanelState extends ConsumerState<SourcePanel> {
                   ),
               ],
             ),
-        if (!_managing)
-          SliverToBoxAdapter(
-            child: TextButton(
-              onPressed: _manageMore,
-              child: const Text('管理更多来源'),
-            ),
-          ),
         if (showMissing) SliverToBoxAdapter(child: _missingSettings(settings)),
       ],
     );
@@ -644,7 +637,9 @@ class _SourcePanelState extends ConsumerState<SourcePanel> {
                     ),
                   ),
                   IconButton(
-                    tooltip: busy ? '正在检测$label' : '检测$label',
+                    tooltip: busy
+                        ? '正在检测$label'
+                        : '检测$label（${items.length} 个来源）',
                     color: colors.accentForeground,
                     onPressed: busy
                         ? null
@@ -742,7 +737,19 @@ class _SourcePanelState extends ConsumerState<SourcePanel> {
 
   Widget? _probeStatus(VodSource source) {
     final status = _probe.status(source.id);
-    if (status == null) return null;
+    if (status == null) {
+      final list = ref
+          .read(sourceHealthServiceProvider)
+          .stateFor(source, SourceCapability.list);
+      if (list.status != SourceHealthStatus.healthy ||
+          list.lastResult == null) {
+        return null;
+      }
+      return Text(
+        '最近列表响应 ${list.lastResult!.latencyMs} ms',
+        style: TextStyle(fontSize: 12, color: context.appColors.secondary),
+      );
+    }
     final label = switch (status) {
       QuickProbeStatus.waiting => '待检测',
       QuickProbeStatus.checking => '检测中',
@@ -973,12 +980,10 @@ class SourceIndicatorButton extends ConsumerWidget {
     this.overrideSelectedId,
     this.style,
     this.compact = false,
-    this.nameCharacterLimit,
   });
   final String? overrideSelectedId;
   final ButtonStyle? style;
   final bool compact;
-  final int? nameCharacterLimit;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -1006,7 +1011,6 @@ class SourceIndicatorButton extends ConsumerWidget {
                   )
                 : SourceNameText(
                     source: source,
-                    maxCharacters: nameCharacterLimit,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: labelStyle,
