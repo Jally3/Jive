@@ -171,22 +171,9 @@ class _QuickActions extends ConsumerWidget {
     ];
     return ConstrainedBox(
       constraints: const BoxConstraints(maxWidth: 720),
-      child: LayoutBuilder(
-        builder: (context, constraints) {
-          final cellWidth = (constraints.maxWidth - 20) / 3;
-          final titleWidth = MediaQuery.textScalerOf(context).scale(14) * 4;
-          if (cellWidth < titleWidth + 46) {
-            return Column(
-              spacing: 4,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: cards,
-            );
-          }
-          return Row(
-            spacing: 10,
-            children: [for (final card in cards) Expanded(child: card)],
-          );
-        },
+      child: Row(
+        spacing: 10,
+        children: [for (final card in cards) Expanded(child: card)],
       ),
     );
   }

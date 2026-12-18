@@ -53,7 +53,7 @@ lib/domain/
 ├── home_discovery.dart                # 豆瓣发现 bundle、来源时间与本地可见投影（36h 旧数据、7d 隐藏）
 ├── tmdb_catalog.dart                  # TMDB Catalog 模型：条目、媒体类型、五种筛选范围与快照解析
 ├── video_search_target.dart           # 跨源搜索目标：脱离 VideoRef 统一承载标题/别名/年份/媒体类型/季数
-├── search_identity.dart               # 搜索与跨源匹配共用的片名季号解析，以及搜索结果的去重身份
+├── search_identity.dart               # 片名季号解析、搜索结果去重及自动换源的同片与版本校验
 ├── vod_source.dart                    # VOD 源模型 VodSource：JSON 解析、HTTPS 与启用状态校验
 ├── vod_source_customization.dart      # 来源个人设置：显示名/标签/备注、互斥的置顶与置底序列及版本化 JSON 容错
 ├── library.dart                       # 统一内容库记录 FavoriteRecord：收藏/追更状态、剧集版本、未读更新与兼容解析
@@ -212,6 +212,7 @@ lib/data/download/
 ├── download_permit_pool.dart          # 分片并发许可池 DownloadPermitPool：限制同时抓取的网络分片数
 ├── download_task_store.dart           # 下载任务索引轻量读取：在缓存清理前恢复旧版离线条目保护集
 ├── download_task_manager.dart         # 显式下载引擎 DownloadTaskManager：任务持久化、清单版本切换/删除时回收旧下载、网络闸门、暂停/恢复/断点续与进度发布
+├── download_resume.dart               # 恢复时验证原清单、匹配换签资源、比对 AES 密钥并保存最新下载地址
 ├── download_providers.dart            # 下载装配 downloadManagerProvider：本地初始化不等待来源；在线回解析时读取来源，联动网络准入
 └── platform_disk_space.dart           # 磁盘空间通道 PlatformDiskSpaceProvider：MethodChannel(jive/cache) 读容量/可用空间
 ```
@@ -263,7 +264,7 @@ lib/features/
 ├── detail/
 │   ├── detail_page.dart               # 详情页壳 VideoDetailPage：详情加载/播放、追更收藏装配、固定选集快照创建下载与响应式动作行
 │   ├── detail_layout.dart             # 详情页宽屏布局指标 DetailPageLayout：断点、封面宽度、内容与主按钮宽度上限
-│   ├── detail_source_controller.dart  # 详情页切源协调器：单击匹配/校验、最后意图优先、三源并发检测与逐源进度
+│   ├── detail_source_controller.dart  # 手动切源协调、并发检测与逐源进度，播放器自动换源的唯一同片检索及详情复核
 │   ├── detail_more_sources_sheet.dart # 「全部来源」底栏：逐行状态、检测后非资源结果实时置底、触摸/滚动/切源延后与可见行锚点
 │   ├── detail_source_order.dart       # 局部来源排序：当前源顶部、正常源个人顺序、非资源结果按确认顺序追加
 │   └── widgets/
@@ -285,7 +286,8 @@ lib/features/
 │   ├── parts/player_seek.dart               # 拖动快进状态机 mixin：seek 开始/预览/提交/取消、绝对位置跳转与时长记忆
 │   ├── parts/player_skip_actions.dart       # 当前点标记、独立设置/片头撤销、五秒片尾事务、后台恢复与会话回看屏蔽
 │   ├── parts/player_source_health.dart      # 在线播放推进、故障采集及上次观看来源确认，隔离离线缓存和搜索健康
-│   ├── parts/player_source_switch.dart      # 在线失败手动换源事务：同集准备/起播确认、取消恢复、来源策略订阅与进度锚点
+│   ├── parts/player_source_switch.dart      # 自动及手动换源共用同集准备、起播确认、取消恢复、来源策略订阅与进度锚点
+│   ├── parts/player_auto_recovery.dart      # 在线播放最终失败后的候选排序、限时并发查找、顺序试播、停止与手动接管
 │   ├── source_switch_episode.dart           # 跨源同集匹配三态（找到/缺失/不明确）与五秒回退，禁止按源内 ID/位置匹配
 │   ├── playback_seek_clock.dart       # 拖动/seek 稳定时钟：记住可播时长、冻结尺子、判断 native 落点是否被断点吸附
 │   └── widgets/
@@ -359,6 +361,8 @@ test/
 ```
 
 新增启动回归测试：`test/data/download/download_providers_test.dart` 验证来源服务未就绪时仍能加载本地任务与已保存的离线播放选择。
+
+`test/data/download/download_resume_test.dart` 覆盖换签后重启、连续过期、错误页拦截、密钥轮换和并发下载次序。
 
 续播回归测试：`test/features/watch_history/resume_watch_test.dart` 覆盖剧集重排、名称/身份匹配、失效拒绝、历史线路保留及完播续集。
 

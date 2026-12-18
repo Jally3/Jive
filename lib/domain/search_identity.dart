@@ -177,10 +177,7 @@ SearchTitleIdentity parseSearchTitle(String value) {
   );
 }
 
-/// Session-only exact identity. A null result keeps the source item separate.
-String? searchIdentity(Video video) {
-  final year = video.year.trim();
-  if (!RegExp(r'^\d{4}$').hasMatch(year)) return null;
+String? _contentType(Video video) {
   final category = video.category.trim();
   String? type;
   if (RegExp('动漫|动画|番剧').hasMatch(category)) {
@@ -196,8 +193,12 @@ String? searchIdentity(Video video) {
   ).hasMatch(category)) {
     type = 'movie';
   }
-  if (type == null) return null;
+  return type;
+}
 
+({SearchTitleIdentity title, List<String> qualifiers})? _identityParts(
+  Video video,
+) {
   final title = parseSearchTitle(video.title);
   if (title.baseTitle.isEmpty) return null;
   final seasons = <int>{};
@@ -218,6 +219,38 @@ String? searchIdentity(Video video) {
     ).allMatches(metadata).map((match) => match.group(0)!),
     for (final season in seasons) 'season:$season',
   }.toList()..sort();
+  return (title: title, qualifiers: qualifiers);
+}
+
+/// A recovery candidate must agree on season and edition even when one
+/// catalogue omits year or category. Never infer the latest variety season.
+bool sameRecoveryVideo(Video original, Video candidate) {
+  final a = _identityParts(original);
+  final b = _identityParts(candidate);
+  if (a == null ||
+      b == null ||
+      a.title.baseTitle != b.title.baseTitle ||
+      a.title.seasonNumber != b.title.seasonNumber ||
+      a.qualifiers.join('|') != b.qualifiers.join('|')) {
+    return false;
+  }
+  final year = RegExp(r'(?:19|20)\d{2}');
+  final y1 = year.firstMatch(original.year)?.group(0);
+  final y2 = year.firstMatch(candidate.year)?.group(0);
+  final t1 = _contentType(original);
+  final t2 = _contentType(candidate);
+  return (y1 == null || y2 == null || y1 == y2) &&
+      (t1 == null || t2 == null || t1 == t2);
+}
+
+/// Session-only exact identity. A null result keeps the source item separate.
+String? searchIdentity(Video video) {
+  final year = video.year.trim();
+  if (!RegExp(r'^\d{4}$').hasMatch(year)) return null;
+  final type = _contentType(video);
+  final parts = _identityParts(video);
+  if (type == null || parts == null) return null;
+  final (:title, :qualifiers) = parts;
   return jsonEncode([
     'search-identity-v2',
     title.baseTitle,

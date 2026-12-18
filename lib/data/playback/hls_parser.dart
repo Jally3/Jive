@@ -445,14 +445,19 @@ class HlsParser {
   /// 把 [playlist] 中的远端资源 URL 改写为带 [sessionToken] 的本地路径。
   ///
   /// 分片、EXT-X-MAP 和 AES-128 密钥都会登记为可代理资源。
-  HlsProxyPlan buildProxyPlan(HlsMediaPlaylist playlist, String sessionToken) {
+  /// 下载续传可通过 [identify] 将换签后的地址映射到已验证的旧资源 ID。
+  HlsProxyPlan buildProxyPlan(
+    HlsMediaPlaylist playlist,
+    String sessionToken, {
+    String Function(Uri) identify = resourceId,
+  }) {
     final resources = <String, Uri>{};
     final extByResourceId = <String, String>{};
     final rewritten = StringBuffer();
     String? mapResourceId;
 
     String register(Uri uri, {String? forceExt}) {
-      final id = resourceId(uri);
+      final id = identify(uri);
       resources[id] = uri;
       extByResourceId[id] = forceExt ?? extFor(uri);
       return '/play/$sessionToken/res/$id';
@@ -472,9 +477,8 @@ class HlsParser {
         final uriValue = _attr(line, 'URI');
         if (uriValue != null) {
           final mapUri = playlist.baseUri.resolve(uriValue);
-          final id = resourceId(mapUri);
-          mapResourceId = id;
           final path = register(mapUri);
+          mapResourceId = identify(mapUri);
           final replaced = line.replaceFirst('URI="$uriValue"', 'URI="$path"');
           rewritten.writeln(replaced);
         } else {

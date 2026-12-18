@@ -64,6 +64,23 @@ class PlayerErrorView extends StatelessWidget {
                 ),
               ],
             ),
+            if (onSwitchSource != null && details != null)
+              TextButton(
+                onPressed: () => showDialog<void>(
+                  context: context,
+                  builder: (dialogContext) => AlertDialog(
+                    title: const Text('播放失败详情'),
+                    content: Text('$details\n$message'),
+                    actions: [
+                      TextButton(
+                        onPressed: () => Navigator.pop(dialogContext),
+                        child: const Text('关闭'),
+                      ),
+                    ],
+                  ),
+                ),
+                child: const Text('查看原因'),
+              ),
           ],
         ),
       ),

@@ -292,13 +292,39 @@ final _backupSource = VodSource(
 
 class _SwitchRepository extends _FakeVideoRepository {
   _SwitchRepository(super.resolvedVideo);
+  final searches = <String>[];
+  final backups = <String, Video>{};
+  final searchGates = <String, Completer<void>>{};
+  Completer<void>? searchGate;
   @override
   Future<VideoPage> fetchPage(
     VodSource source, {
     int page = 1,
     int? categoryId,
     String? keyword,
-  }) async => VideoPage(items: [resolvedVideo], page: 1, pageCount: 1);
+  }) async {
+    searches.add(source.id);
+    await (searchGates[source.id] ?? searchGate)?.future;
+    return VideoPage(
+      items: [backups[source.id] ?? resolvedVideo],
+      page: 1,
+      pageCount: 1,
+    );
+  }
+
+  @override
+  Future<Video> resolvePlayback(
+    VodSource source,
+    VideoRef ref, {
+    bool forceRefresh = false,
+  }) async {
+    final result = await super.resolvePlayback(
+      source,
+      ref,
+      forceRefresh: forceRefresh,
+    );
+    return backups[source.id] ?? result;
+  }
 }
 
 Video _playableVideo(String url) {
@@ -2309,6 +2335,341 @@ void main() {
   });
 
   for (final outcome in [
+    'fourth source',
+    'fallback',
+    'third attempt',
+    'exhausted',
+    'deadline',
+    'lookup timeout',
+  ]) {
+    testWidgets(
+      'auto recovery keeps at most three lookups in flight: $outcome',
+      (tester) async {
+        final original = _playableSeries('https://old.example.com');
+        final repository = _SwitchRepository(original);
+        final sources = [
+          _testSource,
+          _backupSource.withAccess(enabled: false, search: true),
+          for (final id in ['b', 'c', 'd', 'e'])
+            VodSource(
+              id: id,
+              name: id,
+              baseUri: Uri.parse('https://$id.example.com/api'),
+              adapterType: 'mac_cms_v10',
+            ),
+        ];
+        for (final source in sources.skip(2)) {
+          if (outcome == 'fourth source' && source.id != 'e') continue;
+          final series = _playableSeries('https://${source.id}.example.com');
+          repository.backups[source.id] = Video(
+            id: '1',
+            title: original.title,
+            sourceId: source.id,
+            playbackLines: series.playbackLines,
+            episodes: series.episodes,
+          );
+        }
+        if (outcome == 'fourth source') {
+          for (final id in ['b', 'c', 'd']) {
+            repository.searchGates[id] = Completer<void>();
+          }
+        } else if (outcome == 'lookup timeout') {
+          repository.searchGate = Completer<void>();
+        }
+        videoPlatform.initializationPlan = [
+          _InitializationResult.failure,
+          if (outcome == 'deadline') ...[
+            _InitializationResult.pending,
+            _InitializationResult.pending,
+          ] else ...[
+            _InitializationResult.success,
+            _InitializationResult.success,
+          ],
+        ];
+        final container = await _pumpPlayerPage(
+          tester,
+          video: original,
+          resumePosition: const Duration(seconds: 90),
+          repository: repository,
+          registry: VodSourceRegistry(sources, const {}),
+        );
+        await _pumpUntil(tester, () => repository.searches.isNotEmpty);
+        expect(repository.searches, ['b', 'c', 'd']);
+        if (outcome == 'fourth source') {
+          repository.searchGates['c']!.completeError(StateError('unavailable'));
+          await _pumpUntil(tester, () => videoPlatform.playing[1] == true);
+          expect(repository.searches, ['b', 'c', 'd', 'e']);
+          expect(
+            videoPlatform.dataSources.last.uri,
+            'https://e.example.com/1.mp4',
+          );
+          videoPlatform.positions[1] = const Duration(seconds: 86);
+        } else if (outcome == 'lookup timeout') {
+          await tester.pump(const Duration(seconds: 6));
+          expect(repository.searches, ['b', 'c', 'd', 'e']);
+          await tester.pump(const Duration(seconds: 5));
+          repository.searchGate!.complete();
+          await tester.pump();
+          expect(repository.resolveCalls, 0);
+          expect(videoPlatform.dataSources, hasLength(1));
+        } else if (outcome == 'deadline') {
+          await _pumpUntil(tester, () => videoPlatform.dataSources.length == 2);
+          await tester.pump(const Duration(seconds: 10));
+          await _pumpUntil(tester, () => videoPlatform.dataSources.length == 3);
+          await tester.pump(const Duration(seconds: 10));
+          videoPlatform.emitInitialized(1);
+          videoPlatform.emitInitialized(2);
+          await tester.pump();
+          expect(videoPlatform.playing.values, everyElement(isFalse));
+        } else {
+          await _pumpUntil(tester, () => videoPlatform.playing[1] == true);
+          expect(videoPlatform.dataSources, hasLength(2));
+          videoPlatform.emitError(1);
+          await _pumpUntil(tester, () => videoPlatform.playing[2] == true);
+          expect(videoPlatform.seekPositions, const [
+            Duration(seconds: 85),
+            Duration(seconds: 85),
+          ]);
+          expect(
+            videoPlatform.dataSources.last.uri,
+            'https://c.example.com/1.mp4',
+          );
+          if (outcome == 'fallback') {
+            videoPlatform.positions[2] = const Duration(seconds: 86);
+          } else {
+            videoPlatform.emitError(2);
+            await _pumpUntil(tester, () => videoPlatform.playing[3] == true);
+            expect(
+              videoPlatform.dataSources.last.uri,
+              'https://d.example.com/1.mp4',
+            );
+            expect(
+              videoPlatform.seekPositions.last,
+              const Duration(seconds: 85),
+            );
+            if (outcome == 'third attempt') {
+              videoPlatform.positions[3] = const Duration(seconds: 86);
+            } else {
+              videoPlatform.emitError(3);
+              await _pumpUntil(tester, () => videoPlatform.playing[4] == true);
+              expect(
+                videoPlatform.dataSources.last.uri,
+                'https://e.example.com/1.mp4',
+              );
+              videoPlatform.emitError(4);
+            }
+          }
+        }
+        await _pumpUntil(tester, () => find.text('停止').evaluate().isEmpty);
+        final history =
+            container.read(historyRepositoryProvider) as _FakeHistoryRepository;
+        if (outcome == 'fourth source') {
+          expect(history.records.single.video.sourceId, 'e');
+          repository.searchGates['b']!.complete();
+          repository.searchGates['d']!.complete();
+          await tester.pump();
+          expect(repository.resolvedSources, ['e']);
+        } else if (outcome == 'fallback') {
+          expect(history.records.single.video.sourceId, 'c');
+        } else if (outcome == 'third attempt') {
+          expect(history.records.single.video.sourceId, 'd');
+          expect(videoPlatform.dataSources, hasLength(4));
+        } else {
+          expect(find.text('重新获取并重试'), findsOneWidget);
+          expect(history.records, isEmpty);
+        }
+        if (outcome == 'exhausted') {
+          expect(repository.searches, ['b', 'c', 'd', 'e']);
+          expect(videoPlatform.dataSources, hasLength(5));
+          expect(find.textContaining('已尝试 4 个来源'), findsOneWidget);
+        }
+        if (outcome == 'deadline') {
+          expect(videoPlatform.dataSources, hasLength(3));
+        }
+        await _unmountPlayerPage(tester);
+      },
+    );
+  }
+
+  for (final outcome in [
+    'success',
+    'stop',
+    'offline',
+    'disconnected',
+    'timeout',
+    'short',
+    'bad seek',
+    'paused',
+    'wrong season',
+    'missing',
+    'background',
+    'episode',
+  ]) {
+    testWidgets(
+      'auto recovery $outcome protects progress and source identity',
+      (tester) async {
+        final original = _playableSeries('https://old.example.com');
+        final backup = _playableSeries('https://backup.example.com');
+        final target = Video(
+          id: 'new',
+          title: outcome == 'wrong season' ? '测试剧集 第二季' : backup.title,
+          sourceId: 'backup',
+          episodes: outcome == 'missing'
+              ? backup.episodes.take(2).toList()
+              : backup.episodes,
+          playbackLines: backup.playbackLines,
+        );
+        final repository = _SwitchRepository(target);
+        tester.view.devicePixelRatio = 1;
+        tester.view.physicalSize = const Size(360, 800);
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+        final container = await _pumpPlayerPage(
+          tester,
+          video: original,
+          episode: original.episodes.last,
+          resumePosition: const Duration(seconds: 90),
+          repository: repository,
+          registry: VodSourceRegistry([_testSource, _backupSource], const {}),
+        );
+        await _pumpUntil(tester, () => videoPlatform.playing[0] == true);
+        final history =
+            container.read(historyRepositoryProvider) as _FakeHistoryRepository;
+        final health = container.read(sourceHealthServiceProvider);
+        if (outcome == 'offline') health.updateNetwork('none', offline: true);
+        if (outcome == 'short') {
+          videoPlatform.videoDuration = const Duration(seconds: 40);
+        }
+        if (outcome == 'bad seek') {
+          videoPlatform.seekLanding = (_) => Duration.zero;
+        }
+        if (outcome == 'paused') {
+          await tester.tap(find.byTooltip('暂停').hitTestable());
+          await tester.pump();
+        }
+        videoPlatform.emitError(0);
+        final suppressed = outcome == 'offline' || outcome == 'paused';
+        if (suppressed ||
+            [
+              'short',
+              'bad seek',
+              'wrong season',
+              'missing',
+            ].contains(outcome)) {
+          await _pumpUntil(
+            tester,
+            () => find.text('切换来源').evaluate().isNotEmpty,
+          );
+          expect(repository.searches, suppressed ? <String>[] : ['backup']);
+          expect(videoPlatform.playing[1], isNot(true));
+        } else {
+          await _pumpUntil(tester, () => videoPlatform.playing[1] == true);
+          expect(find.text('停止'), findsOneWidget);
+          expect(find.text('手动选源'), findsOneWidget);
+          expect(find.text('切换来源'), findsNothing);
+          expect(videoPlatform.seekPositions.last, const Duration(seconds: 85));
+          expect(
+            history.records.any((r) => r.video.sourceId == 'backup'),
+            isFalse,
+          );
+          switch (outcome) {
+            case 'success':
+              videoPlatform.positions[1] = const Duration(seconds: 86);
+              await _pumpUntil(
+                tester,
+                () => find.text('停止').evaluate().isEmpty,
+              );
+              expect(history.records.last.video.sourceId, 'backup');
+              expect(history.records.last.episodeName, '第3集');
+              await _advancePlayback(
+                tester,
+                videoPlatform,
+                playerId: 1,
+                seconds: 6,
+              );
+              expect(
+                (await SharedPreferences.getInstance()).getString(
+                  RecentPlaybackSource.key,
+                ),
+                isNull,
+              );
+              videoPlatform.emitError(1);
+              await _pumpUntil(
+                tester,
+                () => find.text('切换来源').evaluate().isNotEmpty,
+              );
+              expect(repository.searches, ['backup']);
+            case 'stop':
+              await tester.tap(find.text('停止'));
+            case 'disconnected':
+              health.updateNetwork('none', offline: true);
+            case 'timeout':
+              await tester.pump(const Duration(seconds: 9));
+            case 'background':
+              WidgetsBinding.instance.handleAppLifecycleStateChanged(
+                AppLifecycleState.paused,
+              );
+              await tester.pump();
+              WidgetsBinding.instance.handleAppLifecycleStateChanged(
+                AppLifecycleState.resumed,
+              );
+            case 'episode':
+              await tester.tap(find.widgetWithText(ChoiceChip, '第2集'));
+              await _pumpUntil(tester, () => videoPlatform.playing[2] == true);
+              expect(
+                videoPlatform.dataSources.last.uri,
+                'https://old.example.com/2.mp4',
+              );
+          }
+        }
+        await tester.pump();
+        if (outcome != 'success') {
+          expect(
+            history.records.any((r) => r.video.sourceId == 'backup'),
+            isFalse,
+          );
+          expect(
+            tester
+                .widget<PlayerInfoPanel>(find.byType(PlayerInfoPanel))
+                .video
+                .sourceId,
+            original.sourceId,
+          );
+          if (outcome != 'episode') expect(find.text('切换来源'), findsOneWidget);
+          if (outcome == 'timeout') {
+            expect(history.records.last.positionMs, 90000);
+            await tester.ensureVisible(find.text('查看原因'));
+            await tester.tap(find.text('查看原因'));
+            await tester.pumpAndSettle();
+            expect(find.textContaining('播放已中断'), findsOneWidget);
+            await tester.tap(
+              find.descendant(
+                of: find.byType(AlertDialog),
+                matching: find.text('关闭'),
+              ),
+            );
+            await tester.pumpAndSettle();
+            expect(find.byType(AlertDialog), findsNothing);
+          }
+          if (outcome == 'stop') {
+            await tester.tap(find.widgetWithText(ChoiceChip, '第2集'));
+            await _pumpUntil(tester, () => videoPlatform.playing[2] == true);
+            videoPlatform.emitError(2);
+            await _pumpUntil(tester, () => videoPlatform.playing[3] == true);
+            expect(
+              videoPlatform.dataSources.last.uri,
+              'https://backup.example.com/2.mp4',
+            );
+            expect(videoPlatform.positions[3], Duration.zero);
+          }
+        }
+        expect(tester.takeException(), isNull);
+        await _unmountPlayerPage(tester);
+      },
+    );
+  }
+
+  for (final outcome in [
     'success',
     'missing',
     'failure',
@@ -2336,7 +2697,8 @@ void main() {
           episodes: backup.episodes,
           playbackLines: backup.playbackLines,
         );
-        final repository = _SwitchRepository(target);
+        final repository = _SwitchRepository(target)
+          ..searchGate = Completer<void>();
         final container = await _pumpPlayerPage(
           tester,
           video: old,
@@ -2351,16 +2713,13 @@ void main() {
               find.byKey(const ValueKey('fake-video-0')).evaluate().isNotEmpty,
         );
         videoPlatform.emitError(0);
-        await _pumpUntil(
-          tester,
-          () => find.text('重新获取并重试').evaluate().isNotEmpty,
-        );
-        expect(find.text('切换来源'), findsOneWidget);
+        await _pumpUntil(tester, () => find.text('手动选源').evaluate().isNotEmpty);
         await container.read(skipPolicyProvider(target.globalId).future);
         await container
             .read(skipPolicyProvider(target.globalId).notifier)
             .setIntroSeconds(12);
-        await tester.tap(find.text('切换来源'));
+        await tester.tap(find.text('手动选源'));
+        repository.searchGate!.complete();
         await tester.pumpAndSettle();
         if (outcome == 'failure') {
           videoPlatform.initializationPlan = [_InitializationResult.failure];
@@ -2560,20 +2919,10 @@ void main() {
       );
       videoPlatform.initializationPlan = [_InitializationResult.failure];
       await tester.tap(find.widgetWithText(ChoiceChip, '第2集'));
-      await _pumpUntil(
-        tester,
-        () => find.text('重新获取并重试').evaluate().isNotEmpty,
-      );
-      await tester.tap(find.text('切换来源'));
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('备用源'));
       await _pumpUntil(tester, () => videoPlatform.playing[2] == true);
       await tester.pump(const Duration(milliseconds: 100));
       videoPlatform.positions[2] = const Duration(seconds: 86);
-      await _pumpUntil(
-        tester,
-        () => find.byType(DetailMoreSourcesSheet).evaluate().isEmpty,
-      );
+      await _pumpUntil(tester, () => find.text('停止').evaluate().isEmpty);
       expect(
         tester
             .widget<PlayerInfoPanel>(find.byType(PlayerInfoPanel))

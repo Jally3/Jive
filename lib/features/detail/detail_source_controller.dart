@@ -4,6 +4,7 @@ import '../../data/content/cross_source_search_service.dart';
 import '../../data/video_repository.dart';
 import '../../data/vod_source/vod_source_registry.dart';
 import '../../domain/video.dart';
+import '../../domain/search_identity.dart';
 import '../../domain/source_switch_failure.dart';
 import '../../domain/video_search_target.dart';
 import '../../domain/vod_source.dart';
@@ -225,6 +226,76 @@ class DetailSourceController extends ChangeNotifier {
     );
   }
 
+  Future<Video> _resolve(VodSource source, Video candidate) {
+    final ref = candidate.ref;
+    return _resolutions.putIfAbsent(
+      ref.globalId,
+      () => repository.resolvePlayback(source, ref).whenComplete(() {
+        _resolutions.remove(ref.globalId);
+      }),
+    );
+  }
+
+  /// Automatic recovery cannot use the manual picker's season fallback.
+  /// Keep confirmed search hits available if the user takes over.
+  Future<Video?> recoveryCandidate(
+    VodSource source, {
+    required bool Function() current,
+    required Future<void> abort,
+  }) async {
+    final original = activeVideo;
+    bool valid() =>
+        !_disposed &&
+        current() &&
+        activeVideo == original &&
+        _lookupSource(source.id)?.enabled == true;
+    bool matches(Video v) =>
+        v.sourceId == source.id && sameRecoveryVideo(original, v);
+    if (!valid() || original.title.trim().isEmpty) return null;
+    final state = stateFor(source.id);
+    Video? hit = state?.detail;
+    if (hit == null &&
+        state?.status == DetailSourceStatus.hasResource &&
+        state!.candidates.length == 1) {
+      hit = state.candidates.single;
+    }
+    if (hit == null || !matches(hit)) {
+      final keyword = original.title.trim();
+      final page = await switch (repository) {
+        HealthAwareVideoRepository repo => repo.fetchPageWithHealth(
+          source,
+          keyword: keyword,
+          automatic: true,
+          abortTrigger: abort,
+        ),
+        CancellableVideoRepository repo => repo.fetchPageCancellable(
+          source,
+          keyword: keyword,
+          abortTrigger: abort,
+        ),
+        _ => repository.fetchPage(source, keyword: keyword),
+      };
+      if (!valid()) return null;
+      final hits = {
+        for (final item in page.items.where(matches)) item.globalId: item,
+      };
+      if (hits.length != 1) return null;
+      final match = hits.values.single;
+      hit = match;
+      _updateState(
+        source.id,
+        (s) => s.copyWith(
+          status: DetailSourceStatus.hasResource,
+          candidates: [match],
+          clearDetail: true,
+        ),
+      );
+    }
+    if (!valid()) return null;
+    final detail = await _resolve(source, hit);
+    return valid() && detail.ref == hit.ref && matches(detail) ? detail : null;
+  }
+
   /// Same source shares the operation; a different source supersedes it.
   Future<bool> switchSource(String sourceId, {Video? candidate}) {
     if (_disposed) return Future.value(false);
@@ -283,13 +354,7 @@ class DetailSourceController extends ChangeNotifier {
       }
       switchMessage.value = '正在校验播放信息…';
       // Repository validates playable URLs and owns detail cache validity.
-      final playbackRef = candidate.ref;
-      final detail = await _resolutions.putIfAbsent(
-        playbackRef.globalId,
-        () => repository.resolvePlayback(source, playbackRef).whenComplete(() {
-          _resolutions.remove(playbackRef.globalId);
-        }),
-      );
+      final detail = await _resolve(source, candidate);
       if (!current() || _lookupSource(source.id)?.enabled != true) return false;
       await prepareSwitch?.call(detail);
       if (!current() || _lookupSource(source.id)?.enabled != true) return false;

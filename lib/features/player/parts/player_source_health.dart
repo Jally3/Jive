@@ -20,6 +20,7 @@ mixin PlayerSourceHealth on PlayerStateBase {
     _playbackHealthOperation = _sourceHealthService.beginOperation(
       source,
       SourceCapability.playback,
+      automatic: _recovery != null,
     );
   }
 

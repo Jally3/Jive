@@ -136,9 +136,14 @@ void main() {
     expect(find.text('预加载'), findsNothing);
   });
 
-  for (final (width, textScale) in [(360.0, 1.0), (360.0, 1.5), (430.0, 1.5)]) {
+  for (final (width, textScale) in [
+    (320.0, 1.5),
+    (360.0, 1.0),
+    (360.0, 1.5),
+    (430.0, 1.5),
+  ]) {
     testWidgets(
-      'profile quick actions adapt to width $width and scale $textScale',
+      'profile quick actions share one row at width $width and scale $textScale',
       (tester) async {
         tester.view.devicePixelRatio = 1;
         tester.view.physicalSize = Size(width, 800);
@@ -167,17 +172,10 @@ void main() {
         final download = tester.getTopLeft(find.text('离线下载'));
         final source = tester.getTopLeft(find.text('播放源'));
         final settings = tester.getTopLeft(find.text('设置'));
-        if (textScale == 1) {
-          expect(source.dy, download.dy);
-          expect(settings.dy, download.dy);
-          expect(source.dx, greaterThan(download.dx));
-          expect(settings.dx, greaterThan(source.dx));
-        } else {
-          expect(source.dy, greaterThan(download.dy));
-          expect(settings.dy, greaterThan(source.dy));
-          expect(source.dx, download.dx);
-          expect(settings.dx, source.dx);
-        }
+        expect(source.dy, download.dy);
+        expect(settings.dy, download.dy);
+        expect(source.dx, greaterThan(download.dx));
+        expect(settings.dx, greaterThan(source.dx));
         expect(tester.takeException(), isNull);
       },
     );

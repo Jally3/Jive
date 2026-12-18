@@ -109,6 +109,7 @@ mixin PlayerControlsState on PlayerStateBase {
   /// - 返回：控制条显示时先收起，否则走与 PopScope 一致的退出逻辑；
   /// - 菜单键：打开选集菜单（单集没有选集入口时打开倍速菜单）。
   KeyEventResult _handleRemoteKeyEvent(FocusNode node, KeyEvent event) {
+    if (_recovery != null) return KeyEventResult.ignored;
     if (!_isTv || event is! KeyDownEvent) return KeyEventResult.ignored;
     final key = event.logicalKey;
     // 返回/菜单/上下不依赖焦点位置：焦点在控制条按钮上时同样生效。

@@ -160,6 +160,17 @@ final _appOverrides = [
   ),
 ];
 
+class _LifecycleDownloads extends Fake implements DownloadTaskManager {
+  int pauses = 0;
+  int resumes = 0;
+
+  @override
+  Future<void> pauseForBackground() async => pauses++;
+
+  @override
+  Future<void> resumeFromForeground() async => resumes++;
+}
+
 Future<void> _pumpReadyApp(
   WidgetTester tester,
   ProviderContainer container,
@@ -174,6 +185,30 @@ Future<void> _pumpReadyApp(
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   setUp(() => SharedPreferences.setMockInitialValues({}));
+
+  testWidgets('downloads continue through transient focus loss', (
+    tester,
+  ) async {
+    final downloads = _LifecycleDownloads();
+    final container = ProviderContainer(
+      overrides: [
+        ..._testOverrides,
+        downloadManagerProvider.overrideWith((_) async => downloads),
+      ],
+    );
+    addTearDown(container.dispose);
+    await container.read(downloadManagerProvider.future);
+    await _pumpReadyApp(tester, container);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    expect(downloads.pauses, 0);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+    expect(downloads.pauses, 1);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    expect(downloads.resumes, 1);
+  });
 
   testWidgets('bottom navigation adapts sizing and opacity by device and tab', (
     tester,

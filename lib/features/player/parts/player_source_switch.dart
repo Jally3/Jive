@@ -6,11 +6,13 @@ class _SourceSwitchSnapshot {
     this.selection,
     this.position,
     this.error,
+    this.compatibilityCandidate,
   );
   final Episode episode;
   final PlaybackSelection? selection;
   final Duration position;
   final String error;
+  final bool compatibilityCandidate;
 }
 
 /// Prepare a different source without publishing its identity/history until it starts.
@@ -46,21 +48,25 @@ mixin PlayerSourceSwitch on PlayerStateBase {
     });
   }
 
+  DetailSourceController _sourcesFor(VodSourceRegistry registry) =>
+      _sourceController ??= DetailSourceController(
+        repository: ref.read(videoRepositoryProvider),
+        registry: registry,
+        currentRegistry: () =>
+            ref.read(vodSourceRegistryProvider).value ?? registry,
+        initialVideo: _activeVideo,
+        prepareSwitch: _prepareSourceSwitch,
+      )..markActiveLoaded(_activeVideo);
+
   Future<void> _showSourceSheet() async {
     if (widget.offlineOnly) return;
+    _stopRecovery();
     final registry = ref.read(vodSourceRegistryProvider).value;
     if (registry == null) {
       showAppToast(context, '来源列表尚未加载，请稍后重试');
       return;
     }
-    final sources = _sourceController ??= DetailSourceController(
-      repository: ref.read(videoRepositoryProvider),
-      registry: registry,
-      currentRegistry: () =>
-          ref.read(vodSourceRegistryProvider).value ?? registry,
-      initialVideo: _activeVideo,
-      prepareSwitch: _prepareSourceSwitch,
-    )..markActiveLoaded(_activeVideo);
+    final sources = _sourcesFor(registry);
     await showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
@@ -89,7 +95,10 @@ mixin PlayerSourceSwitch on PlayerStateBase {
     _cancelSourceAttempt(true);
   }
 
-  Future<void> _prepareSourceSwitch(Video candidate) async {
+  Future<void> _prepareSourceSwitch(
+    Video candidate, {
+    VodSource? automaticSource,
+  }) async {
     final intent = _sourceSwitchIntent;
     bool current() => mounted && intent == _sourceSwitchIntent;
     final priorEpisode = episode;
@@ -120,6 +129,7 @@ mixin PlayerSourceSwitch on PlayerStateBase {
       _selection,
       originalPosition,
       errorMessage,
+      _compatibilityCandidate,
     );
     final detached = _detachPlayback();
     unawaited(_disposeDetachedPlayback(detached));
@@ -139,19 +149,38 @@ mixin PlayerSourceSwitch on PlayerStateBase {
         throw const VideoDataException('目标来源播放失败，请尝试其他来源');
       }
       _sourceStartPosition = next.value.position;
+      final resumePoint = _sourcePosition;
       _sourceController!.switchMessage.value = '正在确认${priorEpisode.name}起播…';
       final started = await ready.future.timeout(
         const Duration(seconds: 8),
         onTimeout: () => false,
       );
       if (!current()) throw const VideoDataException('已取消切换');
-      if (!started || failed || !_isAppForeground) {
+      if (!started ||
+          failed ||
+          !_isAppForeground ||
+          next.value.hasError ||
+          next.value.isCompleted) {
         if (_isAppForeground && !failed) _finishPlaybackHealth(failed: true);
         throw const VideoDataException('目标来源播放失败或起播超时，请尝试其他来源');
       }
+      final source = ref
+          .read(vodSourceRegistryProvider)
+          .value
+          ?.findById(candidate.sourceId);
+      if (source == null ||
+          !source.enabled ||
+          (automaticSource != null &&
+              (_sourceHealthService.isOffline ||
+                  !source.search ||
+                  source.baseUri != automaticSource.baseUri))) {
+        throw const VideoDataException('来源已不可用');
+      }
       setState(() {
         _activeVideo = candidate;
-        _sourceToRemember = candidate.sourceId;
+        _sourceToRemember = automaticSource == null ? candidate.sourceId : null;
+        _recoveryUsed = true;
+        _recoveryError = null;
         _pendingVideo = null;
         _sourceSnapshot = null;
         _sourceStart = null;
@@ -161,7 +190,13 @@ mixin PlayerSourceSwitch on PlayerStateBase {
       _startPlaybackTimer();
       _scheduleControlsHide();
       unawaited(_save().catchError((_) {}));
-      if (mounted && originalPosition > Duration.zero) {
+      if (mounted && automaticSource != null) {
+        _sourceController!.markActiveLoaded(candidate);
+        final resumeText = resumePoint > Duration.zero
+            ? '，已从 ${formatPlaybackTime(resumePoint)} 继续播放'
+            : '';
+        showAppToast(context, '已切换至${_recovery!.sourceName}$resumeText');
+      } else if (mounted && originalPosition > Duration.zero) {
         showAppToast(context, '已切换来源，已尝试恢复原进度');
       }
     } catch (_) {
@@ -191,6 +226,7 @@ mixin PlayerSourceSwitch on PlayerStateBase {
     failed = true;
     initializing = false;
     errorMessage = snapshot.error;
+    _compatibilityCandidate = snapshot.compatibilityCandidate;
     if (mounted && rebuild) {
       _watchSkipPolicy(_activeVideo.globalId);
       setState(() {});

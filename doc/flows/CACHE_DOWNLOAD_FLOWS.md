@@ -46,11 +46,12 @@
 | `entries/<hash>/state.json` | 单条目状态 |
 | `entries/<hash>/resources/` | 分片资源，资源 ID 为 `sha256:…`，扩展名白名单（ts/m4s/mp4/key/…） |
 | `entries/<hash>/source_manifest.m3u8` | 源清单（原始） |
+| `entries/<hash>/download_origins.json` | 换签后按原资源 ID 保存的最新地址，随版本一起清理 |
 | `entries/<hash>/proxy_manifest.m3u8` | 代理改写后清单（重放会话用） |
 | `entries/<hash>/timeline.json` | 广告过滤前后时间轴映射 |
 | `download_tasks.json` | 下载任务持久化 |
 
-条目身份：`ContentKeyBuilder`（sourceId + videoId + 线路 identity + 剧集 identity 的哈希，`content_key.dart`）+ 清单 SHA256 指纹——源站换清单即视为不同内容。
+条目由 `ContentKeyBuilder` 生成的内容标识和清单版本共同确定。可兼容的地址换签沿用原版本，详见下方的暂停与续传说明。
 
 ### 2.3 TTL 自动清理（cache_ttl_policy.dart）
 
@@ -98,7 +99,13 @@ download_allow_cellular（默认 false，仅 Wi-Fi）
     └─ 无网络 ──────────────► unavailable
 ```
 
-App 进后台 → `pauseForBackground()`；回前台 → `resumeFromForeground()`（`app.dart` `_DownloadLifecycle`）。
+### 3.3 暂停与续传
+
+- 离开下载管理页或短暂失焦（`inactive`）时继续下载。应用进入 `paused` 或 `detached` 时暂停下载和排队，回到前台后按网络策略恢复。手动暂停的任务保持暂停。
+- 恢复时校验本地清单，优先使用已保存的新签名并跳过已完成的资源。地址记录损坏或与原资源不匹配时回退到原始清单。地址失效时自动刷新一次，成功提交新资源且已完成数量超过上次刷新时的数量，才会允许下一次自动刷新。
+- 刷新后，仅当剧集身份一致、地址只变更已知时效参数、资源能一一对应且替换资源 ID 后的代理清单完全相同时，才沿用原缓存目录和资源 ID。真实版本变化时，先保存新版本引用，再回收未被其他任务引用的旧版本。
+- AES-128 下载先校验密钥，再并发下载分片。换签时比对已缓存密钥与新密钥的实际内容。密钥变化时切换到新版本下载，若清单版本完全相同且密钥不同则停止并报密钥异常，防止混用。密钥和加密分片均拒绝明确的 HTML、JSON 错误响应。
+- 已下载字节数只统计校验并提交的资源。在途数据用于计算速度，中断时未完成的分片会重新请求。
 
 ## 4. 离线进度与播放
 

@@ -27,19 +27,22 @@ mixin PlayerProgressPersistence on PlayerStateBase {
   @override
   Future<void> _save() async {
     final current = controller;
-    if (_pendingVideo != null ||
-        current == null ||
-        !current.value.isInitialized ||
-        isSeeking) {
+    if (_pendingVideo != null || current == null || isSeeking) {
       return;
     }
-    final mapping = _activeSession?.timelineMapping;
-    final positionMs = mapping == null
-        ? current.value.position.inMilliseconds
-        : mapping.filteredToSource(current.value.position).inMilliseconds;
+    // Native error events may clear position and duration before we can
+    // persist the last valid frame. Never replace a resume record with 0/0.
+    final interrupted = current.value.hasError;
+    if (interrupted
+        ? _observedDuration <= Duration.zero
+        : !current.value.isInitialized) {
+      return;
+    }
+    final positionMs = _sourcePosition.inMilliseconds;
     final durationMs =
         _activeSession?.originalDurationMs ??
-        current.value.duration.inMilliseconds;
+        (interrupted ? _observedDuration : current.value.duration)
+            .inMilliseconds;
     final progress = PlaybackProgress.normalize(
       positionMs: positionMs,
       durationMs: durationMs,
@@ -76,6 +79,7 @@ mixin PlayerProgressPersistence on PlayerStateBase {
         state == AppLifecycleState.paused ||
         state == AppLifecycleState.hidden ||
         state == AppLifecycleState.detached) {
+      _stopRecovery();
       _sourceController?.cancelSwitch();
       _cancelSourceAttempt(true);
       _suspendSkipForBackground();

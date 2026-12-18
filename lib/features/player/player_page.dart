@@ -35,6 +35,7 @@ import '../../data/offline_progress_repository.dart';
 import '../../data/video_repository.dart';
 import '../../data/vod_source/vod_source_adapter.dart';
 import '../../data/vod_source/recent_playback_source.dart';
+import '../../data/vod_source/vod_source_customization_provider.dart';
 import '../../data/vod_source/vod_source_registry.dart';
 import '../../data/vod_source/vod_source_health_service.dart';
 import '../../domain/playback_progress.dart';
@@ -42,6 +43,8 @@ import '../../domain/playback_selection.dart';
 import '../../domain/playback_source.dart';
 import '../../domain/playback_status.dart';
 import '../../domain/video.dart';
+import '../../domain/vod_source.dart';
+import '../../domain/vod_source_customization.dart';
 import '../../domain/player_exit_result.dart';
 import '../../domain/source_switch_failure.dart';
 import '../detail/detail_source_controller.dart';
@@ -68,7 +71,7 @@ export 'widgets/playback_status_indicator.dart';
 export 'widgets/player_info_panel.dart';
 
 // 播放页原本是 2500+ 行的单个 State 类，按职责拆为共享状态基类 +
-// 7 个职责 mixin（见 player_state.dart 顶部的接缝说明）。
+// 多个职责 mixin（见 player_state.dart 顶部的接缝说明）。
 // 本文件保留：页面参数壳、生命周期装配、UI 组装。
 part 'parts/player_state.dart';
 part 'parts/player_session_lifecycle.dart';
@@ -81,6 +84,7 @@ part 'parts/player_seek.dart';
 part 'parts/player_skip_actions.dart';
 part 'parts/player_source_health.dart';
 part 'parts/player_source_switch.dart';
+part 'parts/player_auto_recovery.dart';
 
 class PlayerPage extends ConsumerStatefulWidget {
   const PlayerPage({
@@ -119,7 +123,8 @@ class _PlayerPageState extends PlayerStateBase
         PlayerSeekCoordinator,
         PlayerSkipActions,
         PlayerSourceHealth,
-        PlayerSourceSwitch {
+        PlayerSourceSwitch,
+        PlayerAutoRecovery {
   @override
   void initState() {
     super.initState();
@@ -187,6 +192,7 @@ class _PlayerPageState extends PlayerStateBase
 
   @override
   void dispose() {
+    _stopRecovery(rebuild: false);
     _cancelSourceAttempt(false);
     _sourceController?.dispose();
     _skipPolicySubscription?.close();
@@ -305,7 +311,7 @@ class _PlayerPageState extends PlayerStateBase
                           overflow: TextOverflow.ellipsis,
                         ),
                         Text(
-                          episode.name,
+                          (_sourceSnapshot?.episode ?? episode).name,
                           style: TextStyle(
                             fontSize: 12,
                             color: colors.secondary,
@@ -324,15 +330,16 @@ class _PlayerPageState extends PlayerStateBase
                           top: false,
                           child: PlayerInfoPanel(
                             video: _activeVideo,
-                            current: episode,
-                            onEpisodeTap: (e) {
-                              if (_sourceController?.switching != true) {
-                                unawaited(_switchEpisode(e));
-                              }
-                            },
-                            duration: controller?.value.duration,
+                            current: _sourceSnapshot?.episode ?? episode,
+                            onEpisodeTap: _switchEpisode,
+                            duration: _pendingVideo == null
+                                ? controller?.value.duration
+                                : null,
                             onSkipSaved: _showSettingUndo,
-                            onMarkCurrentPosition: !initializing && !failed
+                            onMarkCurrentPosition:
+                                !initializing &&
+                                    !failed &&
+                                    _pendingVideo == null
                                 ? _markCurrentSkipPosition
                                 : null,
                           ),
@@ -367,6 +374,7 @@ class _PlayerPageState extends PlayerStateBase
   @override
   Future<void> _saveAndPop() async {
     if (_savedBeforePop) return;
+    _stopRecovery();
     _sourceController?.cancelSwitch();
     _cancelSourceAttempt(true);
     _savedBeforePop = true;
@@ -390,7 +398,7 @@ class _PlayerPageState extends PlayerStateBase
   }
 
   Widget _overlayBody() {
-    final showStandaloneBack = failed || initializing;
+    final showStandaloneBack = failed || initializing || _recovery != null;
     return Stack(
       fit: StackFit.expand,
       children: [
@@ -402,7 +410,9 @@ class _PlayerPageState extends PlayerStateBase
             ),
           ),
         Center(
-          child: failed
+          child: _recovery != null
+              ? _recoveryView()
+              : failed
               ? SingleChildScrollView(child: _error())
               : initializing
               ? _loadingView
@@ -460,6 +470,12 @@ class _PlayerPageState extends PlayerStateBase
       Stack(children: [_portraitPlayerBody(), _skipActionOverlay()]);
 
   Widget _portraitPlayerBody() {
+    if (_recovery != null) {
+      return AspectRatio(
+        aspectRatio: 16 / 9,
+        child: Center(child: _recoveryView()),
+      );
+    }
     if (failed) {
       return AspectRatio(
         aspectRatio: 16 / 9,
@@ -475,10 +491,12 @@ class _PlayerPageState extends PlayerStateBase
   Widget _error() {
     final compatibility = ref.watch(playbackCompatibilityStateProvider).value;
     return PlayerErrorView(
-      message: '当前视频播放失败，可切换来源或重新获取播放地址。',
+      message: _recoveryError ?? '当前视频播放失败，可切换来源或重新获取播放地址。',
       onRetry: _retry,
       onSwitchSource: widget.offlineOnly ? null : _showSourceSheet,
-      details: errorMessage,
+      details: widget.offlineOnly || _recoveryError != null
+          ? errorMessage
+          : null,
       onEnableCompatibility:
           _compatibilityCandidate &&
               compatibility?.supported == true &&

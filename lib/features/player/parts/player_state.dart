@@ -81,6 +81,11 @@ abstract class PlayerStateBase extends ConsumerState<PlayerPage>
   Duration _lastSourcePosition = Duration.zero;
   bool _compatibilityCandidate = false;
   DetailSourceController? _sourceController;
+  _RecoveryRound? _recovery;
+  bool _recoveryUsed = false;
+  String? _recoveryError;
+  void _recoverAfterFailure();
+  void _stopRecovery();
   int _sourceSwitchIntent = 0;
   _SourceSwitchSnapshot? _sourceSnapshot;
   Completer<bool>? _sourceStart;

@@ -96,6 +96,211 @@ PlaybackSelection _selectionFor(int index) {
 }
 
 void main() {
+  for (final change in [
+    'none',
+    'playlist',
+    'segment',
+    'html',
+    'quality',
+    'duration',
+  ]) {
+    test('foreground resume checks signed HLS resources: $change', () async {
+      final directory = await Directory.systemTemp.createTemp('jive_signed');
+      final store = CacheIndexStore(directory);
+      final cache = CacheManager(store: store, diskSpace: _FakeDiskSpace());
+      await cache.initialize();
+      final started = Completer<void>();
+      final pending = Completer<http.Response>();
+      final requests = <Uri>[];
+      var refreshes = 0;
+      final client = MockClient((request) async {
+        final uri = request.url;
+        requests.add(uri);
+        if (uri.path.endsWith('.m3u8')) {
+          final fresh = uri.queryParameters['token'] == 'new';
+          final token = fresh && change != 'playlist' ? 'new' : 'old';
+          final quality = fresh && change == 'quality' ? 'hd' : 'sd';
+          final duration = fresh && change == 'duration' ? '5' : '4';
+          return http.Response(
+            '#EXTM3U\n#EXTINF:$duration,\na.ts?quality=$quality&token=$token\n'
+            '#EXTINF:4,\nb.ts?token=$token\n#EXT-X-ENDLIST\n',
+            200,
+          );
+        }
+        if (uri.path.endsWith('b.ts')) {
+          if (!started.isCompleted) {
+            started.complete();
+            return pending.future;
+          }
+          if (change != 'none' && refreshes == 0) {
+            if (change == 'html') {
+              return http.Response('<html>expired</html>', 200);
+            }
+            return http.Response('expired', 403);
+          }
+        }
+        return http.Response('Gsegment', 200);
+      });
+      final manager = DownloadTaskManager(
+        store: store,
+        cacheManager: cache,
+        client: client,
+        concurrency: 1,
+        resolveSelection: (_) async {
+          refreshes++;
+          return _selection().copyWith(
+            playbackSource: PlaybackSource(
+              url: Uri.parse(
+                'https://cdn.example.com/movie/index.m3u8?token=new',
+              ),
+              format: PlaybackFormat.hls,
+            ),
+          );
+        },
+      );
+      try {
+        await manager.initialize();
+        await manager.enqueue(_selection());
+        await started.future.timeout(const Duration(seconds: 3));
+        final original = manager.tasks.single;
+        expect(original.completedResourceCount, 1);
+        final completed = manager.changes
+            .map((tasks) => tasks.single)
+            .firstWhere((task) => task.status == DownloadTaskStatus.completed);
+        await Future.wait([
+          manager.pauseForBackground(),
+          manager.resumeFromForeground(),
+        ]);
+        pending.complete(http.Response('Gstale', 200));
+        final result = await completed.timeout(const Duration(seconds: 3));
+        final compatible = change != 'quality' && change != 'duration';
+        expect(refreshes, change == 'none' ? 0 : 1);
+        expect(
+          requests.where((uri) => uri.path.endsWith('.m3u8')),
+          hasLength(1 + refreshes),
+        );
+        expect(
+          requests.where((uri) => uri.path.endsWith('a.ts')),
+          hasLength(compatible ? 1 : 2),
+        );
+        if (change == 'segment' || change == 'html') {
+          expect(requests.last.queryParameters['token'], 'new');
+        }
+        expect(result.revisionKeyHash == original.revisionKeyHash, compatible);
+        expect(
+          await store
+              .entryDir(original.contentKeyHash!, original.revisionKeyHash!)
+              .exists(),
+          compatible,
+        );
+        expect(result.downloadedBytes, 16);
+        expect(result.completedResourceCount, 2);
+        final proxy = await store.loadProxyManifest(
+          result.contentKeyHash!,
+          result.revisionKeyHash!,
+        );
+        final catalog = await cache.resourceCatalog(
+          '${result.contentKeyHash}|${result.revisionKeyHash}',
+        );
+        expect(catalog, hasLength(2));
+        for (final id in catalog.keys) {
+          expect(proxy, contains('/res/$id'));
+        }
+      } finally {
+        await manager.dispose();
+        await cache.flush();
+        client.close();
+        await directory.delete(recursive: true);
+      }
+    });
+  }
+
+  test(
+    'background pauses respect network policy and manual pauses after restart',
+    () async {
+      final directory = await Directory.systemTemp.createTemp(
+        'jive_background',
+      );
+      final store = CacheIndexStore(directory);
+      final cache = CacheManager(store: store, diskSpace: _FakeDiskSpace());
+      await cache.initialize();
+      final started = Completer<void>();
+      final pending = Completer<http.Response>();
+      var manifests = 0;
+      var segments = 0;
+      final client = MockClient((request) async {
+        if (request.url.path.endsWith('.m3u8')) {
+          manifests++;
+          return http.Response(
+            '#EXTM3U\n#EXTINF:4,\na.ts\n#EXTINF:4,\nb.ts\n#EXT-X-ENDLIST\n',
+            200,
+          );
+        }
+        segments++;
+        if (segments == 2) {
+          started.complete();
+          return pending.future;
+        }
+        return http.Response('Gsegment', 200);
+      });
+      DownloadTaskManager createManager() => DownloadTaskManager(
+        store: store,
+        cacheManager: cache,
+        client: client,
+        concurrency: 1,
+        resolveSelection: (_) async => null,
+      );
+      var manager = createManager();
+      try {
+        await manager.initialize();
+        final active = await manager.enqueue(_selectionFor(1));
+        await started.future.timeout(const Duration(seconds: 3));
+        final manual = await manager.enqueue(_selectionFor(2));
+        await manager.pause(manual.taskId);
+        final queued = await manager.enqueue(_selectionFor(3));
+        DownloadTask current(DownloadTask task) =>
+            manager.tasks.singleWhere((t) => t.taskId == task.taskId);
+        await manager.pauseForBackground();
+        pending.complete(http.Response('Gstale', 200));
+        expect(current(active).downloadedBytes, 8);
+        expect(current(queued).pauseReason, DownloadPauseReason.lifecycle);
+        await manager.setNetworkAccess(DownloadNetworkAccess.unavailable);
+        await manager.resumeFromForeground();
+        expect(current(active).pauseReason, DownloadPauseReason.network);
+        expect(current(queued).pauseReason, DownloadPauseReason.network);
+        expect(current(manual).pauseReason, DownloadPauseReason.user);
+        await manager.pauseForBackground();
+        await manager.setNetworkAccess(DownloadNetworkAccess.allowed);
+        expect(segments, 2);
+        await manager.pauseForBackground();
+        await manager.dispose();
+        manager = createManager();
+        await manager.initialize();
+        await manager.changes
+            .firstWhere(
+              (tasks) =>
+                  tasks
+                      .where(
+                        (task) => task.status == DownloadTaskStatus.completed,
+                      )
+                      .length ==
+                  2,
+            )
+            .timeout(const Duration(seconds: 3));
+        expect(current(active).downloadedBytes, 16);
+        expect(current(manual).status, DownloadTaskStatus.paused);
+        expect(current(manual).pauseReason, DownloadPauseReason.user);
+        expect(manifests, 2);
+        expect(segments, 5);
+      } finally {
+        await manager.dispose();
+        await cache.flush();
+        client.close();
+        await directory.delete(recursive: true);
+      }
+    },
+  );
+
   test(
     'removing one task preserves a revision referenced by another task',
     () async {
@@ -594,7 +799,7 @@ void main() {
         await Future<void>.delayed(const Duration(milliseconds: 10));
       }
       expect(restoredManager.tasks.single.status, DownloadTaskStatus.completed);
-      expect(manifestHits, greaterThan(0));
+      expect(manifestHits, 0);
       expect(segmentHits, 1);
       await restoredManager.dispose();
       await restoredCache.flush();
@@ -891,6 +1096,7 @@ void main() {
       expect(manager.tasks.single.status, DownloadTaskStatus.failed);
       expect(manager.tasks.single.error, DownloadFailureReason.network);
       expect(cancelledStreams, 2);
+      expect(manager.tasks.single.downloadedBytes, 0);
       await manager.dispose();
       await cache.flush();
       directory.deleteSync(recursive: true);

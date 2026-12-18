@@ -7,8 +7,11 @@ typedef SourceEpisodeMatch = ({
   Episode? episode,
 });
 
-String _normalized(String name) =>
-    name.replaceAll(RegExp(r'\s+'), '').toLowerCase();
+String _normalized(String name) => name
+    .replaceAll(RegExp(r'\s+'), '')
+    .replaceAll('（', '(')
+    .replaceAll('）', ')')
+    .toLowerCase();
 
 int? _episodeNumber(String name) {
   final match = RegExp(

@@ -36,6 +36,7 @@ doc/
 │   ├── PLAYER_GESTURES_AND_ORIENTATION_IMPLEMENTATION.md # 实施计划、验证与待真机验收记录
 │   ├── SKIP_SEGMENTS_USABILITY_REQUIREMENTS.md # 当前位置标记、跳过撤销与自动连播开关需求
 │   ├── FAILURE_SOURCE_SWITCH_PLAN.md        # 在线失败时同集换源、起播后提交与详情同步
+│   ├── AUTO_SOURCE_SWITCH_REQUIREMENTS.md   # 播放异常自动换源、同集续播与手动接管
 │   └── PLAYBACK_PREFERENCES_LAYOUT_PROPOSAL.md # 详情顺序、剧集工具栏与自适应菜单实施
 ├── search/
 │   ├── SEARCH_SUBMIT_ALL_SOURCES_PLAN.md      # 显式提交与全来源搜索需求和实现
@@ -150,6 +151,7 @@ doc/
 | [`vod-source/VOD_SOURCE_PERSONALIZATION_DESIGN.md`](vod-source/VOD_SOURCE_PERSONALIZATION_DESIGN.md) | P0 已实现，待真机验收 | 选择/管理原地切换、置顶/置底、个人编辑与筛选；新增/删除/停用保留后续评审 |
 | [`vod-source/VOD_SOURCE_PERSONALIZATION_IMPLEMENTATION.md`](vod-source/VOD_SOURCE_PERSONALIZATION_IMPLEMENTATION.md) | P0 自动化验证完成 | 共享管理态、四处排序同步、742 项回归通过及 3 项基线问题记录 |
 | [`player/FAILURE_SOURCE_SWITCH_PLAN.md`](player/FAILURE_SOURCE_SWITCH_PLAN.md) | 实施与验证记录 | 播放失败手动换源、同集匹配、五秒回退续播、起播确认与返回来源同步 |
+| [`player/AUTO_SOURCE_SWITCH_REQUIREMENTS.md`](player/AUTO_SOURCE_SWITCH_REQUIREMENTS.md) | 首版已实现，待真机验收 | 播放失败后自动查找同片同集、限时试播、进度保护与手动接管 |
 | [`detail/REALTIME_UNAVAILABLE_SOURCE_ORDER.md`](detail/REALTIME_UNAVAILABLE_SOURCE_ORDER.md) | 实施与验证记录 | 非资源结果按确认顺序实时置底、200ms 合并、交互保护与同集匹配三态 |
 | [`detail/SOURCE_SWITCH_IMPLEMENTATION.md`](detail/SOURCE_SWITCH_IMPLEMENTATION.md) | 实施与验证记录 | 单击切源、三源并发、全部来源弹窗稳定列表与停止/续测 |
 | [`vod-source/ONE_TAP_SOURCE_DIAGNOSTIC_PLAN.md`](vod-source/ONE_TAP_SOURCE_DIAGNOSTIC_PLAN.md) | 实施与验证记录 | 单源自动选样本检测搜索/详情/媒体入口、逐步进度、并排按钮与次级清除操作 |

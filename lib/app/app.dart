@@ -150,8 +150,8 @@ class _DownloadLifecycleState extends ConsumerState<_DownloadLifecycle>
     final manager = ref
         .read(downloadManagerProvider)
         .maybeWhen(data: (value) => value, orElse: () => null);
-    if (state == AppLifecycleState.inactive ||
-        state == AppLifecycleState.paused ||
+    // 系统弹窗、通知栏等短暂失焦不会使应用进入后台。
+    if (state == AppLifecycleState.paused ||
         state == AppLifecycleState.detached) {
       if (manager != null) unawaited(manager.pauseForBackground());
     } else if (state == AppLifecycleState.resumed) {

@@ -96,6 +96,7 @@ class ResourceFetcher {
     this.failOnCacheUnavailable = false,
     this.isCancelled,
     this.encryptedSegments = false,
+    this.verifiedKeys = const {},
     SingleFlight<CacheFetchResult>? singleFlight,
   }) : singleFlight = singleFlight ?? SingleFlight();
 
@@ -118,6 +119,9 @@ class ResourceFetcher {
   /// 分片为加密内容（AES-128 密文）：跳过格式魔数校验（密文没有
   /// TS 同步字节/fMP4 box 头），字节数比对仍然有效。
   final bool encryptedSegments;
+
+  /// 换签比对已读取的密钥。写入新版本时沿用同一份响应，避免二次请求。
+  final Map<Uri, List<int>> verifiedKeys;
   final SingleFlight<CacheFetchResult> singleFlight;
   PlaybackFallbackReason? _cacheWriteFailure;
 
@@ -333,7 +337,14 @@ class ResourceFetcher {
     http.StreamedResponse upstream;
     final upstreamClock = trace == null ? null : (Stopwatch()..start());
     try {
-      upstream = await client.send(request);
+      final key = ext == 'key' ? verifiedKeys[origin] : null;
+      upstream = key == null
+          ? await client.send(request)
+          : http.StreamedResponse(
+              Stream.value(key),
+              HttpStatus.ok,
+              headers: {'content-length': key.length.toString()},
+            );
     } catch (_) {
       throw const HttpException('回源请求失败');
     }
@@ -435,6 +446,8 @@ class ResourceFetcher {
       },
     );
     var written = 0;
+    // 密文没有容器魔数。只保留有限前缀，避免将 200 的过期提示页写入缓存。
+    final prefix = <int>[];
     var sawFirstByte = false;
     upstreamSubscription = upstream.stream.listen(
       (chunk) {
@@ -447,6 +460,9 @@ class ResourceFetcher {
           }
         }
         written += chunk.length;
+        if (prefix.length < 256) {
+          prefix.addAll(chunk.take(256 - prefix.length));
+        }
         onBytesReceived?.call(chunk.length);
         sink.add(chunk);
         controller.add(chunk);
@@ -466,7 +482,8 @@ class ResourceFetcher {
           if (isCancelled?.call() == true) {
             throw const CacheFetchCancelledException();
           }
-          if (ext == 'key' && written != 16) {
+          final errorDocument = isErrorDocument(upstream.headers, prefix);
+          if (ext == 'key' && (written != 16 || errorDocument)) {
             throw const CacheResourceValidationException();
           }
           // 完整性校验第 1 层：声明了长度就必须写满，否则视为截断。
@@ -479,7 +496,9 @@ class ResourceFetcher {
           }
           // 完整性校验第 2 层：未加密分片做格式魔数检查，挡住
           // "200 但内容是 HTML 错误页"这类张冠李戴的响应。
-          if (!encryptedSegments && !(await _passesMagicCheck(part, ext))) {
+          if (written == 0 ||
+              errorDocument ||
+              (!encryptedSegments && !(await _passesMagicCheck(part, ext)))) {
             throw const CacheResourceIntegrityException(
               CacheResourceIntegrityKind.invalidContent,
             );
@@ -634,6 +653,31 @@ class ResourceFetcher {
     _cacheWriteFailure = reason;
     onCacheWriteStatusChanged?.call(reason);
   }
+
+  /// 部分 CDN 的错误页仍标记为 application/octet-stream。
+  static bool isErrorDocument(Map<String, String> headers, List<int> prefix) {
+    final mime = headers['content-type']?.split(';').first.trim().toLowerCase();
+    if (mime == 'text/html' ||
+        mime == 'application/json' ||
+        mime == 'application/xhtml+xml' ||
+        mime?.endsWith('+json') == true) {
+      return true;
+    }
+    final offset =
+        prefix.length >= 3 &&
+            prefix[0] == 0xef &&
+            prefix[1] == 0xbb &&
+            prefix[2] == 0xbf
+        ? 3
+        : 0;
+    final text = String.fromCharCodes(prefix, offset).trimLeft();
+    return _errorPrefix.hasMatch(text);
+  }
+
+  static final _errorPrefix = RegExp(
+    r'^(?:<!doctype\s+html\b|<(?:html|head|body|title|error)\b|<\?xml\b|\{\s*"[^"]+"\s*:|\[\s*\{\s*")',
+    caseSensitive: false,
+  );
 
   /// 格式魔数检查（只对已知媒体格式生效，未知扩展名一律放行）：
   /// - TS 分片：首字节必须是 0x47 同步字节，或以 ID3 标签开头；

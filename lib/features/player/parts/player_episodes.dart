@@ -5,6 +5,10 @@ part of '../player_page.dart';
 mixin PlayerEpisodeNavigation on PlayerStateBase {
   @override
   Future<void> _switchEpisode(Episode next) async {
+    if (_recovery != null) {
+      if (_isSameEpisode(next, _sourceSnapshot?.episode ?? episode)) return;
+      _stopRecovery();
+    }
     if (_sourceController?.switching == true || _isSameEpisode(next, episode)) {
       return;
     }
@@ -14,6 +18,8 @@ mixin PlayerEpisodeNavigation on PlayerStateBase {
       return;
     }
     final generation = ++setupGeneration;
+    _recoveryUsed = false;
+    _recoveryError = null;
     controlsTimer?.cancel();
     final save = _save();
     final detached = _detachPlayback();
@@ -53,11 +59,15 @@ mixin PlayerEpisodeNavigation on PlayerStateBase {
     final client = _sessionClient ??= createDiagnosticClient('playback');
     final resolver = _urlResolver ??= PlaybackUrlResolver(client: client);
     final tried = <String>{};
+    final generation = setupGeneration;
     var current = start;
     final registry = ref.read(vodSourceRegistryProvider).value;
     final source = registry?.findById(current.sourceId);
     final adapter = source == null ? null : registry?.adapterFor(source);
     while (true) {
+      if (!mounted || generation != setupGeneration) {
+        throw const PlaybackUrlResolutionException('已取消播放');
+      }
       if (ref
               .read(vodSourceRegistryProvider)
               .value
@@ -73,6 +83,9 @@ mixin PlayerEpisodeNavigation on PlayerStateBase {
             source,
             current.episode.url,
           );
+          if (!mounted || generation != setupGeneration) {
+            throw const PlaybackUrlResolutionException('已取消播放');
+          }
           var resolved = current.copyWith(
             episode: Episode(
               id: current.episode.id,
@@ -89,12 +102,14 @@ mixin PlayerEpisodeNavigation on PlayerStateBase {
         }
         return await resolver.resolveSelection(current);
       } on VideoDataException catch (error) {
+        if (!mounted || generation != setupGeneration) rethrow;
         final next = _selectionOnNextLine(current, tried);
         if (next == null) {
           throw PlaybackUrlResolutionException(error.message);
         }
         current = next;
       } on PlaybackUrlResolutionException {
+        if (!mounted || generation != setupGeneration) rethrow;
         final next = _selectionOnNextLine(current, tried);
         if (next == null) rethrow;
         current = next;

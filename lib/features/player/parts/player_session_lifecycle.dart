@@ -17,6 +17,17 @@ mixin PlayerSessionLifecycle on PlayerStateBase {
   @override
   Future<void> _setup(Duration resume) => _setupAttempt(resume);
 
+  Future<void> _initializeDirect(VideoPlayerController next) {
+    final ready = _sourceStart;
+    final initialization = next.initialize();
+    // Cancelling a pending candidate must also release its initialization
+    // timer and let the generation check below dispose the local controller.
+    return (ready == null
+            ? initialization
+            : Future.any<void>([initialization, ready.future.then((_) {})]))
+        .timeout(const Duration(seconds: 20));
+  }
+
   Future<void> _setupAttempt(
     Duration resume, {
     bool refreshAttempted = false,
@@ -266,6 +277,10 @@ mixin PlayerSessionLifecycle on PlayerStateBase {
         }
         return;
       }
+      if (!mounted || generation != setupGeneration) {
+        if (session != null) await _closeSession(session);
+        return;
+      }
       setState(() => playbackStatus = status);
       _setLoadingPhase(PlaybackLoadingPhase.loadingPicture, generation);
       final proxyUrl = session?.proxyManifestUrl;
@@ -308,7 +323,7 @@ mixin PlayerSessionLifecycle on PlayerStateBase {
             if (identical(_startupWatchdog, watchdog)) _startupWatchdog = null;
           }
         } else {
-          await next.initialize().timeout(const Duration(seconds: 20));
+          await _initializeDirect(next);
         }
         startupTrace?.finishStage(controllerInitialize);
         controllerInitialize = null;
@@ -319,6 +334,11 @@ mixin PlayerSessionLifecycle on PlayerStateBase {
         }
         await _installController(next, session, resume, generation);
       } catch (error) {
+        if (!mounted || generation != setupGeneration) {
+          unawaited(next.dispose().catchError((Object _) {}));
+          if (session != null) await _closeSession(session);
+          return;
+        }
         _logPlaybackError(
           proxyUrl == null ? 'initializeDirect' : 'initializeProxy',
           error,
@@ -379,7 +399,7 @@ mixin PlayerSessionLifecycle on PlayerStateBase {
             PlaybackTraceStage.controllerInitializeDirect,
           );
           try {
-            await next.initialize().timeout(const Duration(seconds: 20));
+            await _initializeDirect(next);
             startupTrace?.finishStage(directInitialize);
             if (!mounted || generation != setupGeneration) {
               await next.dispose();
@@ -387,7 +407,9 @@ mixin PlayerSessionLifecycle on PlayerStateBase {
             }
             await _installController(next, null, resume, generation);
           } catch (directError) {
-            _logPlaybackError('initializeDirectFallback', directError);
+            if (mounted && generation == setupGeneration) {
+              _logPlaybackError('initializeDirectFallback', directError);
+            }
             startupTrace?.finishStage(
               directInitialize,
               result: 'failed',
@@ -423,8 +445,8 @@ mixin PlayerSessionLifecycle on PlayerStateBase {
         }
       }
     } catch (error) {
-      _logPlaybackError('setup', error);
       if (mounted && generation == setupGeneration) {
+        _logPlaybackError('setup', error);
         setState(() {
           failed = true;
           initializing = false;
@@ -438,6 +460,7 @@ mixin PlayerSessionLifecycle on PlayerStateBase {
     } finally {
       if (mounted && generation == setupGeneration && failed) {
         _finishPlaybackHealth(failed: true);
+        _recoverAfterFailure();
       }
     }
   }
@@ -499,6 +522,9 @@ mixin PlayerSessionLifecycle on PlayerStateBase {
     if (_pendingVideo != null &&
         target >= next.value.duration &&
         target > Duration.zero) {
+      if (_recovery != null) {
+        throw const VideoDataException('目标视频时长不足');
+      }
       target = Duration.zero;
       if (mounted) showAppToast(context, '目标视频时长不足，已从头播放');
     }
@@ -530,6 +556,12 @@ mixin PlayerSessionLifecycle on PlayerStateBase {
       );
       try {
         await next.seekTo(target);
+        if (_recovery != null && mounted && generation == setupGeneration) {
+          final landed = await next.position;
+          if (landed == null || !seekLandedNear(landed, target)) {
+            throw const VideoDataException('目标来源无法恢复进度');
+          }
+        }
         startupTrace?.finishStage(resumeSeek);
       } catch (error) {
         startupTrace?.finishStage(
@@ -537,6 +569,7 @@ mixin PlayerSessionLifecycle on PlayerStateBase {
           result: 'failed',
           metadata: {'errorType': error.runtimeType.toString()},
         );
+        if (_recovery != null) rethrow;
       }
     }
     if (!mounted || generation != setupGeneration) {
@@ -588,7 +621,9 @@ mixin PlayerSessionLifecycle on PlayerStateBase {
     if (playbackStatus.mode == PlaybackMode.cachePlayback) {
       _finishPlaybackHealth();
     }
-    if (didSkipIntro && seekLandedNear(next.value.position, target)) {
+    if (_pendingVideo == null &&
+        didSkipIntro &&
+        seekLandedNear(next.value.position, target)) {
       _showIntroUndo(beforeIntro);
     }
     startupTrace?.complete();
@@ -599,6 +634,7 @@ mixin PlayerSessionLifecycle on PlayerStateBase {
     }
     unawaited(_save());
     await _syncWakelock();
+    if (!mounted || generation != setupGeneration) return;
     if (session != null) {
       try {
         final prefetcher = session.buildPrefetcher(
@@ -812,6 +848,7 @@ mixin PlayerSessionLifecycle on PlayerStateBase {
         initializing = false;
         errorMessage = '播放已中断，请重新获取播放地址后重试';
       });
+      _recoverAfterFailure();
       unawaited(_syncWakelock());
       return;
     }
@@ -878,6 +915,8 @@ mixin PlayerSessionLifecycle on PlayerStateBase {
   }
 
   Future<void> _retry() async {
+    _recoveryUsed = true;
+    _recoveryError = null;
     // 在关闭会话前，把当前过滤时间轴位置换算成原始时间轴，供重试恢复使用。
     final oldPosition = _sourcePosition;
     final generation = ++setupGeneration;
