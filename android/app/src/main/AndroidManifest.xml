@@ -1,5 +1,9 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.INTERNET"/>
+    <uses-permission android:name="android.permission.RUN_USER_INITIATED_JOBS"/>
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" android:maxSdkVersion="33"/>
+    <uses-permission android:name="android.permission.WAKE_LOCK"/>
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES"/>
     <!-- 同一 APK 兼容手机与电视：触屏与 leanback 均非必需 -->
     <uses-feature android:name="android.hardware.touchscreen" android:required="false"/>
@@ -10,6 +14,11 @@
         android:icon="@mipmap/ic_launcher"
         android:banner="@drawable/banner"
         android:usesCleartextTraffic="true">
+        <service android:name=".DownloadJob" android:exported="true"
+            android:permission="android.permission.BIND_JOB_SERVICE" />
+        <service android:name=".DownloadService" android:exported="false"
+            android:foregroundServiceType="dataSync" />
+        <receiver android:name=".DownloadPauseReceiver" android:exported="false" />
         <activity android:name=".PgyerDownloadActivity"
             android:exported="false"
             android:configChanges="orientation|screenSize|keyboardHidden"

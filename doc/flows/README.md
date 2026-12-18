@@ -27,6 +27,7 @@ doc/flows/
 ├── PLAYBACK_STARTUP_OPTIMIZATION_PLAN.md # 点击到首帧的计时边界、瓶颈与待实施优化
 ├── SOURCE_SEARCH_SKIP_IMPLEMENTATION.md # 来源健康、聚合搜索及跳过体验实施摘要
 ├── CACHE_DOWNLOAD_FLOWS.md   # ④ 缓存体系与下载任务生命周期
+├── BACKGROUND_DOWNLOAD_REQUIREMENTS.md # 后台下载需求与 Android 验证记录
 └── PROTOTYPES.md             # ⑤ 全部页面 ASCII 原型图（线框 + 区块注解）
 ```
 
@@ -45,5 +46,6 @@ doc/flows/
 - 「点一个视频到出画面发生了什么」→ [PLAYBACK_PIPELINE.md](PLAYBACK_PIPELINE.md) 第 1 节全链路总览
 - 「从点击到首帧还能如何提速」→ [PLAYBACK_STARTUP_OPTIMIZATION_PLAN.md](PLAYBACK_STARTUP_OPTIMIZATION_PLAN.md)
 - 「边下边播和离线下载是什么关系」→ [CACHE_DOWNLOAD_FLOWS.md](CACHE_DOWNLOAD_FLOWS.md) 第 1 节
+- 「锁屏后如何继续下载整批剧集」→ [后台下载需求与验收建议](BACKGROUND_DOWNLOAD_REQUIREMENTS.md)
 - 「某页面有哪些区块和交互」→ [PROTOTYPES.md](PROTOTYPES.md) 对应小节
 - 「来源健康、聚合搜索和跳过撤销的实现与待验收项」→ [实施摘要](SOURCE_SEARCH_SKIP_IMPLEMENTATION.md)

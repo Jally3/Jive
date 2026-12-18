@@ -4,4 +4,7 @@
     <color name="banner_background">#131930</color>
     <!-- 日间模式启动背景；values-night 中覆盖为夜间色。 -->
     <color name="splash_background">#F7F5F0</color>
+    <!-- HyperOS can resolve notification TextAppearance to white on a light card. -->
+    <color name="download_notification_primary">#1B1D22</color>
+    <color name="download_notification_secondary">#42454D</color>
 </resources>

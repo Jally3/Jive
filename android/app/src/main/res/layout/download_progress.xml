@@ -1,0 +1,38 @@
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent" android:layout_height="wrap_content"
+    android:orientation="vertical">
+    <!-- Allow the text row to grow with system font scaling. -->
+    <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:minHeight="15dp" android:gravity="center_vertical" android:baselineAligned="false">
+        <TextView android:id="@+id/download_title" android:layout_width="0dp"
+            android:textSize="15sp"
+            android:includeFontPadding="false"
+            android:layout_weight="1" android:layout_height="wrap_content"
+            android:maxLines="1" android:ellipsize="end"
+            android:textColor="@color/download_notification_primary"
+            android:textAppearance="@style/TextAppearance.Compat.Notification.Title" />
+        <TextView android:id="@+id/download_speed" android:layout_width="wrap_content"
+            android:textSize="14sp"
+            android:includeFontPadding="false"
+            android:layout_height="wrap_content" android:layout_marginEnd="12dp"
+            android:maxLines="1" android:textDirection="ltr"
+            android:textColor="@color/download_notification_secondary"
+            android:textAppearance="@style/TextAppearance.Compat.Notification" />
+        <TextView android:id="@+id/download_percent" android:layout_width="wrap_content"
+            android:textSize="16sp"
+            android:includeFontPadding="false"
+            android:layout_height="wrap_content" android:textStyle="bold"
+            android:textColor="@color/download_notification_primary"
+            android:textAppearance="@style/TextAppearance.Compat.Notification.Title" />
+    </LinearLayout>
+    <ProgressBar android:id="@+id/download_progress"
+        style="?android:attr/progressBarStyleHorizontal"
+        android:layout_width="match_parent" android:layout_height="5dp"
+        android:progressTint="#F2B84B" />
+    <TextView android:id="@+id/download_detail" android:layout_width="match_parent"
+        android:layout_marginTop="3dp"
+        android:includeFontPadding="false"
+        android:layout_height="wrap_content"
+        android:textColor="@color/download_notification_secondary"
+        android:textAppearance="@style/TextAppearance.Compat.Notification" />
+</LinearLayout>

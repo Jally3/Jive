@@ -72,6 +72,8 @@ class DownloadTaskManager {
   // 连续失败只刷新一次。已完成资源数超过上次刷新时的值才重新允许刷新。
   final Map<String, int> _refreshAtCount = {};
   final Map<String, PlaybackSelection?> _pendingSelections = {};
+  final _batchLock = AsyncMutex();
+  final _staging = <String>{};
   final Set<String> _pauseRequested = {};
   final Set<String> _cancelRequested = {};
   final AsyncMutex _lifecycleLock = AsyncMutex();
@@ -216,9 +218,56 @@ class DownloadTaskManager {
         if (task.status != DownloadTaskStatus.cancelled) return task;
       }
     }
+    return (await enqueueBatch([selection])).single;
+  }
+
+  // Save the whole selection before probing unknown URLs. Each attempt is
+  // subsequently subject to the same network policy and cancellation rules.
+  Future<List<DownloadTask>> enqueueBatch(List<PlaybackSelection> selections) =>
+      _batchLock.synchronize(() async {
+        final existing = {
+          for (final task in _tasks.values)
+            if (task.status != DownloadTaskStatus.cancelled)
+              task.contentKeyHash: task,
+        };
+        final added = <String, PlaybackSelection>{};
+        final result = <String, DownloadTask>{};
+        for (final selection in selections) {
+          if (!selection.hasStableIdentity) {
+            throw const FormatException('缺少稳定的线路或剧集标识');
+          }
+          final key = _contentKey(selection);
+          if (result.containsKey(key.hash)) continue;
+          final prior = existing[key.hash];
+          final task = prior ?? _newTask(selection, key);
+          result[key.hash] = task;
+          if (prior == null) added[task.taskId] = selection;
+        }
+        if (added.isEmpty) return result.values.toList();
+        _staging.addAll(added.keys);
+        for (final task in result.values) {
+          if (added.containsKey(task.taskId)) _tasks[task.taskId] = task;
+        }
+        try {
+          await _persist();
+        } catch (_) {
+          for (final id in added.keys) {
+            _tasks.remove(id);
+          }
+          rethrow;
+        } finally {
+          _staging.removeAll(added.keys);
+        }
+        _pendingSelections.addAll(added);
+        _emit();
+        _pumpQueue();
+        return result.values.toList();
+      });
+
+  DownloadTask _newTask(PlaybackSelection selection, ContentKey contentKey) {
     final now = DateTime.now().millisecondsSinceEpoch;
     final networkBlocked = _networkAccess != DownloadNetworkAccess.allowed;
-    final task = DownloadTask(
+    return DownloadTask(
       taskId: '${contentKey.hash}:$now:${Random().nextInt(1 << 20)}',
       sourceId: selection.sourceId,
       sourceVideoId: selection.sourceVideoId,
@@ -236,12 +285,6 @@ class DownloadTaskManager {
       createdAtMs: now,
       updatedAtMs: now,
     );
-    _tasks[task.taskId] = task;
-    await _persist();
-    _emit();
-    _pendingSelections[task.taskId] = selection;
-    _pumpQueue();
-    return task;
   }
 
   Future<void> pause(
@@ -447,7 +490,9 @@ class DownloadTaskManager {
           .map((task) => task.taskId)
           .toList();
       for (final taskId in taskIds) {
-        await resume(taskId);
+        if (_tasks[taskId]?.pauseReason == DownloadPauseReason.network) {
+          await resume(taskId);
+        }
       }
       _pumpQueue();
       return;
@@ -462,18 +507,21 @@ class DownloadTaskManager {
         )
         .map((task) => task.taskId)
         .toList();
-    for (final taskId in taskIds) {
-      await pause(taskId, reason: DownloadPauseReason.network);
-    }
+    // Cancel all in-flight clients before waiting for any disk write.
+    await Future.wait([
+      for (final taskId in taskIds)
+        if (!_shouldStop(taskId))
+          pause(taskId, reason: DownloadPauseReason.network),
+    ]);
   }
 
   Future<void> pauseAll() async {
-    for (final task in tasks) {
-      if (task.status == DownloadTaskStatus.queued ||
-          task.status == DownloadTaskStatus.downloading) {
-        await pause(task.taskId);
-      }
-    }
+    await Future.wait([
+      for (final task in tasks)
+        if (task.status == DownloadTaskStatus.queued ||
+            task.status == DownloadTaskStatus.downloading)
+          pause(task.taskId, waitUntilPaused: true),
+    ]);
   }
 
   Future<void> pauseForBackground() => _lifecycleLock.synchronize(() async {
@@ -523,6 +571,7 @@ class DownloadTaskManager {
     final queued = tasks.where(
       (task) =>
           task.status == DownloadTaskStatus.queued &&
+          !_staging.contains(task.taskId) &&
           !_running.containsKey(task.taskId) &&
           (_networkAccess == DownloadNetworkAccess.allowed ||
               (_networkAccess == DownloadNetworkAccess.cellularBlocked &&
@@ -601,6 +650,10 @@ class DownloadTaskManager {
           ).resolveSelection(selection),
           const Duration(seconds: 25),
         );
+      }
+      if ((saved == null || refresh) &&
+          selection.playbackSource.format != PlaybackFormat.hls) {
+        throw const _DownloadException(DownloadFailureReason.unsupportedFormat);
       }
       // 暂停恢复直接使用落盘清单。地址过期时由 _queueFreshRetry 刷新一次。
       var decision = saved != null && !refresh
@@ -850,6 +903,7 @@ class DownloadTaskManager {
           DownloadFailureReason.offlineFilesIncomplete,
         );
       }
+      if (_shouldStop(taskId)) throw const _DownloadInterrupted();
       await _set(
         _tasks[taskId]!.copyWith(
           status: DownloadTaskStatus.completed,

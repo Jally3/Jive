@@ -1,6 +1,7 @@
 package com.jive.app.jive
 
 import android.content.pm.ActivityInfo
+import android.content.Context
 import android.content.Intent
 import android.content.res.Configuration
 import android.os.Build
@@ -32,11 +33,22 @@ class MainActivity : FlutterActivity() {
             resources.configuration.uiMode and Configuration.UI_MODE_TYPE_MASK ==
                 Configuration.UI_MODE_TYPE_TELEVISION
 
+    override fun provideFlutterEngine(context: Context): FlutterEngine? =
+        DownloadHost.retainedEngine()
+
+    override fun shouldDestroyEngineWithHost(): Boolean = !DownloadHost.active
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        if (intent.action == DownloadHost.OPEN) DownloadHost.open()
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         playbackCompatibility = PlaybackCompatibility(this)
         VideoPlayerPlugin.setSurfaceTextureCompatibilityEnabled(playbackCompatibility.active)
         Log.i("JivePlaybackCompatibility", "SurfaceTexture=${playbackCompatibility.active}")
         super.onCreate(savedInstanceState)
+        if (intent.action == DownloadHost.OPEN && savedInstanceState == null) DownloadHost.open()
         // 电视无方向传感器且面板固定横屏，避免任何页面请求竖屏导致旋转黑边。
         if (isTelevision) {
             requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
@@ -45,6 +57,7 @@ class MainActivity : FlutterActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        DownloadHost.attach(this, flutterEngine)
         pgyerPublicDownload = PgyerPublicDownloadBridge(this)
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "jive/pgyer_public_download")
             .setMethodCallHandler(pgyerPublicDownload!!::handle)
@@ -61,53 +74,15 @@ class MainActivity : FlutterActivity() {
                     result.notImplemented()
                 }
             }
-        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "jive/cache")
-            .setMethodCallHandler { call, result ->
-                when (call.method) {
-                    "totalCapacityBytes" -> {
-                        try {
-                            val stat = StatFs(filesDir.absolutePath)
-                            result.success(stat.totalBytes)
-                        } catch (e: Exception) {
-                            result.success(null)
-                        }
-                    }
-                    "availableBytes" -> {
-                        try {
-                            val stat = StatFs(filesDir.absolutePath)
-                            result.success(stat.availableBytes)
-                        } catch (e: Exception) {
-                            result.success(0L)
-                        }
-                    }
-                    "platformCacheLimitBytes" -> {
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                            try {
-                                val storageManager =
-                                    getSystemService(STORAGE_SERVICE) as StorageManager
-                                val uuid = storageManager.primaryStorageVolume
-                                    .uuid
-                                    ?.let { java.util.UUID.fromString(it) }
-                                result.success(
-                                    if (uuid != null) {
-                                        storageManager.getCacheQuotaBytes(uuid)
-                                    } else {
-                                        null
-                                    },
-                                )
-                            } catch (e: Exception) {
-                                result.success(null)
-                            }
-                        } else {
-                            result.success(null)
-                        }
-                    }
-                    else -> result.notImplemented()
-                }
-            }
+        registerDiskSpace(applicationContext, flutterEngine)
     }
 
     override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
+        DownloadHost.detach(this)
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "jive/device")
+            .setMethodCallHandler(null)
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "jive/playback_compatibility")
+            .setMethodCallHandler(null)
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "jive/pgyer_public_download")
             .setMethodCallHandler(null)
         pgyerPublicDownload?.cancel()
@@ -124,4 +99,51 @@ class MainActivity : FlutterActivity() {
         if (pgyerPublicDownload?.onActivityResult(requestCode, resultCode, data) == true) return
         super.onActivityResult(requestCode, resultCode, data)
     }
+}
+
+private fun registerDiskSpace(context: Context, flutterEngine: FlutterEngine) {
+    MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "jive/cache")
+        .setMethodCallHandler { call, result ->
+            when (call.method) {
+                "totalCapacityBytes" -> {
+                    try {
+                        val stat = StatFs(context.filesDir.absolutePath)
+                        result.success(stat.totalBytes)
+                    } catch (e: Exception) {
+                        result.success(null)
+                    }
+                }
+                "availableBytes" -> {
+                    try {
+                        val stat = StatFs(context.filesDir.absolutePath)
+                        result.success(stat.availableBytes)
+                    } catch (e: Exception) {
+                        result.success(0L)
+                    }
+                }
+                "platformCacheLimitBytes" -> {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                        try {
+                            val storageManager =
+                                context.getSystemService(Context.STORAGE_SERVICE) as StorageManager
+                            val uuid = storageManager.primaryStorageVolume
+                                .uuid
+                                ?.let { java.util.UUID.fromString(it) }
+                            result.success(
+                                if (uuid != null) {
+                                    storageManager.getCacheQuotaBytes(uuid)
+                                } else {
+                                    null
+                                },
+                            )
+                        } catch (e: Exception) {
+                            result.success(null)
+                        }
+                    } else {
+                        result.success(null)
+                    }
+                }
+                else -> result.notImplemented()
+            }
+        }
 }

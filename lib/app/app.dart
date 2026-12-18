@@ -5,10 +5,12 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../shared/app_states.dart';
+import '../shared/app_toast.dart';
 import '../shared/app_update_dialog.dart';
 import '../shared/double_back_exit_scope.dart';
 import '../shared/screen_awake_controller.dart';
 import '../data/download/download_providers.dart';
+import '../data/download/android_download.dart';
 import '../data/library_repository.dart';
 import '../data/theme_mode_preferences.dart';
 import '../data/update/app_update_service.dart';
@@ -29,6 +31,8 @@ import '../data/playback/playback_compatibility.dart';
 import 'theme.dart';
 import 'widgets/floating_nav_bar.dart';
 
+final _navigatorKeyProvider = Provider((_) => GlobalKey<NavigatorState>());
+
 class JiveApp extends ConsumerWidget {
   const JiveApp({super.key});
   @override
@@ -36,6 +40,7 @@ class JiveApp extends ConsumerWidget {
     final themeMode = ref.watch(themeModeProvider);
     return _DownloadLifecycle(
       child: MaterialApp(
+        navigatorKey: ref.watch(_navigatorKeyProvider),
         title: 'Jive',
         debugShowCheckedModeBanner: false,
         theme: buildLightTheme(),
@@ -133,32 +138,72 @@ class _DownloadLifecycle extends ConsumerStatefulWidget {
 
 class _DownloadLifecycleState extends ConsumerState<_DownloadLifecycle>
     with WidgetsBindingObserver {
+  AndroidDownload? _android;
+  bool _openingDownloads = false;
+
+  void _openDownloads() {
+    if (!mounted || _openingDownloads) return;
+    final navigator = ref.read(_navigatorKeyProvider).currentState;
+    if (navigator == null) return;
+    _openingDownloads = true;
+    navigator
+        .push(
+          MaterialPageRoute<void>(
+            builder: (_) => const DownloadManagementPage(),
+          ),
+        )
+        .whenComplete(() => _openingDownloads = false);
+  }
+
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    if (AndroidDownload.supported) {
+      _android = AndroidDownload(
+        onOpen: _openDownloads,
+        onUnavailable: () {
+          if (!mounted) return;
+          final overlay = ref.read(_navigatorKeyProvider).currentState?.overlay;
+          if (overlay != null) {
+            showAppToastVia(overlay, '系统暂不允许后台下载，请保持应用在前台');
+          }
+        },
+      );
+      ref.listenManual(downloadManagerProvider, (_, next) {
+        final manager = next.value;
+        if (manager != null) _android!.attach(manager);
+      }, fireImmediately: true);
+    }
   }
 
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    _android?.dispose();
     super.dispose();
   }
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    final manager = ref
-        .read(downloadManagerProvider)
-        .maybeWhen(data: (value) => value, orElse: () => null);
-    // 系统弹窗、通知栏等短暂失焦不会使应用进入后台。
-    if (state == AppLifecycleState.paused ||
-        state == AppLifecycleState.detached) {
-      if (manager != null) unawaited(manager.pauseForBackground());
-    } else if (state == AppLifecycleState.resumed) {
-      if (manager != null) unawaited(manager.resumeFromForeground());
+    if (state == AppLifecycleState.resumed) {
       unawaited(
         ref.read(favoriteControllerProvider.notifier).checkForUpdates(),
       );
+    } else if (state != AppLifecycleState.paused &&
+        state != AppLifecycleState.detached) {
+      return;
+    }
+    final visible = state == AppLifecycleState.resumed;
+    if (_android != null) {
+      _android!.setVisible(visible);
+      return;
+    }
+    final manager = ref.read(downloadManagerProvider).value;
+    if (visible) {
+      unawaited(manager?.resumeFromForeground());
+    } else {
+      unawaited(manager?.pauseForBackground());
     }
   }
 

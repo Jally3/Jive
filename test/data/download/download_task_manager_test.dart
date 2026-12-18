@@ -96,6 +96,85 @@ PlaybackSelection _selectionFor(int index) {
 }
 
 void main() {
+  test(
+    'batch is durable before probing, deduplicated and network gated',
+    () async {
+      final directory = await Directory.systemTemp.createTemp('jive_batch');
+      final store = CacheIndexStore(directory);
+      final cache = CacheManager(store: store, diskSpace: _FakeDiskSpace());
+      await cache.initialize();
+      final requests = <Uri>[];
+      final client = MockClient((request) async {
+        requests.add(request.url);
+        if (request.url.path.endsWith('.ts')) {
+          return http.Response('Gsample', 200);
+        }
+        return http.Response(
+          '#EXTM3U\n#EXTINF:4,\na.ts\n#EXT-X-ENDLIST\n',
+          200,
+        );
+      });
+      final manager = DownloadTaskManager(
+        store: store,
+        cacheManager: cache,
+        client: client,
+        concurrency: 1,
+        initialNetworkAccess: DownloadNetworkAccess.cellularBlocked,
+        resolveSelection: (_) async => null,
+      );
+      try {
+        await manager.initialize();
+        final invalid = _selectionFor(7).copyWith(
+          playbackSource: PlaybackSource(
+            url: Uri.parse('https://cdn.example.com/not-hls.mp4'),
+            format: PlaybackFormat.mp4,
+          ),
+        );
+        final probe = _selectionFor(8).copyWith(
+          playbackSource: PlaybackSource(
+            url: Uri.parse('https://cdn.example.com/probe'),
+          ),
+        );
+        final batch = [
+          invalid,
+          for (var i = 1; i <= 6; i++) _selectionFor(i),
+          probe,
+        ];
+        await manager.enqueueBatch([...batch, ...batch]);
+        await manager.enqueueBatch(batch);
+        expect(manager.tasks, hasLength(8));
+        expect(requests, isEmpty);
+        final file = File('${directory.path}/$downloadTaskFileName');
+        expect(jsonDecode(await file.readAsString())['tasks'], hasLength(8));
+        final userTask = manager.tasks.singleWhere((t) => t.episodeId == '8');
+        await manager.pause(userTask.taskId);
+        final settled = manager.changes.firstWhere(
+          (items) =>
+              items
+                  .where((t) => t.status == DownloadTaskStatus.completed)
+                  .length ==
+              6,
+        );
+        await manager.setNetworkAccess(DownloadNetworkAccess.allowed);
+        await settled.timeout(const Duration(seconds: 5));
+        expect(
+          manager.tasks.singleWhere((t) => t.episodeId == '7').error,
+          DownloadFailureReason.unsupportedFormat,
+        );
+        expect(
+          manager.tasks.singleWhere((t) => t.episodeId == '8').pauseReason,
+          DownloadPauseReason.user,
+        );
+        expect(requests, hasLength(12));
+      } finally {
+        await manager.dispose();
+        await cache.flush();
+        client.close();
+        await directory.delete(recursive: true);
+      }
+    },
+  );
+
   for (final change in [
     'none',
     'playlist',

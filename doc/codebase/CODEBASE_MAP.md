@@ -205,6 +205,7 @@ lib/data/device/
 
 ```text
 lib/data/download/
+├── android_download.dart              # 连接 Android 系统作业与下载队列，汇总匿名进度、通知操作和调度失败降级
 ├── download_manager.dart              # 边下边播分片预取器 SegmentPrefetcher：并发抓取、指数退避、窗口随播放位置重锚定
 ├── download_network_policy.dart       # 离线下载网络策略：蜂窝网络开关持久化与当前网络准入判定
 ├── download_screen_awake_preferences.dart # 下载页常亮偏好：默认关闭、SharedPreferences 持久化
@@ -365,6 +366,12 @@ test/
 `test/data/download/download_resume_test.dart` 覆盖换签后重启、连续过期、错误页拦截、密钥轮换和并发下载次序。
 
 续播回归测试：`test/features/watch_history/resume_watch_test.dart` 覆盖剧集重排、名称/身份匹配、失效拒绝、历史线路保留及完播续集。
+
+## Android 后台下载
+
+- `android/app/src/main/kotlin/com/jive/app/jive/DownloadHost.kt` 管理系统任务、原有 Flutter 引擎与 `jive/downloads` 通道。`MainActivity.kt` 处理通知入口，使用应用上下文注册磁盘查询。
+- 同目录 `DownloadService.kt` 包含 Android 14 起的 DownloadJob、低版本前台服务和暂停广播接收器。`DownloadProgress.kt` 组装汇总通知，使用 `res/layout/download_progress.xml` 与 `res/drawable/ic_download.xml`。
+- `test/data/download/android_download_test.dart` 覆盖队列与通知同步、后台中断和拒绝调度。`download_task_manager_test.dart` 覆盖批量保存、去重、网络门控与单集失败隔离。
 
 ## Android 视频输出兼容
 

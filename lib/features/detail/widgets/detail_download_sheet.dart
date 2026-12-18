@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../app/theme.dart';
+import '../../../data/download/android_download.dart';
 import '../../../data/download/download_providers.dart';
 import '../../../data/download/download_task_manager.dart';
 import '../../../domain/video.dart';
@@ -95,7 +96,9 @@ class _DetailDownloadSheetState extends State<DetailDownloadSheet> {
                     children: [
                       Expanded(
                         child: Text(
-                          '下载时自动跳过广告片段',
+                          AndroidDownload.supported
+                              ? '自动跳过广告片段，系统允许时锁屏后继续下载'
+                              : '下载时自动跳过广告片段',
                           style: TextStyle(
                             fontSize: 12,
                             color: context.appColors.secondary,

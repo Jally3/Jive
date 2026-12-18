@@ -208,7 +208,7 @@ mixin PlayerPlaybackCommands on PlayerStateBase {
       final manager = await ref.read(downloadManagerProvider.future);
       await manager.enqueue(selection);
       if (mounted) {
-        showAppToast(context, '已开始下载 ${episode.name}（自动跳过广告片段）');
+        showAppToast(context, '已加入下载 ${episode.name}（自动跳过广告片段）');
       }
     } catch (_) {
       if (mounted) {

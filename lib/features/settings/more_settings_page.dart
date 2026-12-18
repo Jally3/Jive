@@ -3,6 +3,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import '../../app/theme.dart';
+import '../../data/download/android_download.dart';
 import '../../data/cache/cache_controller.dart';
 import '../../data/cache/cache_ttl_policy.dart';
 import '../../data/download/download_network_policy.dart';
@@ -261,7 +262,9 @@ class _MoreSettingsPageState extends ConsumerState<MoreSettingsPage> {
                   secondary: Icon(Icons.light_mode_outlined),
                   title: Text('下载时保持屏幕常亮'),
                   subtitle: Text(
-                    '仅下载管理页在前台且有任务进行时生效；锁屏或切后台仍会暂停下载',
+                    AndroidDownload.supported
+                        ? '仅在下载管理页生效。系统允许时，锁屏或切后台可继续下载'
+                        : '仅下载管理页在前台且有任务进行时生效；锁屏或切后台仍会暂停下载',
                     style: TextStyle(fontSize: 13),
                   ),
                   value: preference.value ?? false,

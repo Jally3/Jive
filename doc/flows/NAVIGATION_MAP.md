@@ -31,7 +31,7 @@ _StartupGate 监听 selectedVodSourceProvider（片源注册表就绪状态）
 - **AppShell 就绪后的首帧副作用**（`app.dart` `_AppShellState.initState`）：
   1. App 更新检查（仅 Android，非 web）：`app_update_service.dart` → 有新版弹 `showAppUpdateDialog`；
   2. 追更检查：`favoriteControllerProvider.checkForUpdates()`。
-- **下载生命周期**（`_DownloadLifecycle` 包裹 MaterialApp）：App 进后台 → 下载管理器 `pauseForBackground()`；回前台 → `resumeFromForeground()` + 再次追更检查。
+- **下载生命周期**（`_DownloadLifecycle` 包裹 MaterialApp）：Android 有系统作业时继续处理下载队列，通知点击进入下载管理。其他平台或系统拒绝调度时进入后台调用 `pauseForBackground()`。恢复前台后调用 `resumeFromForeground()` 并再次检查追更。
 
 ## 2. AppShell 骨架
 
