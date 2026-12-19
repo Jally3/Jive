@@ -1,7 +1,13 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 import 'package:jive/data/video_repository.dart';
+import 'package:jive/data/vod_source/adapters/mac_cms_v10_adapter.dart';
+import 'package:jive/data/vod_source/adapters/syncnext_plugin_adapter.dart';
+import 'package:jive/data/vod_source/vod_source_health_service.dart';
 import 'package:jive/data/vod_source/vod_source_registry.dart';
 import 'package:jive/domain/video.dart';
 import 'package:jive/domain/source_switch_failure.dart';
@@ -31,6 +37,351 @@ void main() {
     _src('s4', '源4'),
     _src('s5', '源5'),
   ], const {});
+
+  final backup = registry.findById('s2')!;
+  const original = Video(
+    id: '1',
+    title: '剧名 第二季',
+    sourceId: 's1',
+    episodes: [Episode(id: '1', name: '第1集（下）', url: 'https://a/lower.mp4')],
+  );
+
+  group('Syncnext', () {
+    final plugin = VodSource(
+      id: 'plugin',
+      name: '插件源',
+      baseUri: Uri.parse('https://plugin.example.com'),
+      adapterType: SyncnextPluginAdapter.adapterTypeName,
+      pluginConfigUri: Uri.parse('https://plugin.example.com/config.json'),
+    );
+    final sources = VodSourceRegistry([
+      registry.findById('s1')!,
+      plugin,
+    ], const {});
+
+    test(
+      'automatic recovery skips both search and a cached manual hit',
+      () async {
+        final repository = _GatedRepository();
+        final detail = _video(
+          plugin.id,
+          '1',
+          original.title,
+          episodes: original.episodes,
+        );
+        repository.details[plugin.id] = Completer<Video>()..complete(detail);
+        final controller = DetailSourceController(
+          repository: repository,
+          registry: sources,
+          initialVideo: original,
+        );
+        addTearDown(controller.dispose);
+        Future<Video?> recover() => controller.recoveryCandidate(
+          plugin,
+          current: () => true,
+          abort: Completer<void>().future,
+        );
+        expect(controller.switchSources, contains(plugin));
+        expect(await recover(), isNull);
+        expect(repository.searchCount, isEmpty);
+        expect(repository.resolutionCount, isEmpty);
+
+        await controller.retryDetection(plugin.id);
+        expect(repository.searchCount[plugin.id], 1);
+        expect(
+          controller.stateFor(plugin.id)!.status,
+          DetailSourceStatus.hasResource,
+        );
+        expect(await recover(), isNull);
+        expect(repository.resolutionCount, isEmpty);
+        expect(repository.searchCount[plugin.id], 1);
+        expect(await controller.switchSource(plugin.id), isTrue);
+        expect(repository.resolutionCount[plugin.id], 1);
+      },
+    );
+
+    const ref = 'https://plugin.example.com/voddetail/99.html';
+    const summary = Video(id: ref, title: '剧名 第二季', sourceId: 'plugin');
+    final placeholder = _video(
+      plugin.id,
+      ref,
+      '99',
+      episodes: original.episodes,
+    );
+    for (final (reason, candidate, detail) in [
+      ('wrong summary', summary.copyWith(title: '剧名 第一季'), placeholder),
+      ('real title', summary, placeholder.copyWith(title: '剧名 第一季')),
+      ('unrelated number', summary, placeholder.copyWith(title: '100')),
+      ('season in remarks', summary, placeholder.copyWith(remarks: '第一季')),
+      (
+        'different ref',
+        summary,
+        _video(plugin.id, '100', '100', episodes: original.episodes),
+      ),
+    ]) {
+      test('manual switching rejects a conflict: $reason', () async {
+        final repository = _GatedRepository();
+        repository.details[plugin.id] = Completer<Video>()..complete(detail);
+        final prepared = <Video>[];
+        final controller = DetailSourceController(
+          repository: repository,
+          registry: sources,
+          initialVideo: original,
+          prepareSwitch: (video) async => prepared.add(video),
+        );
+        addTearDown(controller.dispose);
+        expect(
+          await controller.switchSource(plugin.id, candidate: candidate),
+          isFalse,
+        );
+        expect(prepared, isEmpty);
+        expect(controller.activeVideo, same(original));
+        expect(
+          controller.stateFor(plugin.id)!.status,
+          DetailSourceStatus.ambiguous,
+        );
+      });
+    }
+  });
+
+  test(
+    'a rejected season stays unavailable during manual takeover and episode reset',
+    () async {
+      final repository = _GatedRepository();
+      final prepared = <Video>[];
+      final controller = DetailSourceController(
+        repository: repository,
+        registry: registry,
+        initialVideo: original,
+        prepareSwitch: (detail) async => prepared.add(detail),
+      );
+      addTearDown(controller.dispose);
+      final found = controller.recoveryCandidate(
+        backup,
+        current: () => true,
+        abort: Completer<void>().future,
+      );
+      await Future<void>.delayed(Duration.zero);
+      expect(
+        controller.stateFor('s2')?.status,
+        isNot(DetailSourceStatus.hasResource),
+      );
+      repository.details['s2']!.complete(
+        _video('s2', '1', '剧名 第一季', episodes: original.episodes),
+      );
+      expect(await found, isNull);
+      controller.resetEpisodeFailures();
+      expect(controller.stateFor('s2')!.status, DetailSourceStatus.ambiguous);
+      expect(controller.stateFor('s2')!.candidates, isEmpty);
+      expect(controller.stateFor('s2')!.detail, isNull);
+      expect(await controller.switchSource('s2'), isFalse);
+      expect(prepared, isEmpty);
+      expect(controller.activeVideo, same(original));
+      expect(controller.stateFor('s2')!.candidates, isEmpty);
+    },
+  );
+
+  test(
+    'manual preparation rechecks an already detected candidate against the active video',
+    () async {
+      final repository = _GatedRepository();
+      final prepared = <Video>[];
+      final controller = DetailSourceController(
+        repository: repository,
+        registry: registry,
+        initialVideo: original,
+        prepareSwitch: (detail) async => prepared.add(detail),
+      );
+      addTearDown(controller.dispose);
+      await controller.retryDetection('s2');
+      final candidate = controller.stateFor('s2')!.candidates.single;
+      final switching = controller.switchSource('s2', candidate: candidate);
+      repository.details['s2']!.complete(candidate.copyWith(remarks: '第一季'));
+      expect(await switching, isFalse);
+      expect(prepared, isEmpty);
+      expect(controller.stateFor('s2')!.status, DetailSourceStatus.ambiguous);
+      expect(controller.stateFor('s2')!.candidates, isEmpty);
+    },
+  );
+
+  test(
+    'a manual variety pick can confirm a season omitted by the original listing',
+    () async {
+      final repository = _GatedRepository();
+      final controller = DetailSourceController(
+        repository: repository,
+        registry: registry,
+        initialVideo: original.copyWith(title: '节目', category: '综艺'),
+      );
+      addTearDown(controller.dispose);
+      const candidate = Video(
+        id: '1',
+        title: '节目 第二季',
+        category: '综艺',
+        sourceId: 's2',
+      );
+      final switching = controller.switchSource('s2', candidate: candidate);
+      repository.details['s2']!.complete(
+        candidate.copyWith(episodes: original.episodes),
+      );
+      expect(await switching, isTrue);
+      expect(controller.activeVideo.title, '节目 第二季');
+    },
+  );
+
+  test(
+    'variety fallback cannot contradict a season in the original metadata',
+    () async {
+      final repository = _GatedRepository();
+      final controller = DetailSourceController(
+        repository: repository,
+        registry: registry,
+        initialVideo: original.copyWith(
+          title: '节目',
+          category: '综艺',
+          remarks: '第二季',
+        ),
+      );
+      addTearDown(controller.dispose);
+      const candidate = Video(
+        id: '1',
+        title: '节目 第一季',
+        category: '综艺',
+        sourceId: 's2',
+      );
+      final switching = controller.switchSource('s2', candidate: candidate);
+      repository.details['s2']!.complete(
+        candidate.copyWith(episodes: original.episodes),
+      );
+      expect(await switching, isFalse);
+      expect(controller.stateFor('s2')!.status, DetailSourceStatus.ambiguous);
+      expect(controller.activeSourceId, 's1');
+    },
+  );
+
+  test(
+    'a different video ref with the same title cannot reach preparation',
+    () async {
+      final repository = _GatedRepository();
+      final prepared = <Video>[];
+      final controller = DetailSourceController(
+        repository: repository,
+        registry: registry,
+        initialVideo: original,
+        prepareSwitch: (detail) async => prepared.add(detail),
+      );
+      addTearDown(controller.dispose);
+      final switching = controller.switchSource(
+        's2',
+        candidate: _video('s2', '1', original.title),
+      );
+      repository.details['s2']!.complete(
+        _video('s2', '2', original.title, episodes: original.episodes),
+      );
+      expect(await switching, isFalse);
+      expect(prepared, isEmpty);
+      expect(controller.stateFor('s2')!.status, DetailSourceStatus.ambiguous);
+    },
+  );
+
+  test(
+    'only a validated recovery hit can be reused by the manual picker',
+    () async {
+      final repository = _GatedRepository();
+      final controller = DetailSourceController(
+        repository: repository,
+        registry: registry,
+        initialVideo: original,
+      );
+      addTearDown(controller.dispose);
+      final found = controller.recoveryCandidate(
+        backup,
+        current: () => true,
+        abort: Completer<void>().future,
+      );
+      await Future<void>.delayed(Duration.zero);
+      final validated = _video(
+        's2',
+        '1',
+        '剧名 第2季',
+        episodes: original.episodes,
+      );
+      repository.details['s2']!.complete(validated);
+      expect(await found, same(validated));
+      expect(controller.stateFor('s2')!.status, DetailSourceStatus.hasResource);
+      expect(controller.activeVideo, same(original));
+      expect(await controller.switchSource('s2'), isTrue);
+      expect(repository.searchCount['s2'], 1);
+      expect(controller.activeVideo, same(validated));
+    },
+  );
+
+  test(
+    'cancelling automatic resolution makes a late 403 neutral for both capabilities',
+    () async {
+      final entered = Completer<void>();
+      final abort = Completer<void>();
+      final response = Completer<http.Response>();
+      final client = MockClient((request) async {
+        if (request.url.queryParameters.containsKey('ids')) {
+          entered.complete();
+          return response.future;
+        }
+        return http.Response.bytes(
+          utf8.encode(
+            jsonEncode({
+              'code': 1,
+              'list': [
+                {'vod_id': '1', 'vod_name': original.title},
+              ],
+            }),
+          ),
+          200,
+        );
+      });
+      final service = SourceHealthService();
+      final repository = VideoRepositoryImpl(
+        adapterResolver: (_) => MacCmsV10Adapter(client),
+        healthService: service,
+      );
+      final controller = DetailSourceController(
+        repository: repository,
+        registry: registry,
+        initialVideo: original,
+      );
+      addTearDown(() {
+        controller.dispose();
+        repository.dispose();
+        service.dispose();
+        client.close();
+      });
+      final lookup = controller.recoveryCandidate(
+        backup,
+        current: () => !abort.isCompleted,
+        abort: abort.future,
+      );
+      await entered.future.timeout(const Duration(seconds: 3));
+      abort.complete();
+      response.complete(http.Response('denied', 403));
+      expect(await lookup, isNull);
+      await Future<void>.delayed(Duration.zero);
+      for (final capability in [
+        SourceCapability.detail,
+        SourceCapability.resolve,
+      ]) {
+        final state = service.stateFor(backup, capability);
+        expect(state.status, SourceHealthStatus.unknown);
+        expect(state.lastManualUse, isNull);
+        expect(state.samples.single.automatic, isTrue);
+        expect(state.samples.single.outcome, SourceHealthOutcome.neutral);
+        expect(state.samples.single.reason, SourceFailureReason.cancelled);
+      }
+      expect(
+        controller.stateFor('s2')?.status,
+        isNot(DetailSourceStatus.hasResource),
+      );
+    },
+  );
 
   test('initial state has only the active source, no auto detection', () {
     final controller = DetailSourceController(
@@ -120,7 +471,8 @@ void main() {
       final s2 = controller.stateFor('s2');
       await controller.loadCandidateDetail('s2', s2!.candidates.first);
       expect(controller.activeVideo.sourceId, 's2');
-      expect(controller.activeVideo.title, '源2影片');
+      expect(controller.activeVideo.title, '测试影片 HD');
+      expect(controller.activeVideo.episodes, hasLength(2));
     },
   );
 
@@ -501,6 +853,28 @@ void main() {
   });
 
   test(
+    'detail source switching keeps the unique full segment or reports it missing',
+    () {
+      final controller = DetailSourceController(
+        repository: _DetailRepository(),
+        registry: registry,
+        initialVideo: original.copyWith(
+          episodes: const [
+            Episode(id: '1', name: '第1集（上）', url: ''),
+            Episode(id: '1', name: '第1集（下）', url: ''),
+            Episode(id: '2', name: '第02集', url: ''),
+          ],
+        ),
+      );
+      addTearDown(controller.dispose);
+      expect(controller.findEpisodeByName('第1集 (下)'), 1);
+      expect(controller.findEpisodeByName('第1集（中）'), isNull);
+      expect(controller.findEpisodeByName('第1集'), isNull);
+      expect(controller.findEpisodeByName('第2集'), 2);
+    },
+  );
+
+  test(
     'stale retryDetection result does not overwrite a newer round',
     () async {
       final repository = _BlockingSearchRepository();
@@ -600,7 +974,7 @@ class _DetailRepository implements VideoRepository {
     return _video(
       source.id,
       ref.sourceVideoId,
-      '${source.name}影片',
+      '测试影片 HD',
       episodes: [
         Episode(id: '1', name: '第1集', url: 'https://a/1'),
         Episode(id: '2', name: '第2集', url: 'https://a/2'),
@@ -777,7 +1151,7 @@ class _SlowDetailRepository implements VideoRepository {
   }) async {
     detailRequests++;
     await release.future;
-    return _video(source.id, ref.sourceVideoId, '${source.name}影片');
+    return _video(source.id, ref.sourceVideoId, '测试影片 HD');
   }
 
   @override

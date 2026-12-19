@@ -123,32 +123,10 @@ mixin PlayerEpisodeNavigation on PlayerStateBase {
   ) {
     for (final line in _video.playbackLines) {
       if (line.identity.isEmpty || tried.contains(line.identity)) continue;
-      Episode? matched;
-      if (current.episodeIdentity.isNotEmpty) {
-        matched = line.episodes
-            .where((item) => item.identity == current.episodeIdentity)
-            .firstOrNull;
-      }
-      matched ??= line.episodes
-          .where((item) => item.name == current.episode.name)
-          .firstOrNull;
-      if (matched == null || matched.identity.isEmpty || matched.url.isEmpty) {
-        continue;
-      }
-      return _bindPlaybackHeaders(
-        PlaybackSelection(
-          sourceId: current.sourceId,
-          sourceVideoId: current.sourceVideoId,
-          title: current.title,
-          playbackLineIdentity: line.identity,
-          episodeIdentity: matched.identity,
-          episode: matched,
-          playbackSource: PlaybackSource(
-            url: Uri.tryParse(matched.url) ?? Uri(),
-            format: inferPlaybackFormat(matched.url),
-          ),
-        ),
-      );
+      final matched = matchSourceSwitchEpisode(current.episode, line.episodes);
+      if (matched == null || matched.url.isEmpty) continue;
+      final selection = selectionFor(_video, matched, line: line);
+      if (selection != null) return _bindPlaybackHeaders(selection);
     }
     return null;
   }
@@ -180,24 +158,18 @@ mixin PlayerEpisodeNavigation on PlayerStateBase {
   }
 
   bool _isSameEpisode(Episode left, Episode right) {
+    if (left.name.isNotEmpty &&
+        right.name.isNotEmpty &&
+        matchSourceSwitchEpisode(left, [right]) == null) {
+      return false;
+    }
     if (left.identity.isNotEmpty && right.identity.isNotEmpty) {
       return left.identity == right.identity;
     }
     return left.id == right.id;
   }
 
-  int get _currentEpisodeIndex {
-    final episodes = _lineEpisodes;
-    if (episode.identity.isNotEmpty) {
-      final byIdentity = episodes.indexWhere(
-        (item) => item.identity == episode.identity,
-      );
-      if (byIdentity >= 0) return byIdentity;
-    }
-    return episodes.indexWhere(
-      (item) => item.id == episode.id || item.name == episode.name,
-    );
-  }
+  int get _currentEpisodeIndex => indexOfEpisode(_lineEpisodes, episode) ?? -1;
 
   @override
   Episode? _adjacentEpisode(int delta) {
@@ -220,43 +192,30 @@ mixin PlayerEpisodeNavigation on PlayerStateBase {
     final bundled = _video.globalId == widget.video.globalId
         ? widget.episodeSelections[next.identity]
         : null;
-    if (bundled != null) return bundled;
+    if (bundled != null) {
+      return _isSameEpisode(next, bundled.episode) ? bundled : null;
+    }
     final currentSelection = _selection;
     if (currentSelection == null) return selectionFor(_video, next);
     final line = _video.playbackLines
         .where((item) => item.identity == currentSelection.playbackLineIdentity)
-        .firstOrNull;
+        .singleOrNull;
     if (line == null || line.identity.isEmpty) return null;
-    Episode? matched;
-    if (next.identity.isNotEmpty) {
-      matched = line.episodes
-          .where((item) => item.identity == next.identity)
-          .firstOrNull;
-    }
-    matched ??= line.episodes
-        .where((item) => item.name == next.name || item.id == next.id)
-        .firstOrNull;
-    if (matched == null || matched.identity.isEmpty) return null;
-    return PlaybackSelection(
-      sourceId: _video.sourceId,
-      sourceVideoId: _video.sourceVideoId,
-      title: _video.title,
-      playbackLineIdentity: line.identity,
-      episodeIdentity: matched.identity,
-      episode: matched,
-      playbackSource: PlaybackSource(
-        url: Uri.tryParse(matched.url) ?? Uri(),
-        format: inferPlaybackFormat(matched.url),
-        headers: currentSelection.playbackSource.headers,
-      ),
+    return selectionFor(
+      _video,
+      next,
+      line: line,
+      headers: currentSelection.playbackSource.headers,
     );
   }
 
-  void _updateDownloadedEpisodeKeys(List<DownloadTask> tasks) {
-    _downloadedEpisodeKeys = {
+  void _updateDownloadedEpisodes(List<DownloadTask> tasks) {
+    // Match by ID first; matchesWatchRecord checks the available labels
+    // before saving, including for older tasks without a title.
+    _downloadedEpisodes = {
       for (final task in tasks)
         if (task.status == DownloadTaskStatus.completed)
-          offlineProgressKeyForTask(task),
+          offlineProgressKeyForTask(task, withLabels: false): task,
     };
   }
 }

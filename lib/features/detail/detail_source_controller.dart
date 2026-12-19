@@ -1,11 +1,15 @@
 import 'dart:async';
 import 'package:flutter/foundation.dart';
+import 'package:http/http.dart' as http;
 import '../../data/content/cross_source_search_service.dart';
+import '../../data/content/video_matcher.dart';
 import '../../data/video_repository.dart';
+import '../../data/vod_source/adapters/syncnext_plugin_adapter.dart';
 import '../../data/vod_source/vod_source_registry.dart';
-import '../../domain/video.dart';
+import '../../domain/playback_selection.dart' show matchSourceSwitchEpisode;
 import '../../domain/search_identity.dart';
 import '../../domain/source_switch_failure.dart';
+import '../../domain/video.dart';
 import '../../domain/video_search_target.dart';
 import '../../domain/vod_source.dart';
 
@@ -236,6 +240,56 @@ class DetailSourceController extends ChangeNotifier {
     );
   }
 
+  void _rejectConflict(String sourceId) {
+    _updateState(
+      sourceId,
+      (s) => s.copyWith(
+        status: DetailSourceStatus.ambiguous,
+        candidates: const [],
+        clearDetail: true,
+        error: '无法确认是同一影片，请尝试其他来源',
+      ),
+    );
+  }
+
+  Video? _confirmedManualDetail(
+    VodSource source,
+    Video candidate,
+    Video detail,
+  ) {
+    if (candidate.sourceId != source.id || candidate.ref != detail.ref) {
+      return null;
+    }
+    if (source.adapterType == SyncnextPluginAdapter.adapterTypeName &&
+        SyncnextPluginAdapter.hasFallbackTitle(detail)) {
+      // The search card must establish the film on its own. Keep any identity
+      // evidence the detail did supply so conflicts still fail the checks below.
+      if (!sameRecoveryVideo(activeVideo, candidate)) return null;
+      detail = candidate.copyWith(
+        episodes: detail.episodes,
+        playbackLines: detail.playbackLines,
+        year: detail.year.isEmpty ? null : detail.year,
+        category: detail.category.isEmpty ? null : detail.category,
+        remarks: detail.remarks.isEmpty ? null : detail.remarks,
+      );
+    }
+    if (!sameRecoveryVideo(candidate, detail)) return null;
+    if (sameRecoveryVideo(activeVideo, detail)) return detail;
+    // The manual picker may choose an explicit variety season for a show
+    // without a season. Its search hit and the resolved season must still agree.
+    final target = VideoSearchTarget.fromVideo(activeVideo);
+    final confirmedSeason =
+        target.category == 'variety' &&
+        target.latestSeasonNumber == null &&
+        parseVideoSeasonNumber(candidate.title) != null &&
+        const VideoMatcher().matchTarget(target, [candidate]).match != null &&
+        sameRecoveryVideo(
+          activeVideo.copyWith(title: candidate.title, year: ''),
+          detail,
+        );
+    return confirmedSeason ? detail : null;
+  }
+
   /// Automatic recovery cannot use the manual picker's season fallback.
   /// Keep confirmed search hits available if the user takes over.
   Future<Video?> recoveryCandidate(
@@ -243,10 +297,29 @@ class DetailSourceController extends ChangeNotifier {
     required bool Function() current,
     required Future<void> abort,
   }) async {
+    // Syncnext cannot verify the film independently of its search card, and
+    // its shared JS session cannot cancel an individual lookup.
+    if (source.adapterType == SyncnextPluginAdapter.adapterTypeName) {
+      return null;
+    }
+    try {
+      return await _recoveryCandidate(source, current, abort);
+    } on http.RequestAbortedException {
+      return null;
+    }
+  }
+
+  Future<Video?> _recoveryCandidate(
+    VodSource source,
+    bool Function() current,
+    Future<void> abort,
+  ) async {
     final original = activeVideo;
+    final generation = _switchGeneration;
     bool valid() =>
         !_disposed &&
         current() &&
+        generation == _switchGeneration &&
         activeVideo == original &&
         _lookupSource(source.id)?.enabled == true;
     bool matches(Video v) =>
@@ -280,20 +353,34 @@ class DetailSourceController extends ChangeNotifier {
         for (final item in page.items.where(matches)) item.globalId: item,
       };
       if (hits.length != 1) return null;
-      final match = hits.values.single;
-      hit = match;
-      _updateState(
-        source.id,
-        (s) => s.copyWith(
-          status: DetailSourceStatus.hasResource,
-          candidates: [match],
-          clearDetail: true,
-        ),
-      );
+      hit = hits.values.single;
     }
     if (!valid()) return null;
-    final detail = await _resolve(source, hit);
-    return valid() && detail.ref == hit.ref && matches(detail) ? detail : null;
+    final candidate = hit;
+    final detail = await resolvePlaybackCancellable(
+      repository,
+      source,
+      candidate.ref,
+      automatic: true,
+      abortTrigger: abort,
+    );
+    if (!valid()) return null;
+    if (detail.ref != candidate.ref ||
+        !matches(detail) ||
+        !sameRecoveryVideo(candidate, detail)) {
+      repository.discardConflictingDetail(source, candidate.ref, detail);
+      _rejectConflict(source.id);
+      return null;
+    }
+    _updateState(
+      source.id,
+      (s) => s.copyWith(
+        status: DetailSourceStatus.hasResource,
+        candidates: [candidate],
+        clearDetail: true,
+      ),
+    );
+    return valid() ? detail : null;
   }
 
   /// Same source shares the operation; a different source supersedes it.
@@ -336,6 +423,7 @@ class DetailSourceController extends ChangeNotifier {
           existing.status != DetailSourceStatus.failed) {
         candidate = existing.candidates.single;
       }
+      CrossSourceSearchResult? search;
       if (candidate == null) {
         _updateState(
           source.id,
@@ -348,13 +436,28 @@ class DetailSourceController extends ChangeNotifier {
         if (!current() || _lookupSource(source.id)?.enabled != true) {
           return false;
         }
-        _applySearchResult(result);
         candidate = result.candidate;
-        if (candidate == null) return false;
+        if (candidate == null) {
+          _applySearchResult(result);
+          return false;
+        }
+        search = result;
+      }
+      if (candidate.sourceId != source.id || candidate.sourceVideoId.isEmpty) {
+        _rejectConflict(source.id);
+        return false;
       }
       switchMessage.value = '正在校验播放信息…';
       // Repository validates playable URLs and owns detail cache validity.
-      final detail = await _resolve(source, candidate);
+      final resolved = await _resolve(source, candidate);
+      if (!current() || _lookupSource(source.id)?.enabled != true) return false;
+      final detail = _confirmedManualDetail(source, candidate, resolved);
+      if (detail == null) {
+        repository.discardConflictingDetail(source, candidate.ref, resolved);
+        _rejectConflict(source.id);
+        return false;
+      }
+      if (search != null) _applySearchResult(search);
       if (!current() || _lookupSource(source.id)?.enabled != true) return false;
       await prepareSwitch?.call(detail);
       if (!current() || _lookupSource(source.id)?.enabled != true) return false;
@@ -451,21 +554,11 @@ class DetailSourceController extends ChangeNotifier {
   int? findEpisodeByName(String? name) {
     if (name == null || name.isEmpty) return null;
     final episodes = activeVideo.episodes;
-    for (var i = 0; i < episodes.length; i++) {
-      if (episodes[i].name == name) return i;
-    }
-    final targetNum = _parseEpisodeNumber(name);
-    if (targetNum != null) {
-      for (var i = 0; i < episodes.length; i++) {
-        if (_parseEpisodeNumber(episodes[i].name) == targetNum) return i;
-      }
-    }
-    return null;
-  }
-
-  int? _parseEpisodeNumber(String name) {
-    final match = RegExp(r'(\d+)').firstMatch(name);
-    return match == null ? null : int.tryParse(match.group(1)!);
+    final matched = matchSourceSwitchEpisode(
+      Episode(id: '', name: name, url: ''),
+      episodes,
+    );
+    return matched == null ? null : episodes.indexOf(matched);
   }
 
   void _updateState(

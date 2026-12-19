@@ -9,9 +9,11 @@ import 'package:jive/data/vod_source/adapters/syncnext_plugin_models.dart';
 import 'package:jive/data/vod_source/adapters/syncnext_plugin_runtime.dart';
 import 'package:jive/data/video_repository.dart';
 import 'package:jive/data/vod_source/vod_source_config.dart';
+import 'package:jive/data/vod_source/vod_source_registry.dart';
 import 'package:jive/domain/playback_source.dart';
 import 'package:jive/domain/video.dart';
 import 'package:jive/domain/vod_source.dart';
+import 'package:jive/features/detail/detail_source_controller.dart';
 
 const _configJson = {
   'name': '独播库',
@@ -275,6 +277,69 @@ void main() {
     );
     expect(source.url.toString(), 'https://cdn.example.com/b.m3u8');
   });
+
+  test(
+    'Syncnext manual switching combines the matched card with the plugin episodes',
+    () async {
+      const detailUrl = 'https://www.dbku.tv/voddetail/99.html';
+      const playUrl = 'https://www.dbku.tv/vodplay/99-1-1.html';
+      final session = _ScriptedSession(_config(), {
+        'Search': (_, _) => const PluginInvokeResult(
+          type: 'searchMedias',
+          payload: [
+            {
+              'id': '99',
+              'title': '剧名 第2季',
+              'detailURLString': detailUrl,
+              'coverURLString': 'https://img.example.com/99.jpg',
+              'descriptionText': '更新至12集',
+            },
+          ],
+        ),
+        'Episodes': (_, _) => const PluginInvokeResult(
+          type: 'episodes',
+          payload: [
+            {'title': '第1集', 'episodeDetailURL': playUrl},
+          ],
+        ),
+      });
+      final client = MockClient(
+        (_) async => throw StateError('unexpected HTTP'),
+      );
+      final adapter = SyncnextPluginAdapter(
+        client,
+        sessionFactory: ({required client, required pluginConfigUri}) async =>
+            session,
+      );
+      final repository = VideoRepositoryImpl(adapterResolver: (_) => adapter);
+      final prepared = <Video>[];
+      final controller = DetailSourceController(
+        repository: repository,
+        registry: VodSourceRegistry([_source], {adapter.adapterType: adapter}),
+        initialVideo: const Video(id: '1', title: '剧名 第二季'),
+        prepareSwitch: (video) async => prepared.add(video),
+      );
+      addTearDown(() {
+        controller.dispose();
+        repository.dispose();
+        client.close();
+      });
+
+      expect(await controller.switchSource(_source.id), isTrue);
+      expect(session.calls.map((call) => call.split('|').first), [
+        'Search',
+        'Episodes',
+      ]);
+      final detail = prepared.single;
+      expect(controller.activeVideo, same(detail));
+      expect(detail.sourceVideoId, detailUrl);
+      expect(detail.title, '剧名 第2季');
+      expect(detail.posterUrl, 'https://img.example.com/99.jpg');
+      expect(detail.remarks, '更新至12集');
+      expect(detail.episodes.single.url, playUrl);
+      expect(detail.playbackLines.single.episodes, same(detail.episodes));
+    },
+  );
 
   test(
     'adapter catalog, search, detail and player use plugin callbacks',

@@ -7,7 +7,7 @@ import '../vod_source_adapter.dart';
 
 class MacCmsV10Adapter
     implements
-        VodSourceAdapter,
+        CancellablePlaybackAdapter,
         CancellableVodSourceAdapter,
         ReusablePlaybackDetailAdapter {
   MacCmsV10Adapter(this.client);
@@ -68,11 +68,15 @@ class MacCmsV10Adapter
   }
 
   @override
-  Future<Video> fetchDetail(VodSource source, VideoRef ref) async {
+  Future<Video> fetchDetail(
+    VodSource source,
+    VideoRef ref, {
+    Future<void>? abortTrigger,
+  }) async {
     final json = await _request(source, {
       'ac': 'detail',
       'ids': ref.sourceVideoId,
-    });
+    }, abortTrigger: abortTrigger);
     final list = json['list'];
     if (list is! List || list.isEmpty || list.first is! Map) {
       throw const VideoDataException('没有找到视频详情');
@@ -85,8 +89,14 @@ class MacCmsV10Adapter
   }
 
   @override
-  Future<Video> resolvePlayback(VodSource source, VideoRef ref) async {
-    return playbackFromDetail(await fetchDetail(source, ref));
+  Future<Video> resolvePlayback(
+    VodSource source,
+    VideoRef ref, {
+    Future<void>? abortTrigger,
+  }) async {
+    return playbackFromDetail(
+      await fetchDetail(source, ref, abortTrigger: abortTrigger),
+    );
   }
 
   @override
@@ -105,13 +115,12 @@ class MacCmsV10Adapter
   }) async {
     try {
       final uri = source.baseUri.replace(queryParameters: query);
-      final response = abortTrigger == null
-          ? await client.get(uri).timeout(const Duration(seconds: 12))
-          : await http.Response.fromStream(
-              await client.send(
-                http.AbortableRequest('GET', uri, abortTrigger: abortTrigger),
-              ),
-            ).timeout(const Duration(seconds: 12));
+      final response = await getVodResponse(
+        client,
+        uri,
+        timeout: const Duration(seconds: 12),
+        abortTrigger: abortTrigger,
+      );
       if (response.statusCode != 200) {
         throw VideoDataException.http(response);
       }
@@ -222,13 +231,17 @@ class MacCmsV10Adapter
       if (cut <= 0) continue;
       final name = item.substring(0, cut).trim();
       final url = item.substring(cut + 1).trim();
-      if (name.isEmpty || !seen.add(name)) continue;
+      if (name.isEmpty) continue;
       if (requireUrl) {
+        // Distinct URLs with the same label are ambiguous. Keep both so
+        // playback and signed-URL refresh can reject the duplicate safely.
         if (Uri.tryParse(url)?.hasScheme != true ||
             !url.startsWith('https://') ||
             !seen.add(url)) {
           continue;
         }
+      } else if (!seen.add(name)) {
+        continue;
       }
       result.add(
         Episode(

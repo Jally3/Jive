@@ -402,6 +402,54 @@ void main() {
       );
     });
 
+    test(
+      'a legacy partial record without an extension still uses the part file',
+      () async {
+        final id = 'sha256:${'a' * 64}';
+        final created = entry('legacy').copyWith(downloadOrigin: true);
+        await store.saveState(
+          RevisionState.fromEntry(
+            created,
+            resources: {
+              id: const CacheResourceRecord(
+                resourceType: CacheResourceType.segment,
+                status: CacheResourceStatus.partial,
+                size: 2,
+                ext: '',
+              ),
+            },
+          ),
+        );
+        final part = store.partialFile('cklegacy', 'rklegacy', id);
+        await part.parent.create(recursive: true);
+        await part.writeAsBytes([1, 2]);
+        final manager = CacheManager(store: store, diskSpace: disk);
+        await manager.initialize();
+        expect((await manager.getEntry(created.key))!.partialBytes, 2);
+        expect(await manager.cachedResourceExt(created.key, id), isNull);
+        expect(await part.exists(), isTrue);
+      },
+    );
+
+    test(
+      'an identical revision cannot turn another season into a download',
+      () async {
+        final manager = CacheManager(store: store, diskSpace: disk);
+        await manager.initialize();
+        final first = await manager.upsertEntry(entry('shared'));
+        final other = CacheEntry.fromJson({
+          ...first.toJson(),
+          'title': '影片shared 第二季',
+        });
+        await expectLater(
+          manager.upsertDownloadEntry(other),
+          throwsA(isA<CacheIdentityConflict>()),
+        );
+        expect((await manager.getEntry(first.key))!.downloadOrigin, isFalse);
+        expect(await manager.deleteEntry(first.key), DeleteResult.deleted);
+      },
+    );
+
     test('upsertDownloadEntry marks and acquires atomically', () async {
       final manager = CacheManager(store: store, diskSpace: disk);
       await manager.initialize();
@@ -702,6 +750,104 @@ void main() {
         expect(stats.entries.single.offlinePlayable, isFalse);
         expect(stats.entries.single.committedResourceCount, 0);
         expect(stats.entries.single.completeBytes, 0);
+      },
+    );
+
+    test(
+      'initialize rejects a truncated download across restarts until replaced',
+      () async {
+        final manager = CacheManager(store: store, diskSpace: disk);
+        await manager.initialize();
+        final download = await manager.upsertDownloadEntry(entry('1'));
+        final key = download.entry.key;
+        final id = 'sha256:${'a' * 64}';
+        await store.saveSourceManifest('ck1', 'rk1', '#EXTM3U');
+        await store.saveProxyManifest('ck1', 'rk1', '#EXTM3U');
+        await manager.setExpectations(key, 1, requireFinalization: true);
+        final file = store.resourceFile('ck1', 'rk1', id, 'ts');
+        await file.parent.create(recursive: true);
+        await file.writeAsBytes(List.filled(100, 1));
+        final lease = await manager.reserve(key, 100);
+        await lease!.commitResource(resourceId: id, size: 100, ext: 'ts');
+        expect(await manager.finalizeEntry(key), isTrue);
+        await download.ref.dispose();
+        await manager.flush();
+
+        await file.writeAsBytes([1, 1, 1]);
+        final part = store.partialFile('ck1', 'rk1', id);
+        await part.parent.create(recursive: true);
+        await part.writeAsBytes([2, 2]); // 同 ID 的无记录残留不能用于续传。
+
+        final first = CacheManager(store: store, diskSpace: disk);
+        final second = CacheManager(store: store, diskSpace: disk);
+        for (final restored in [first, second]) {
+          await restored.initialize();
+          final current = (await restored.getEntry(key))!;
+          expect(current.offlinePlayable, isFalse);
+          expect(current.status, CacheEntryStatus.partial);
+          expect(current.committedResourceCount, 0);
+          expect(current.completeBytes, 0);
+          expect(current.partialBytes, 0);
+          expect(await restored.findOffline('ck1', ''), isNull);
+          expect(await restored.cachedResourceExt(key, id), isNull);
+          expect(await restored.finalizeEntry(key), isFalse);
+          expect(await file.exists(), isFalse);
+          expect(await part.exists(), isFalse);
+        }
+
+        final retry = await second.reserve(key, 100);
+        await part.writeAsBytes(List.filled(100, 3));
+        await part.rename(file.path);
+        await retry!.commitResource(resourceId: id, size: 100, ext: 'ts');
+        await second.flush();
+        final repaired = (await second.findOffline('ck1', ''))!;
+        expect(repaired.committedResourceCount, 1);
+        expect(repaired.completeBytes, 100);
+        expect(repaired.partialBytes, 0);
+      },
+    );
+
+    test(
+      'initialize rejects a persisted size mismatch but recovers a renamed part',
+      () async {
+        final created = entry('1').copyWith(downloadOrigin: true);
+        final damagedId = 'sha256:${'a' * 64}';
+        final renamedId = 'sha256:${'b' * 64}';
+        // 旧版正向对账落盘后中断：损坏文件保留正式扩展名，续传记录为 part。
+        await store.saveState(
+          RevisionState.fromEntry(
+            created,
+            resources: {
+              damagedId: CacheResourceRecord(
+                resourceType: CacheResourceType.segment,
+                status: CacheResourceStatus.partial,
+                size: 3,
+                ext: 'ts',
+              ),
+              renamedId: CacheResourceRecord(
+                resourceType: CacheResourceType.segment,
+                status: CacheResourceStatus.partial,
+                size: 2,
+                ext: 'part',
+              ),
+            },
+          ),
+        );
+        final damaged = store.resourceFile('ck1', 'rk1', damagedId, 'ts');
+        final renamed = store.resourceFile('ck1', 'rk1', renamedId, 'ts');
+        await damaged.parent.create(recursive: true);
+        await damaged.writeAsBytes([1, 1, 1]);
+        await renamed.writeAsBytes([2, 2, 2, 2]);
+
+        final restored = CacheManager(store: store, diskSpace: disk);
+        await restored.initialize();
+        expect(
+          await restored.cachedResourceExt(created.key, damagedId),
+          isNull,
+        );
+        expect(await damaged.exists(), isFalse);
+        expect(await restored.cachedResourceExt(created.key, renamedId), 'ts');
+        expect((await restored.stats()).usedBytes, 4);
       },
     );
 

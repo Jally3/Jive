@@ -71,16 +71,23 @@ class _PlaybackCompatibilityRestoreState
         if (source == null || !source.enabled) {
           throw StateError('source unavailable');
         }
-        video = await ref
-            .read(videoRepositoryProvider)
-            .resolvePlayback(
-              source,
-              VideoRef(
-                sourceId: saved.sourceId,
-                sourceVideoId: saved.sourceVideoId,
-              ),
-              forceRefresh: true,
-            );
+        final repository = ref.read(videoRepositoryProvider);
+        final original = Video(
+          id: saved.sourceVideoId,
+          sourceId: saved.sourceId,
+          title: saved.title,
+        );
+        final response = await repository.resolvePlayback(
+          source,
+          original.ref,
+          forceRefresh: true,
+        );
+        video = repository.checkedVideo(
+          source,
+          original,
+          response,
+          fromListing: true,
+        );
         selection = selectionForCompatibilityResume(saved, video);
       }
       if (!mounted) return;

@@ -14,9 +14,51 @@ final screenAwakeControllerProvider = Provider<ScreenAwakeController>((ref) {
 });
 
 final screenAwakeRouteObserverProvider =
-    Provider<RouteObserver<PageRoute<dynamic>>>(
-      (ref) => RouteObserver<PageRoute<dynamic>>(),
-    );
+    Provider<RouteObserver<PageRoute<dynamic>>>((ref) => AppPageObserver());
+
+/// A menu or sheet leaves the page visible. If another page is pushed while
+/// the menu is open, notify the page underneath it, too.
+class AppPageObserver extends RouteObserver<PageRoute<dynamic>> {
+  final _pages = <PageRoute<dynamic>>[];
+
+  PageRoute<dynamic>? get currentPage => _pages.lastOrNull;
+
+  @override
+  void didPush(Route<dynamic> route, Route<dynamic>? previousRoute) {
+    if (route is! PageRoute<dynamic>) return;
+    if (previousRoute == null) _pages.clear();
+    final previousPage = currentPage;
+    _pages.add(route);
+    super.didPush(route, previousPage);
+  }
+
+  @override
+  void didPop(Route<dynamic> route, Route<dynamic>? previousRoute) {
+    final wasCurrent = route == currentPage;
+    _pages.remove(route);
+    if (wasCurrent) super.didPop(route, currentPage);
+  }
+
+  @override
+  void didRemove(Route<dynamic> route, Route<dynamic>? previousRoute) {
+    didPop(route, previousRoute);
+  }
+
+  @override
+  void didReplace({Route<dynamic>? newRoute, Route<dynamic>? oldRoute}) {
+    final index = oldRoute is PageRoute<dynamic>
+        ? _pages.indexOf(oldRoute)
+        : -1;
+    if (index >= 0 && newRoute is PageRoute<dynamic>) {
+      _pages[index] = newRoute;
+      if (newRoute == currentPage) super.didPush(newRoute, oldRoute);
+    } else if (oldRoute != null && index >= 0) {
+      didPop(oldRoute, null);
+    } else if (newRoute is PageRoute<dynamic>) {
+      didPush(newRoute, oldRoute);
+    }
+  }
+}
 
 /// Combines requests from visible pages so one page cannot release another's
 /// screen-awake request. This controls the display only, not background work.

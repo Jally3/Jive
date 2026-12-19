@@ -2,20 +2,37 @@ part of 'download_task_manager.dart';
 
 extension _IosTransfer on DownloadTaskManager {
   Future<void> _restoreIos() async {
+    bool recoverable(DownloadTask task) =>
+        task.status == DownloadTaskStatus.queued ||
+        task.waitingForAutomaticResume ||
+        (task.status == DownloadTaskStatus.failed &&
+            task.error == DownloadFailureReason.quotaExceeded);
+
     final revisions = <String, String>{
       for (final task in tasks)
-        if (task.revisionKeyHash != null &&
-            (task.status == DownloadTaskStatus.queued ||
-                (task.status == DownloadTaskStatus.paused &&
-                    task.pauseReason == DownloadPauseReason.network)))
+        if ((!_retryIosRestore || _awaitingRestore.contains(task.taskId)) &&
+            !_shouldStop(task.taskId) &&
+            !task.requiresSelection &&
+            task.revisionKeyHash != null &&
+            recoverable(task))
           task.taskId: task.revisionKeyHash!,
     };
+    _awaitingRestore.addAll(revisions.keys);
     try {
       final jobs = await ios!.restore(revisions);
       for (final job in jobs.entries) {
-        if (!revisions.containsKey(job.key)) continue;
+        final task = _tasks[job.key];
+        if (task == null ||
+            _shouldStop(job.key) ||
+            !recoverable(task) ||
+            !revisions.containsKey(job.key) ||
+            task.revisionKeyHash != revisions[job.key]) {
+          await ios!.cancel(job.value).catchError((Object _) {});
+          continue;
+        }
         _hosted[job.key] = job.value;
-        _tasks[job.key] = _tasks[job.key]!.copyWith(
+        if (task.status == DownloadTaskStatus.failed) continue;
+        _tasks[job.key] = task.copyWith(
           status: DownloadTaskStatus.queued,
           clearPauseReason: true,
         );
@@ -23,7 +40,24 @@ extension _IosTransfer on DownloadTaskManager {
       _iosAvailable = true;
     } on MissingPluginException {
       // A build without the native plugin keeps foreground downloads.
+    } on PlatformException {
+      // Protected storage may be inaccessible before first unlock. Do not
+      // replace or duplicate an unknown native job; local results stay usable.
+      _retryIosRestore = true;
+      for (final id in revisions.keys) {
+        final task = _tasks[id];
+        if (task == null || _shouldStop(id) || !recoverable(task)) continue;
+        if (task.status != DownloadTaskStatus.failed) {
+          _tasks[id] = task.copyWith(
+            status: DownloadTaskStatus.paused,
+            pauseReason: DownloadPauseReason.lifecycle,
+          );
+        }
+      }
+      return;
     }
+    _retryIosRestore = false;
+    _awaitingRestore.clear();
   }
 
   void _showPhase(String id, DownloadPhase phase) {
@@ -43,6 +77,26 @@ extension _IosTransfer on DownloadTaskManager {
     if (token != null) {
       // The next restore also prunes jobs without a live task/revision.
       await ios!.cancel(token).catchError((Object _) {});
+    } else if (_awaitingRestore.contains(id) && _shouldStop(id)) {
+      final revision = _tasks[id]?.revisionKeyHash;
+      if (revision == null) return;
+      // A retry must still reconcile with the system before starting another
+      // attempt. In particular, protected storage may still be inaccessible.
+      await ios!.cancelTask(id, revision).catchError((Object _) {});
+    }
+  }
+
+  Future<bool> _holdIos(String id) async {
+    final token = _hosted[id];
+    if (token == null || _shouldStop(id)) return false;
+    try {
+      await ios!.hold(token);
+      return _hosted[id] == token;
+    } on PlatformException {
+      // A bridge that cannot stop the job must not keep scheduling work.
+      return false;
+    } on MissingPluginException {
+      return false;
     }
   }
 
@@ -56,16 +110,18 @@ extension _IosTransfer on DownloadTaskManager {
     required int expected,
     required ResourceFetcher Function(IosFile) makeFetcher,
   }) async {
-    final catalog = await cacheManager.resourceCatalog(entry.key);
-    final missing = <String, Uri>{};
-    for (final item in media) {
-      final saved = catalog[item.key];
-      if (saved?.complete == true) {
-        _resourceLengths[taskId]?[item.key] = saved!.size;
-      } else {
-        missing[item.key] = item.value;
-      }
+    final missing = Map.fromEntries(media);
+    Future<void> reconcile() async {
+      final catalog = await cacheManager.resourceCatalog(entry.key);
+      missing.removeWhere((id, _) {
+        final saved = catalog[id];
+        if (saved == null || !saved.complete) return false;
+        _resourceLengths[taskId]?[id] = saved.size;
+        return true;
+      });
     }
+
+    await reconcile();
     if (missing.isEmpty) return true;
     if (attempt.isCancelled) throw const _DownloadInterrupted();
     var token = _hosted[taskId];
@@ -118,6 +174,16 @@ extension _IosTransfer on DownloadTaskManager {
       }
       clock.reset();
       lastBytes = snapshot.bytes;
+      // A playback session may have committed the same revision while the
+      // system job was waiting. Avoid copying the catalog on every idle poll.
+      final current = await cacheManager.getEntry(entry.key);
+      if (current != null &&
+          current.committedResourceCount > expected - missing.length) {
+        await reconcile();
+        await _updateProgress(taskId, entry.key, expected);
+        if (missing.isEmpty) return true;
+      }
+      if (snapshot.files.isNotEmpty) await cacheManager.refreshQuota();
       for (final staged in snapshot.files) {
         if (attempt.isCancelled) throw const _DownloadInterrupted();
         final id = staged.id;
@@ -150,6 +216,9 @@ extension _IosTransfer on DownloadTaskManager {
         // between writing the cache index and releasing this staged file.
         if (!attempt.isCancelled && await staged.file.exists()) {
           await staged.file.delete();
+          // The staged file was counted as non-cache disk usage. Recompute
+          // after unlinking, before reserving space for the next copy.
+          await cacheManager.refreshQuota();
         }
       }
       if (missing.isEmpty) return true;

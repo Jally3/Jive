@@ -274,6 +274,7 @@ class SourceHealthService extends ChangeNotifier {
     SourceHealthOutcome outcome, {
     SourceFailureReason? reason,
     Duration? retryAfter,
+    bool? automatic,
   }) {
     if (op.completed) return;
     op.completed = true;
@@ -294,7 +295,7 @@ class SourceHealthService extends ChangeNotifier {
       outcome: outcome,
       latencyMs: op.elapsed.elapsedMilliseconds,
       reason: reason,
-      automatic: op.automatic,
+      automatic: automatic ?? op.automatic,
       session: op.session,
     );
     r.samples.add(sample);
@@ -333,7 +334,7 @@ class SourceHealthService extends ChangeNotifier {
       }
       r.latest = sample;
       r.session = _session;
-      if (!op.automatic) r.manual = sample.finishedAt;
+      if (!sample.automatic) r.manual = sample.finishedAt;
       if (outcome == SourceHealthOutcome.success) {
         r.level = 0;
         r.failures = 0;
@@ -432,6 +433,8 @@ class SourceHealthService extends ChangeNotifier {
     SourceCapability capability,
     Future<T> Function() request, {
     bool automatic = false,
+    // A shared request may gain or lose its manual subscriber while in flight.
+    bool Function()? automaticAtCompletion,
     Future<void>? abortTrigger,
     Duration? timeout,
   }) async {
@@ -448,7 +451,11 @@ class SourceHealthService extends ChangeNotifier {
         ]);
       }
       final result = await future;
-      completeOperation(op, SourceHealthOutcome.success);
+      completeOperation(
+        op,
+        SourceHealthOutcome.success,
+        automatic: automaticAtCompletion?.call(),
+      );
       return result;
     } catch (error) {
       final reason = classifyError(error);
@@ -473,6 +480,7 @@ class SourceHealthService extends ChangeNotifier {
             : SourceHealthOutcome.failure,
         reason: reason,
         retryAfter: error is SourceHealthFailure ? error.retryAfter : null,
+        automatic: automaticAtCompletion?.call(),
       );
       rethrow;
     }

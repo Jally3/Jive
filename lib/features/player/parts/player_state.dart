@@ -73,6 +73,7 @@ abstract class PlayerStateBase extends ConsumerState<PlayerPage>
   late final ScreenAwakeController screenAwakeController;
   final Object screenAwakeOwner = Object();
   VideoPlayerController? controller;
+  VideoPlayerController? _startingController;
   late Episode episode;
   late Video _activeVideo;
   String? _sourceToRemember;
@@ -122,8 +123,17 @@ abstract class PlayerStateBase extends ConsumerState<PlayerPage>
   bool _speedMenuOpen = false;
   bool _screenLocked = false;
   bool _lockButtonVisible = true;
+  // 会话是否允许播放：普通页面需同时在前台且可见，小窗按各自的生命周期判断。
   bool _isAppForeground = true;
-  bool _systemPip = false;
+  bool _pageVisible = true;
+  bool get _systemPip;
+  // 其他播放器接管播放后，原画中画只保留系统通道，直到收到 exit。
+  bool _pipSuspended = false;
+  bool get _pipPlaying =>
+      !_pipSuspended &&
+      _playbackDesired &&
+      !failed &&
+      controller?.value.isCompleted != true;
   bool get _inSmallWindow;
   AppLifecycleState? _appLifecycle;
   void _applyPlaybackLifecycle(AppLifecycleState state);
@@ -140,6 +150,24 @@ abstract class PlayerStateBase extends ConsumerState<PlayerPage>
   PlaybackStatus get playbackStatus => _playbackStatus.value;
   set playbackStatus(PlaybackStatus status) => _playbackStatus.value = status;
   bool playbackToggleInFlight = false;
+
+  // 首次起播和恢复播放都可能卡在平台回执上。期间页面离开又返回时，
+  // 新的恢复请求会因控制器还未安装或切换仍在进行而被跳过。
+  void _resumeInterruptedPlay(VideoPlayerController current, int generation) {
+    if (generation == _lifecycleGeneration ||
+        !mounted ||
+        !identical(controller, current) ||
+        !_isAppForeground ||
+        !_playbackDesired ||
+        failed ||
+        !current.value.isInitialized ||
+        current.value.isPlaying ||
+        current.value.isCompleted) {
+      return;
+    }
+    unawaited(_resumePlayback(current));
+  }
+
   bool isSeeking = false;
   final ValueNotifier<Duration?> previewPosition = ValueNotifier(null);
   final ValueNotifier<Duration?> seekClock = ValueNotifier(null);
@@ -202,7 +230,7 @@ abstract class PlayerStateBase extends ConsumerState<PlayerPage>
   /// 退出播放器时是否立即清理本次播放的缓存条目（自动清理设置驱动）。
   /// 设置未加载完成前保守起见不清理（默认项是 1 小时后，不退出即清）。
   bool _cleanCacheOnExit = false;
-  Set<String> _downloadedEpisodeKeys = const {};
+  Map<String, DownloadTask> _downloadedEpisodes = const {};
 
   late final SourceHealthService _sourceHealthService;
   SourceHealthOperation? _playbackHealthOperation;

@@ -3,6 +3,9 @@
 /// 磁盘路径与 IO 见 cache_index.dart 的 CacheIndexStore。
 library;
 
+import '../../domain/search_identity.dart';
+import '../../domain/video.dart';
+
 const int cacheSchemaVersion = 1;
 
 final RegExp _resourceIdPattern = RegExp(r'^sha256:[0-9a-f]{64}$');
@@ -131,6 +134,16 @@ class CacheEntry {
   final String? errorSummary;
 
   String get key => '$contentKeyHash|$revisionKeyHash';
+
+  /// Older keys contain source and episode IDs but a provider may reuse both.
+  /// Keep unnamed legacy records usable when no label is available to compare.
+  bool matchesLabels(String currentTitle, String currentEpisode) =>
+      (currentTitle.trim().isEmpty ||
+          matchesSavedVideoTitle(title, currentTitle)) &&
+      (episodeName.trim().isEmpty ||
+          currentEpisode.trim().isEmpty ||
+          normalizeEpisodeLabel(episodeName) ==
+              normalizeEpisodeLabel(currentEpisode));
 
   double get progress => expectedResourceCount <= 0
       ? 0

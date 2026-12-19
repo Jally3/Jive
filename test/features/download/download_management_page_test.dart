@@ -50,9 +50,207 @@ DownloadTask _task(
       : null,
 );
 
+class _DownloadActions implements DownloadTaskManager {
+  final paused = <String>[];
+  final deleted = <String>[];
+  final resumed = <String>[];
+  final allowedOnce = <String>[];
+  final firstResume = Completer<void>();
+  bool cellularBlocked = false;
+  int pauseAllCalls = 0;
+
+  @override
+  int resumeGeneration(String taskId) =>
+      paused.where((id) => id == taskId).length;
+
+  @override
+  Future<DownloadResumeResult> resume(
+    String taskId, {
+    bool allowCellularOnce = false,
+  }) async {
+    if (allowCellularOnce) {
+      allowedOnce.add(taskId);
+      return DownloadResumeResult.started;
+    }
+    resumed.add(taskId);
+    if (taskId == 'a') await firstResume.future;
+    return cellularBlocked
+        ? DownloadResumeResult.blockedByCellular
+        : DownloadResumeResult.started;
+  }
+
+  @override
+  Future<void> pause(
+    String taskId, {
+    bool waitUntilPaused = false,
+    DownloadPauseReason reason = DownloadPauseReason.user,
+  }) async {
+    if (reason == DownloadPauseReason.user) paused.add(taskId);
+  }
+
+  @override
+  Future<void> pauseAll() async {
+    pauseAllCalls++;
+  }
+
+  @override
+  Future<void> removeTask(String taskId) async {
+    deleted.add(taskId);
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+Future<_DownloadActions> _pumpActions(
+  WidgetTester tester,
+  List<DownloadTask> tasks,
+) async {
+  final manager = _DownloadActions();
+  await tester.pumpWidget(
+    ProviderScope(
+      overrides: [
+        downloadManagerProvider.overrideWith((_) async => manager),
+        downloadTasksProvider.overrideWith((_) => Stream.value(tasks)),
+      ],
+      child: const MaterialApp(home: DownloadManagementPage()),
+    ),
+  );
+  await tester.pumpAndSettle();
+  return manager;
+}
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   setUp(() => SharedPreferences.setMockInitialValues({}));
+
+  for (final (first, secondTitle) in [
+    ('测试影片 第一季', '测试影片 第二季'),
+    ('测试影片', '测试影片 S2 国语'),
+  ]) {
+    testWidgets('group delete excludes the other season: $secondTitle', (
+      tester,
+    ) async {
+      final manager = await _pumpActions(tester, [
+        _task('a', DownloadTaskStatus.completed, title: first),
+        _task('b', DownloadTaskStatus.completed, title: secondTitle),
+        _task(
+          'c',
+          DownloadTaskStatus.completed,
+          title: '$first HD',
+          episode: '第2集',
+        ),
+      ]);
+      await tester.tap(find.text(first));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('download-task-row-b')), findsNothing);
+      expect(find.text(secondTitle), findsOneWidget);
+      await tester.longPress(find.text(first));
+      await tester.pumpAndSettle();
+      expect(find.text('已选 2 项'), findsOneWidget);
+      await tester.tap(find.widgetWithText(TextButton, '删除'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(FilledButton, '删除'));
+      await tester.pumpAndSettle();
+      expect(manager.deleted, unorderedEquals(['a', 'c']));
+    });
+  }
+
+  for (final action in ['single', 'selected', 'all', 'mixed']) {
+    testWidgets('manual pause reaches waiting transfers: $action', (
+      tester,
+    ) async {
+      final manager = await _pumpActions(tester, [
+        _task(
+          'restore',
+          DownloadTaskStatus.paused,
+          pauseReason: DownloadPauseReason.lifecycle,
+        ),
+        if (action == 'mixed') ...[
+          _task('active', DownloadTaskStatus.downloading, episode: '第2集'),
+          _task(
+            'network',
+            DownloadTaskStatus.paused,
+            episode: '第3集',
+            pauseReason: DownloadPauseReason.network,
+          ),
+          _task(
+            'manual',
+            DownloadTaskStatus.paused,
+            episode: '第4集',
+            pauseReason: DownloadPauseReason.user,
+          ),
+        ],
+      ]);
+      if (action == 'all') {
+        expect(find.text('全部暂停'), findsOneWidget);
+        await tester.tap(find.text('全部暂停'));
+        await tester.pumpAndSettle();
+        expect(manager.pauseAllCalls, 1);
+      } else if (action == 'single') {
+        await tester.tap(find.text('测试影片'));
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const ValueKey('download-resume-restore')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const ValueKey('download-pause-restore')),
+          findsOneWidget,
+        );
+        await tester.tap(find.byKey(const ValueKey('download-pause-restore')));
+        await tester.pumpAndSettle();
+        expect(manager.paused, ['restore']);
+      } else {
+        await tester.longPress(find.text('测试影片'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.widgetWithText(TextButton, '暂停'));
+        await tester.pumpAndSettle();
+        expect(
+          manager.paused,
+          unorderedEquals([
+            'restore',
+            if (action == 'mixed') ...['active', 'network'],
+          ]),
+        );
+      }
+    });
+  }
+
+  for (final cellular in [false, true]) {
+    testWidgets(
+      'a later single pause wins during resume all: cellular=$cellular',
+      (tester) async {
+        final manager = await _pumpActions(tester, [
+          for (final id in (cellular ? ['b', 'a'] : ['a', 'b']))
+            _task(
+              id,
+              DownloadTaskStatus.paused,
+              episode: '剧集$id',
+              pauseReason: DownloadPauseReason.lifecycle,
+            ),
+        ]);
+        manager.cellularBlocked = cellular;
+        await tester.tap(find.text('测试影片'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('全部继续'));
+        await tester.pump();
+        expect(manager.resumed, contains('a'));
+        await tester.tap(find.byKey(const ValueKey('download-pause-b')));
+        await tester.pumpAndSettle();
+        expect(manager.paused, ['b']);
+        manager.firstResume.complete();
+        await tester.pumpAndSettle();
+        if (cellular) {
+          expect(find.textContaining('《测试影片》剧集a'), findsOneWidget);
+          await tester.tap(find.widgetWithText(FilledButton, '继续下载'));
+          await tester.pumpAndSettle();
+          expect(manager.allowedOnce, ['a']);
+        }
+        expect(manager.resumed, cellular ? ['b', 'a'] : ['a']);
+      },
+    );
+  }
 
   testWidgets('download page renders all statuses without overflow', (
     tester,

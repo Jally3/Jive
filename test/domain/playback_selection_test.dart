@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
+import 'package:jive/data/vod_source/adapters/age_adapter.dart';
 import 'package:jive/data/vod_source/adapters/mac_cms_v10_adapter.dart';
 import 'package:jive/domain/playback_selection.dart';
 import 'package:jive/domain/playback_source.dart';
@@ -9,6 +10,313 @@ import 'package:jive/domain/video.dart';
 import 'package:jive/domain/vod_source.dart';
 
 void main() {
+  test(
+    'AGE keeps the validated segment and separates its cache identity',
+    () async {
+      final client = MockClient(
+        (_) async => http.Response.bytes(
+          utf8.encode(
+            jsonEncode({
+              'player_jx': {'zj': 'https://cdn.example.com/m3u8/?url='},
+              'video': {
+                'id': 9,
+                'name': '剧名 第二季',
+                'playlists': {
+                  'ffm3u8': [
+                    ['第1集（上）', 'upper'],
+                    ['第1集（下）', 'lower'],
+                    ['第2集', 'second'],
+                  ],
+                },
+              },
+            }),
+          ),
+          200,
+        ),
+      );
+      addTearDown(client.close);
+      final video = await AgeAdapter(client).resolvePlayback(
+        VodSource(
+          id: 'age',
+          name: 'AGE',
+          baseUri: Uri.parse('https://age.example.com'),
+          adapterType: AgeAdapter.adapterTypeName,
+        ),
+        const VideoRef(sourceId: 'age', sourceVideoId: '9'),
+      );
+      const prior = Episode(id: '1', name: '第1集 (下)', url: '');
+      final target = matchSourceSwitchEpisode(prior, video.episodes)!;
+      final lower = selectionFor(video, target)!;
+      final upper = selectionFor(video, video.episodes.first)!;
+      expect(lower.episode.name, '第1集（下）');
+      expect(lower.playbackSource.url.queryParameters['url'], 'lower');
+      expect(lower.episodeIdentity, isNot(upper.episodeIdentity));
+      expect(indexOfEpisode(video.episodes, lower.episode), 1);
+      expect(
+        selectionFor(video, video.episodes.last)!.episodeIdentity,
+        'age:episode:num:2',
+      );
+      final refreshed = refreshSelectionFor(
+        freshVideo: video,
+        priorEpisode: prior,
+        previousSelection: lower,
+      )!;
+      expect(refreshed.episodeIdentity, lower.episodeIdentity);
+      expect(refreshed.playbackSource.url.queryParameters['url'], 'lower');
+    },
+  );
+
+  test(
+    'a higher-ranked line cannot substitute another segment with the same id',
+    () {
+      const lower = Episode(
+        id: '1',
+        name: '第1期（下）',
+        url: 'https://cdn/lower.mp4',
+        identity: 'episode:1',
+      );
+      const upper = Episode(
+        id: '1',
+        name: '第1期（上）',
+        url: 'https://cdn/upper.m3u8',
+        identity: 'episode:1',
+      );
+      const original = PlaybackLine(
+        id: '0',
+        name: 'A',
+        identity: 'a',
+        episodes: [lower],
+      );
+      const other = PlaybackLine(
+        id: '1',
+        name: 'B',
+        identity: 'b',
+        episodes: [upper],
+      );
+      const video = Video(
+        id: '1',
+        title: '节目',
+        episodes: [lower],
+        playbackLines: [original, other],
+      );
+      final selection = selectionFor(video, lower)!;
+      expect(selection.playbackLineIdentity, 'a');
+      expect(selection.episode, same(lower));
+      expect(
+        selectionFor(video.copyWith(playbackLines: [other]), lower),
+        isNull,
+      );
+    },
+  );
+
+  test(
+    'a preferred line with both episode 3 and its lower half keeps the original line',
+    () {
+      const original = Episode(
+        id: '3',
+        name: '第3集',
+        url: 'https://a.example.com/play/3',
+        identity: 'a:3',
+      );
+      const direct = Episode(
+        id: '3',
+        name: '第3集',
+        url: 'https://b.example.com/3.m3u8',
+        identity: 'b:3',
+      );
+      const lower = Episode(
+        id: '4',
+        name: '第3集下',
+        url: 'https://b.example.com/lower.m3u8',
+        identity: 'b:4',
+      );
+      const video = Video(
+        id: '1',
+        title: '节目',
+        episodes: [original],
+        playbackLines: [
+          PlaybackLine(id: '0', name: 'A', identity: 'a', episodes: [original]),
+          PlaybackLine(
+            id: '1',
+            name: 'B',
+            identity: 'b',
+            episodes: [direct, lower],
+          ),
+        ],
+      );
+      expect(preferredPlaybackLine(video)!.identity, 'b');
+      final selected = selectionFor(video, original)!;
+      expect(selected.playbackLineIdentity, 'a');
+      expect(selected.episode, same(original));
+      expect(playbackEpisodeFor(video, original), same(original));
+    },
+  );
+
+  test(
+    'duplicate identities require a unique full segment even after reordering',
+    () {
+      const lower = Episode(
+        id: '1',
+        name: '第1期（下）',
+        url: 'https://cdn/lower.mp4',
+        identity: 'episode:1',
+      );
+      const upper = Episode(
+        id: '1',
+        name: '第1期（上）',
+        url: 'https://cdn/upper.mp4',
+        identity: 'episode:1',
+      );
+      const duplicate = Episode(
+        id: '1',
+        name: '第1期 (下)',
+        url: 'https://cdn/other.mp4',
+        identity: 'episode:1',
+      );
+      Video listing(List<Episode> episodes) => Video(
+        id: '1',
+        title: '节目',
+        episodes: episodes,
+        playbackLines: [
+          PlaybackLine(id: '0', name: 'A', identity: 'a', episodes: episodes),
+        ],
+      );
+      final original = listing([upper, lower]);
+      final selected = selectionFor(original, lower)!;
+      expect(selected.episode, same(lower));
+      expect(
+        selected.episodeIdentity,
+        isNot(selectionFor(original, upper)!.episodeIdentity),
+      );
+      final withDirect = original.copyWith(
+        playbackLines: [
+          ...original.playbackLines,
+          const PlaybackLine(
+            id: '1',
+            name: 'm3u8',
+            identity: 'b',
+            episodes: [
+              Episode(
+                id: '1',
+                name: '第1期（下）',
+                url: 'https://cdn/lower.m3u8',
+                identity: 'episode:1',
+              ),
+            ],
+          ),
+        ],
+      );
+      expect(selectionFor(withDirect, lower)!.playbackLineIdentity, 'a');
+      expect(
+        selectionFor(listing([duplicate, upper]), lower)!.episodeIdentity,
+        selected.episodeIdentity,
+      );
+      expect(selectionFor(listing([upper, lower, duplicate]), lower), isNull);
+      expect(indexOfEpisode([upper, lower, duplicate], lower), isNull);
+      expect(
+        refreshSelectionFor(
+          freshVideo: listing([upper]),
+          priorEpisode: lower,
+          previousSelection: selected,
+        ),
+        isNull,
+      );
+    },
+  );
+
+  for (final prefix in ['olevod:episode:99:', 'age:episode:slot:']) {
+    test(
+      'named history does not follow a reused $prefix slot to a trailer',
+      () {
+        Episode slot(int position, String name) => Episode(
+          id: '99:$position',
+          name: name,
+          url: 'https://cdn.example.com/$position.mp4',
+          identity: '$prefix$position',
+        );
+        final prior = slot(1, '第1集');
+        final trailer = slot(1, '预告片');
+        final moved = slot(2, '第 1 集');
+        final video = Video(id: '99', title: '节目', episodes: [trailer, moved]);
+        expect(playbackEpisodeFor(video, prior), same(moved));
+        expect(indexOfEpisode(video.episodes, prior), 1);
+        for (final episodes in [
+          [trailer],
+          [slot(1, '第1集'), moved],
+        ]) {
+          final changed = video.copyWith(episodes: episodes);
+          expect(playbackEpisodeFor(changed, prior), isNull);
+          expect(indexOfEpisode(episodes, prior), isNull);
+        }
+      },
+    );
+  }
+
+  test('stable history identity still takes priority after a rename', () {
+    const prior = Episode(id: '1', name: '第1集', url: '', identity: 'first');
+    const renamed = Episode(id: '7', name: '第一集', url: '', identity: 'first');
+    const other = Episode(id: '1', name: '第1集', url: '', identity: 'another');
+    const video = Video(id: '1', title: '节目', episodes: [other, renamed]);
+    expect(playbackEpisodeFor(video, prior), same(renamed));
+    expect(indexOfEpisode(video.episodes, prior), 1);
+  });
+
+  test(
+    'legacy history cannot restore a removed segment by its reused number',
+    () {
+      const upper = Episode(
+        id: '1',
+        name: '第1集（上）',
+        url: '',
+        identity: 'age:episode:num:1',
+      );
+      const lower = Episode(
+        id: '1',
+        name: '第1集（下）',
+        url: '',
+        identity: 'age:episode:num:1',
+      );
+      const video = Video(id: '1', title: '节目', episodes: [upper]);
+      expect(playbackEpisodeFor(video, lower), isNull);
+      expect(indexOfEpisode(video.episodes, lower), isNull);
+      expect(
+        indexOfEpisode(
+          video.episodes,
+          const Episode(id: '1', name: '第1集下', url: ''),
+        ),
+        isNull,
+      );
+    },
+  );
+
+  test('MacCMS keeps conflicting URLs visible to the same-name check', () async {
+    final client = MockClient(
+      (_) async => http.Response.bytes(
+        utf8.encode(
+          jsonEncode({
+            'code': 1,
+            'list': [
+              {
+                'vod_id': 7,
+                'vod_name': '测试片',
+                'vod_play_url':
+                    r'第1集$https://cdn.example.com/one.m3u8#第1集$https://cdn.example.com/two.m3u8',
+              },
+            ],
+          }),
+        ),
+        200,
+      ),
+    );
+    addTearDown(client.close);
+    final video = await MacCmsV10Adapter(client).resolvePlayback(
+      _source,
+      const VideoRef(sourceId: 'storm', sourceVideoId: '7'),
+    );
+    expect(video.playbackLines.single.episodes, hasLength(2));
+    expect(selectionFor(video, video.episodes.first), isNull);
+  });
+
   test('missing displayed episode cannot match a renumbered playable id', () {
     const missing = Episode(id: '1', name: '第1集', url: '', identity: 'raw:0');
     const second = Episode(

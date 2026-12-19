@@ -1,5 +1,7 @@
 import 'dart:async';
+import 'dart:convert';
 
+import 'package:crypto/crypto.dart';
 import 'package:flutter/services.dart';
 
 import 'download_task_manager.dart';
@@ -69,12 +71,14 @@ class IosDownloadBatch {
 
     final total = current.length;
     final finished = total > 0 && completed + failed == total;
+    final notify = finished && !stopped;
     if (finished) _members.clear();
     return {
       'members': _members.toList()..sort(),
       'completed': completed,
       'failed': failed,
-      'notify': finished && !stopped,
+      'notify': notify,
+      if (notify) 'resultIds': current.values.map(_resultId).toList(),
       if (active) ...{
         'percent': (100 * progress / total).floor().clamp(0, 99),
         'speed': speed,
@@ -88,6 +92,39 @@ class IosDownloadBatch {
       },
     };
   }
+
+  // A retry may reuse a task ID. Match the exact terminal result without
+  // persisting any media metadata in the notification queue.
+  static String _resultId(DownloadTask task) {
+    final generation = jsonEncode([
+      task.taskId,
+      task.createdAtMs,
+      task.updatedAtMs,
+      task.revisionKeyHash,
+      task.status.name,
+    ]);
+    return sha256.convert(utf8.encode(generation)).toString();
+  }
+
+  static Map<String, int> _confirmResults(
+    List<DownloadTask> tasks,
+    Set<String> pending,
+  ) {
+    var completed = 0, failed = 0;
+    // The manager reconciles completed entries with offlinePlayable on launch.
+    for (final task in tasks) {
+      if (pending.isEmpty) break;
+      final success = task.status == DownloadTaskStatus.completed;
+      if (!success && task.status != DownloadTaskStatus.failed) continue;
+      if (!pending.remove(_resultId(task))) continue;
+      if (success) {
+        completed++;
+      } else {
+        failed++;
+      }
+    }
+    return {'completed': completed, 'failed': failed};
+  }
 }
 
 class IosDownloadPresentation {
@@ -100,6 +137,13 @@ class IosDownloadPresentation {
   IosDownloadPresentation({required void Function() onOpen}) {
     channel.setMethodCallHandler((call) async {
       if (call.method == 'open') onOpen();
+      if (call.method == 'confirmResults') {
+        final manager = _manager;
+        if (manager == null) return null;
+        final ids = (call.arguments as List<Object?>).cast<String>().toSet();
+        return IosDownloadBatch._confirmResults(manager.tasks, ids);
+      }
+      return null;
     });
     _ready = _restore();
   }

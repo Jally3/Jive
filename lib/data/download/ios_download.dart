@@ -60,7 +60,7 @@ class IosDownload {
     } on MissingPluginException {
       return null;
     } on PlatformException catch (e) {
-      if (e.code == 'unavailable') return null;
+      if (e.code == 'unavailable' || e.code == 'storage') return null;
       rethrow;
     }
   }
@@ -85,6 +85,13 @@ class IosDownload {
 
   Future<void> cancel(String token) =>
       channel.invokeMethod<void>('cancel', token);
+
+  /// Only for an interrupted restore that did not return the attempt token.
+  Future<void> cancelTask(String taskId, String revision) => channel
+      .invokeMethod<void>('cancelTask', {'task': taskId, 'revision': revision});
+
+  /// Stop all unfinished requests but keep receipts for an explicit retry.
+  Future<void> hold(String token) => channel.invokeMethod<void>('hold', token);
 }
 
 class IosSnapshot {

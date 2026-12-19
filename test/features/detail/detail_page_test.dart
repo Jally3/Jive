@@ -24,6 +24,7 @@ import 'package:jive/domain/vod_source.dart';
 import 'package:jive/domain/watch_record.dart';
 import 'package:jive/features/detail/detail_page.dart';
 import 'package:jive/features/detail/detail_more_sources_sheet.dart';
+import 'package:jive/features/detail/widgets/detail_download_sheet.dart';
 import 'package:jive/features/detail/widgets/detail_source_section.dart';
 import 'package:jive/features/player/player_page.dart';
 import 'package:jive/shared/is_tv.dart';
@@ -175,12 +176,69 @@ class _DownloadSnapshotRepository extends _FakeDetailRepository {
       : fetchDetail(source, ref);
 }
 
+class _SplitLineRepository extends _FakeDetailRepository {
+  @override
+  Future<Video> fetchDetail(
+    VodSource source,
+    VideoRef ref, {
+    bool forceRefresh = false,
+  }) async {
+    const lower = Episode(
+      id: '1',
+      name: '第1集（下）',
+      identity: 'lower',
+      url: 'https://cdn.example.com/lower.m3u8',
+    );
+    const upper = Episode(
+      id: '1',
+      name: '第1集（上）',
+      identity: 'upper',
+      url: 'https://cdn.example.com/upper.m3u8',
+    );
+    return _entryVideo.copyWith(
+      episodes: const [lower],
+      playbackLines: const [
+        PlaybackLine(
+          id: '0',
+          identity: 'preferred',
+          name: 'HLS',
+          episodes: [upper],
+        ),
+        PlaybackLine(
+          id: '1',
+          identity: 'original',
+          name: 'HLS',
+          episodes: [lower],
+        ),
+      ],
+    );
+  }
+
+  @override
+  Future<Video> resolvePlayback(
+    VodSource source,
+    VideoRef ref, {
+    bool forceRefresh = false,
+  }) async => throw const VideoDataException('离线');
+}
+
 class _RecordingDownloadManager implements DownloadTaskManager {
   final enqueued = <PlaybackSelection>[];
+  String? conflictingEpisode;
+  @override
+  List<DownloadTask> tasks = [];
+
+  @override
+  Future<PlaybackSelection?> selectionForTask(DownloadTask task) async =>
+      task.selectionWithUrl(Uri.parse(task.playbackUrl));
+
   Completer<void>? firstEnqueueGate;
 
   @override
   Future<DownloadTask> enqueue(PlaybackSelection selection) async {
+    if (selection.episode.name == conflictingEpisode) {
+      throw const FormatException('已有下载使用相同标识');
+    }
     enqueued.add(selection);
     if (enqueued.length == 1) await firstEnqueueGate?.future;
     return DownloadTask(
@@ -354,6 +412,7 @@ _installPlayerPlatforms() {
 ProviderContainer _playerAwareContainer(
   VideoRepository repository, {
   HistoryRepository? history,
+  DownloadTaskManager? downloads,
 }) => ProviderContainer(
   overrides: [
     videoRepositoryProvider.overrideWithValue(repository),
@@ -367,7 +426,7 @@ ProviderContainer _playerAwareContainer(
       (ref) => Stream.value(const <DownloadTask>[]),
     ),
     downloadManagerProvider.overrideWith(
-      (ref) async => throw StateError('unused'),
+      (ref) async => downloads ?? (throw StateError('unused')),
     ),
     prefetchAheadProvider.overrideWithValue(Duration.zero),
   ],
@@ -438,6 +497,165 @@ void main() {
     expect(tester.takeException(), isNull);
     expect(find.byKey(const ValueKey('detail-playback-loading')), findsNothing);
   });
+
+  testWidgets(
+    'Syncnext retains the selected card title across detail and playback',
+    (tester) async {
+      final platforms = _installPlayerPlatforms();
+      addTearDown(platforms.restore);
+      final plugin = VodSource(
+        id: 'storm',
+        name: 'plugin',
+        baseUri: _sources.first.baseUri,
+        adapterType: 'syncnext_plugin',
+      );
+      final repository = _DownloadSnapshotRepository();
+      final response = (await repository.fetchDetail(
+        plugin,
+        _entryVideo.ref,
+      )).copyWith(title: '1');
+      repository.resolutionGate = Completer<Video>()..complete(response);
+      final container = ProviderContainer(
+        overrides: [
+          videoRepositoryProvider.overrideWithValue(repository),
+          vodSourceRegistryProvider.overrideWith(
+            (_) async => VodSourceRegistry([plugin], const {}),
+          ),
+          downloadManagerProvider.overrideWith(
+            (_) async => _RecordingDownloadManager(),
+          ),
+          downloadTasksProvider.overrideWith(
+            (_) => Stream.value(const <DownloadTask>[]),
+          ),
+          historyRepositoryProvider.overrideWithValue(_FakeHistoryRepository()),
+          prefetchAheadProvider.overrideWithValue(Duration.zero),
+        ],
+      );
+      addTearDown(container.dispose);
+      await container.read(vodSourceRegistryProvider.future);
+      await _pumpDetailPage(tester, container);
+      await tester.pump();
+      await tester.tap(find.byKey(const ValueKey('detail-play-button')));
+      await _pumpUntil(
+        tester,
+        () => find.byType(PlayerPage).evaluate().isNotEmpty,
+      );
+      final player = tester.widget<PlayerPage>(find.byType(PlayerPage));
+      expect(player.video.title, '测试剧集');
+      expect(player.selection?.title, '测试剧集');
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump();
+    },
+  );
+
+  testWidgets(
+    'a conflicting MacCMS refresh cannot be replayed from the detail cache',
+    (tester) async {
+      final platforms = _installPlayerPlatforms();
+      addTearDown(platforms.restore);
+      var requests = 0;
+      final adapter = MacCmsV10Adapter(
+        MockClient((_) async {
+          final conflict = ++requests == 2;
+          return http.Response.bytes(
+            utf8.encode(
+              jsonEncode({
+                'code': 1,
+                'list': [
+                  {
+                    'vod_id': '1',
+                    'vod_name': conflict ? '测试剧集 第二季' : '测试剧集',
+                    'vod_play_from': 'mp4',
+                    'vod_play_url': conflict
+                        ? r'第1集$https://cdn.example.com/wrong.mp4'
+                        : r'第1集$https://cdn.example.com/right.mp4',
+                  },
+                ],
+              }),
+            ),
+            200,
+          );
+        }),
+      );
+      final repository = VideoRepositoryImpl(adapterResolver: (_) => adapter);
+      final container = _playerAwareContainer(repository);
+      addTearDown(container.dispose);
+      await container.read(vodSourceRegistryProvider.future);
+      try {
+        await _pumpDetailPage(tester, container);
+        await tester.pump();
+        final wrong = await repository.resolvePlayback(
+          _sources.first,
+          _entryVideo.ref,
+          forceRefresh: true,
+        );
+        expect(wrong.title, '测试剧集 第二季');
+        await tester.tap(find.text('播放 第1集'));
+        await tester.pump();
+        await tester.pump();
+        expect(find.byType(PlayerPage), findsNothing);
+        expect(platforms.video.dataSources, isEmpty);
+        await tester.tap(find.text('播放 第1集'));
+        await _pumpUntil(tester, () => platforms.video.dataSources.isNotEmpty);
+        expect(
+          platforms.video.dataSources.single.uri,
+          'https://cdn.example.com/right.mp4',
+        );
+        expect(requests, 3);
+      } finally {
+        await tester.pumpWidget(const SizedBox.shrink());
+        repository.dispose();
+      }
+    },
+  );
+
+  testWidgets(
+    'a reused video id cannot replace the title when opening detail',
+    (tester) async {
+      final repository = _FakeDetailRepository(activeEpisodes: 2);
+      final container = _playerAwareContainer(repository);
+      addTearDown(container.dispose);
+      await container.read(vodSourceRegistryProvider.future);
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: MaterialApp(
+            home: VideoDetailPage(
+              video: _entryVideo.copyWith(title: '测试剧集 第二季'),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('detail-play-button')), findsNothing);
+      expect(find.textContaining('同一影片'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'a reused video id cannot enqueue another season from a fresh response',
+    (tester) async {
+      final repository = _DownloadSnapshotRepository();
+      final wrong = await repository.fetchDetail(
+        _sources.first,
+        _entryVideo.ref,
+      );
+      repository.resolutionGate = Completer<Video>()
+        ..complete(wrong.copyWith(title: '测试剧集 第二季'));
+      final manager = _RecordingDownloadManager();
+      final container = _container(repository, downloadManager: manager);
+      addTearDown(container.dispose);
+      await container.read(vodSourceRegistryProvider.future);
+      await _pumpDetailPage(tester, container);
+      await tester.pump();
+      await tester.tap(find.byKey(const ValueKey('detail-download-button')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('confirm-download-button')));
+      await tester.pumpAndSettle();
+      expect(manager.enqueued, isEmpty);
+      expect(find.textContaining('同一影片'), findsOneWidget);
+    },
+  );
 
   testWidgets(
     'MacCMS detail reuses its response and filtered episodes do not play another episode',
@@ -860,6 +1078,31 @@ void main() {
     },
   );
 
+  testWidgets(
+    'one conflicting selection does not block the rest of the download sheet',
+    (tester) async {
+      final manager = _RecordingDownloadManager()..conflictingEpisode = '第2集';
+      final container = _container(
+        _DownloadSnapshotRepository(),
+        downloadManager: manager,
+      );
+      addTearDown(container.dispose);
+      await container.read(vodSourceRegistryProvider.future);
+      await _pumpDetailPage(tester, container);
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('detail-download-button')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('全选'));
+      await tester.pump();
+      await tester.tap(find.byKey(const ValueKey('confirm-download-button')));
+      await tester.pump(const Duration(milliseconds: 400));
+      await tester.pump();
+      expect(manager.enqueued.map((item) => item.episode.name), ['第1集', '第3集']);
+      expect(find.textContaining('2 集，1 集无法加入'), findsOneWidget);
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
   for (final switchDuringBatch in [false, true]) {
     testWidgets(
       'download keeps original episodes when switching source during ${switchDuringBatch ? 'enqueue' : 'resolution'}',
@@ -971,6 +1214,161 @@ void main() {
       tester.element(managementButton).appColors.secondary,
     );
     expect(tester.takeException(), isNull);
+  });
+
+  test(
+    'inserted trailers and other segments cannot claim an existing download',
+    () {
+      const task = DownloadTask(
+        taskId: 'saved',
+        sourceId: 'storm',
+        sourceVideoId: '1',
+        title: '测试剧集',
+        playbackLineIdentity: 'line',
+        episodeIdentity: 'episode:1',
+        episodeId: '1',
+        episodeName: '第1集（下）',
+        status: DownloadTaskStatus.completed,
+      );
+      const trailer = Episode(
+        id: '1',
+        name: '预告片',
+        url: '',
+        identity: 'trailer',
+      );
+      const upper = Episode(
+        id: '2',
+        name: '第1集（上）',
+        url: '',
+        identity: 'episode:1',
+      );
+      const moved = Episode(
+        id: '3',
+        name: '第1集（下）',
+        url: '',
+        identity: 'episode:3',
+      );
+      expect(taskForEpisode([task], _entryVideo, trailer), isNull);
+      expect(taskForEpisode([task], _entryVideo, upper), isNull);
+      expect(taskForEpisode([task], _entryVideo, moved), task);
+      const formatted = Episode(id: '4', name: '第 1 集 (下)', url: '');
+      expect(taskForEpisode([task], _entryVideo, formatted), task);
+      final ambiguous = _entryVideo.copyWith(episodes: [moved, formatted]);
+      expect(taskForEpisode([task], ambiguous, moved), isNull);
+      expect(
+        taskForEpisode([task], _entryVideo.copyWith(title: '测试剧集 第二季'), moved),
+        isNull,
+      );
+    },
+  );
+
+  testWidgets(
+    'a reused video id cannot play an old download or resume its progress',
+    (tester) async {
+      final platforms = _installPlayerPlatforms();
+      addTearDown(platforms.restore);
+      final downloads = _RecordingDownloadManager()
+        ..tasks = const [
+          DownloadTask(
+            taskId: 'other-season',
+            sourceId: 'storm',
+            sourceVideoId: '1',
+            title: '测试剧集 第二季',
+            playbackLineIdentity: 'line',
+            episodeIdentity: 'old-slot',
+            episodeId: '2',
+            episodeName: '第1集',
+            playbackUrl: 'https://cdn.example.com/wrong.mp4',
+            status: DownloadTaskStatus.completed,
+          ),
+        ];
+      final history = HistoryRepository();
+      await history.save(
+        WatchRecord(
+          video: _entryVideo.copyWith(title: '测试剧集 第二季'),
+          episodeId: '2',
+          episodeName: '第1集',
+          episodeIdentity: 'old-slot',
+          playbackLineIdentity: 'line',
+          positionMs: 42000,
+          durationMs: 600000,
+          updatedAt: DateTime.now(),
+        ),
+      );
+      final container = _playerAwareContainer(
+        _DownloadSnapshotRepository(),
+        downloads: downloads,
+        history: history,
+      );
+      addTearDown(container.dispose);
+      await container.read(vodSourceRegistryProvider.future);
+      await _pumpDetailPage(tester, container);
+      await tester.pump();
+      await tester.tap(find.byKey(const ValueKey('detail-play-button')));
+      await _pumpUntil(
+        tester,
+        () => find.byType(PlayerPage).evaluate().isNotEmpty,
+      );
+      final player = tester.widget<PlayerPage>(find.byType(PlayerPage));
+      expect(player.selection?.episode.url, 'https://example.com/0.m3u8');
+      expect(player.resumePosition, Duration.zero);
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump();
+    },
+  );
+
+  testWidgets('offline lookup uses the line of the selected segment', (
+    tester,
+  ) async {
+    final platforms = _installPlayerPlatforms();
+    addTearDown(platforms.restore);
+    final repository = _SplitLineRepository();
+    final downloads = _RecordingDownloadManager()
+      ..tasks = const [
+        DownloadTask(
+          taskId: 'offline',
+          sourceId: 'storm',
+          sourceVideoId: '1',
+          title: '测试剧集',
+          playbackLineIdentity: 'original',
+          episodeIdentity: 'old-lower',
+          episodeId: '1',
+          episodeName: '第1集（下）',
+          status: DownloadTaskStatus.completed,
+          playbackUrl: 'https://cdn.example.com/saved.m3u8',
+        ),
+      ];
+    final history = HistoryRepository();
+    await history.save(
+      WatchRecord(
+        video: _entryVideo,
+        episodeId: '1',
+        episodeName: '第1集（下）',
+        episodeIdentity: 'old-lower',
+        playbackLineIdentity: 'original',
+        positionMs: 42000,
+        durationMs: 600000,
+        updatedAt: DateTime.now(),
+      ),
+    );
+    final container = _playerAwareContainer(
+      repository,
+      downloads: downloads,
+      history: history,
+    );
+    addTearDown(container.dispose);
+    await container.read(vodSourceRegistryProvider.future);
+    await _pumpDetailPage(tester, container);
+    await tester.pump();
+    await tester.tap(find.byKey(const ValueKey('detail-play-button')));
+    await tester.pump();
+    await tester.pump();
+    expect(find.byType(PlayerPage), findsOneWidget);
+    final player = tester.widget<PlayerPage>(find.byType(PlayerPage));
+    expect(player.selection?.episodeIdentity, 'old-lower');
+    expect(player.resumePosition, const Duration(seconds: 42));
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump();
   });
 
   testWidgets('downloaded episode uses a rounded grey check and shows toast', (

@@ -21,6 +21,7 @@ import '../../data/vod_source/vod_source_registry.dart';
 import '../../domain/video.dart';
 import '../../domain/player_exit_result.dart';
 import '../../domain/playback_selection.dart';
+import '../../domain/search_identity.dart';
 import '../../domain/vod_source.dart';
 import '../../shared/app_toast.dart';
 import '../../shared/playback_loading_view.dart';
@@ -115,11 +116,17 @@ class _VideoDetailPageState extends ConsumerState<VideoDetailPage> {
       final source = _src(sc!.activeVideo.sourceId);
       if (source == null) throw VideoDataException('未知来源');
       if (!source.enabled) throw const VideoDataException('来源已关闭，请在来源管理中开启');
-      final v = await ref
-          .read(videoRepositoryProvider)
-          .fetchDetail(source, sc!.activeVideo.ref);
+      final repository = ref.read(videoRepositoryProvider);
+      final original = sc!.activeVideo;
+      final response = await repository.fetchDetail(source, original.ref);
       if (!mounted) return;
-      final merged = _withListMetadata(widget.video, v);
+      final v = repository.checkedVideo(
+        source,
+        original,
+        response,
+        fromListing: true,
+      );
+      final merged = _withListMetadata(original, v);
       final history = await ref
           .read(watchHistoryProvider.future)
           .catchError((Object _) => <WatchRecord>[]);
@@ -145,18 +152,9 @@ class _VideoDetailPageState extends ConsumerState<VideoDetailPage> {
     }
   }
 
-  /// List cards already have a title/cover; plugin adapters often only get a
-  /// URL on the detail request and would otherwise show a raw id.
+  /// Fill in artwork and descriptions missing from a detail response.
   Video _withListMetadata(Video listed, Video fetched) {
-    final fetchedTitle = fetched.title.trim();
-    final useListedTitle =
-        listed.title.trim().isNotEmpty &&
-        (fetchedTitle.isEmpty ||
-            fetchedTitle == listed.sourceVideoId ||
-            fetchedTitle.startsWith('http') ||
-            RegExp(r'^\d+$').hasMatch(fetchedTitle));
     return fetched.copyWith(
-      title: useListedTitle ? listed.title : fetched.title,
       posterUrl: fetched.posterUrl.isEmpty
           ? listed.posterUrl
           : fetched.posterUrl,
@@ -172,18 +170,19 @@ class _VideoDetailPageState extends ConsumerState<VideoDetailPage> {
     List<WatchRecord> history,
   ) {
     final record = history
-        .where((item) => item.video.globalId == video.globalId)
+        .where(
+          (item) =>
+              item.video.ref == video.ref &&
+              matchesSavedVideoTitle(item.video.title, video.title),
+        )
         .firstOrNull;
     if (record == null || record.completed || record.positionMs <= 0) {
       return null;
     }
-    final line = preferredPlaybackLine(video);
-    if (record.playbackLineIdentity.isNotEmpty &&
-        record.playbackLineIdentity != line?.identity) {
-      return null;
-    }
+    // Match the displayed episode first. A preferred line may only carry
+    // the other part, in which case selectionFor keeps the original line.
     final episode = playbackEpisodeFor(
-      video,
+      video.copyWith(playbackLines: const []),
       Episode(
         id: record.episodeId,
         identity: record.episodeIdentity,
@@ -192,8 +191,13 @@ class _VideoDetailPageState extends ConsumerState<VideoDetailPage> {
       ),
     );
     if (episode == null) return null;
-    final index = indexOfEpisode(video.episodes, episode);
-    return index == null ? null : (index: index, record: record);
+    if (record.playbackLineIdentity.isNotEmpty) {
+      final line =
+          selectionFor(video, episode)?.playbackLineIdentity ??
+          preferredPlaybackLine(video)?.identity;
+      if (line != record.playbackLineIdentity) return null;
+    }
+    return (index: video.episodes.indexOf(episode), record: record);
   }
 
   Duration _resumePositionFor(
@@ -268,16 +272,16 @@ class _VideoDetailPageState extends ConsumerState<VideoDetailPage> {
         if (mounted) _syncSelectedFromPlayer(played);
         return;
       }
-      final source = _src(sc!.activeVideo.sourceId);
+      final source = _src(active.sourceId);
       if (source == null) throw VideoDataException('未知来源');
       if (!source.enabled) throw const VideoDataException('来源已关闭，请在来源管理中开启');
       final detailResolve = startupTrace?.startStage(
         PlaybackTraceStage.detailResolvePlayback,
       );
-      final fresh = await ref
-          .read(videoRepositoryProvider)
-          .resolvePlayback(source, sc!.activeVideo.ref);
+      final repository = ref.read(videoRepositoryProvider);
+      final response = await repository.resolvePlayback(source, active.ref);
       startupTrace?.finishStage(detailResolve);
+      final fresh = repository.checkedVideo(source, active, response);
       final favoriteRefresh = startupTrace?.startStage(
         PlaybackTraceStage.favoriteSnapshotRefresh,
       );
@@ -349,23 +353,19 @@ class _VideoDetailPageState extends ConsumerState<VideoDetailPage> {
     if (active == null || active.episodes.isEmpty) return null;
     final requested =
         active.episodes[selected.clamp(0, active.episodes.length - 1)];
-    final current = playbackEpisodeFor(active, requested) ?? requested;
-    final lineIdentity = preferredPlaybackLine(active)?.identity;
+    final selection = selectionFor(active, requested);
+    if (selection == null) return null;
     try {
       final manager = await ref.read(downloadManagerProvider.future);
       final task = manager.tasks
           .where(
             (item) =>
                 item.status == DownloadTaskStatus.completed &&
-                item.sourceId == active.sourceId &&
-                item.sourceVideoId == active.sourceVideoId &&
-                item.playbackLineIdentity == lineIdentity &&
-                (item.episodeIdentity == current.identity ||
-                    (current.identity.isEmpty &&
-                        (item.episodeId == current.id ||
-                            item.episodeName == current.name))),
+                item.matchesVideo(active) &&
+                item.playbackLineIdentity == selection.playbackLineIdentity &&
+                item.matchesEpisode(selection.episode),
           )
-          .firstOrNull;
+          .singleOrNull;
       if (task == null) return null;
       return manager.selectionForTask(task);
     } catch (_) {
@@ -394,9 +394,7 @@ class _VideoDetailPageState extends ConsumerState<VideoDetailPage> {
         currentEpisodeIndex: current,
         onOpenManagement: () {
           if (!mounted) return;
-          Navigator.of(
-            this.context,
-          ).push(MaterialPageRoute(builder: (_) => DownloadManagementPage()));
+          Navigator.of(this.context).push(DownloadManagementPage.route());
         },
       ),
     );
@@ -419,11 +417,14 @@ class _VideoDetailPageState extends ConsumerState<VideoDetailPage> {
       if (source == null) throw VideoDataException('未知来源');
       if (!source.enabled) throw const VideoDataException('来源已关闭，请在来源管理中开启');
       final batch = AndroidDownload.supported || IosDownload.enabled;
+      final repository = ref.read(videoRepositoryProvider);
       final fresh = batch && video.playbackLines.isNotEmpty
           ? video
-          : await ref
-                .read(videoRepositoryProvider)
-                .resolvePlayback(source, video.ref);
+          : repository.checkedVideo(
+              source,
+              video,
+              await repository.resolvePlayback(source, video.ref),
+            );
       if (fresh.episodes.isEmpty) {
         throw VideoDataException('该视频暂时没有可下载剧集');
       }
@@ -435,44 +436,49 @@ class _VideoDetailPageState extends ConsumerState<VideoDetailPage> {
       ];
       var created = 0;
       var duplicates = 0;
+      var rejected = 0;
+      String? rejectionReason;
       if (batch) {
-        final before = manager.tasks.map((task) => task.taskId).toSet();
-        final added = await manager.enqueueBatch(selections);
-        if (IosDownload.enabled) {
-          duplicates = added
-              .where((task) => before.contains(task.taskId))
-              .length;
-        }
-        created = added.length - duplicates;
+        final result = await manager.enqueueBatchWithResult(selections);
+        created = result.created;
+        duplicates = result.duplicates;
+        rejected = result.rejected;
+        if (rejected > 0) rejectionReason = '剧集标识冲突';
         if (IosDownload.enabled && created > 0) {
           IosDownloadPresentation.requestPermission();
         }
       } else {
+        final knownIds = manager.tasks.map((task) => task.taskId).toSet();
         for (final selection in selections) {
-          await manager.enqueue(selection);
-          created++;
+          try {
+            final task = await manager.enqueue(selection);
+            if (knownIds.add(task.taskId)) {
+              created++;
+            } else {
+              duplicates++;
+            }
+          } on FormatException catch (error) {
+            rejected++;
+            rejectionReason ??= error.message;
+          }
         }
       }
       if (created + duplicates == 0) {
-        throw VideoDataException('选中的剧集缺少稳定身份，无法下载');
+        throw VideoDataException(rejectionReason ?? '选中的剧集缺少稳定身份，无法下载');
       }
       if (mounted) {
         showAppToast(
           context,
-          AndroidDownload.supported
-              ? '已加入下载 $created 集${created < episodes.length ? '，其余剧集缺少可用线路' : ''}'
-              : IosDownload.enabled
-              ? [
-                  if (created > 0) '已加入下载 $created 集',
-                  if (duplicates > 0) '已有 $duplicates 集',
-                  if (selections.length < episodes.length)
-                    '${episodes.length - selections.length} 集缺少可用线路',
-                ].join('，')
-              : '已开始下载 $created 集（自动跳过广告片段）',
+          [
+            if (created > 0) '已加入下载 $created 集',
+            if (duplicates > 0) '已有 $duplicates 集',
+            if (rejected > 0) '$rejected 集无法加入（$rejectionReason）',
+            if (selections.length < episodes.length)
+              '${episodes.length - selections.length} 集缺少可用线路',
+          ].join('，'),
           actionLabel: '查看',
-          onAction: () => Navigator.of(
-            context,
-          ).push(MaterialPageRoute(builder: (_) => DownloadManagementPage())),
+          onAction: () =>
+              Navigator.of(context).push(DownloadManagementPage.route()),
         );
       }
     } catch (e) {
@@ -511,6 +517,7 @@ class _VideoDetailPageState extends ConsumerState<VideoDetailPage> {
             onPressed:
                 sc == null ||
                     loading ||
+                    error != null ||
                     resolving ||
                     downloadResolving ||
                     sc!.activeVideo.episodes.isEmpty

@@ -4,8 +4,10 @@ import 'dart:convert';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../domain/search_identity.dart';
+import '../domain/video.dart';
 import '../domain/watch_record.dart';
-import 'download/download_task_manager.dart';
+import 'download/download_task.dart';
 
 const int offlineProgressLimit = 100;
 
@@ -14,7 +16,23 @@ String offlineProgressKey({
   required String sourceVideoId,
   required String playbackLineIdentity,
   required String episodeIdentity,
-}) => '$sourceId|$sourceVideoId|$playbackLineIdentity|$episodeIdentity';
+  String? title,
+  String? episodeName,
+}) {
+  if (title == null || episodeName == null) {
+    return '$sourceId|$sourceVideoId|$playbackLineIdentity|$episodeIdentity';
+  }
+  // A source can reuse all four IDs. Scope persisted progress to the title
+  // and complete episode label, including any season, trailer or segment.
+  final scope = jsonEncode([
+    sourceId,
+    sourceVideoId,
+    playbackLineIdentity,
+    safeSearchTitle(title),
+    normalizeEpisodeLabel(episodeName),
+  ]);
+  return 'v2:$scope:$episodeIdentity';
+}
 
 class OfflineEpisodeProgress {
   const OfflineEpisodeProgress({
@@ -106,6 +124,8 @@ class OfflineProgressRepository {
         sourceVideoId: record.video.sourceVideoId,
         playbackLineIdentity: record.playbackLineIdentity,
         episodeIdentity: record.episodeIdentity,
+        title: record.video.title,
+        episodeName: record.episodeName,
       ),
       positionMs: record.positionMs,
       durationMs: record.durationMs,
@@ -133,10 +153,15 @@ class OfflineProgressRepository {
 
   Future<void> removeTask(DownloadTask task) async {
     final key = offlineProgressKeyForTask(task);
+    final legacyKey = offlineProgressKeyForTask(task, withLabels: false);
     final operation = _writeQueue.then<void>((_) async {
       final records = await _read();
       final before = records.length;
-      records.removeWhere((item) => item.key == key);
+      records.removeWhere(
+        (item) =>
+            item.key == key ||
+            (item.key == legacyKey && _canUseLegacyProgress(item, task)),
+      );
       if (records.length == before) return;
       await (await SharedPreferences.getInstance()).setString(
         _storageKey,
@@ -167,9 +192,27 @@ final offlineProgressProvider =
       return {for (final record in records) record.key: record};
     });
 
-String offlineProgressKeyForTask(DownloadTask task) => offlineProgressKey(
-  sourceId: task.sourceId,
-  sourceVideoId: task.sourceVideoId,
-  playbackLineIdentity: task.playbackLineIdentity,
-  episodeIdentity: task.episodeIdentity,
-);
+String offlineProgressKeyForTask(DownloadTask task, {bool withLabels = true}) =>
+    offlineProgressKey(
+      sourceId: task.sourceId,
+      sourceVideoId: task.sourceVideoId,
+      playbackLineIdentity: task.playbackLineIdentity,
+      episodeIdentity: task.episodeIdentity,
+      title: withLabels ? task.title : null,
+      episodeName: withLabels ? task.episodeName : null,
+    );
+
+// Old records have no labels. A position saved before this task's latest
+// completion may belong to a previous download occupying the same slot.
+bool _canUseLegacyProgress(OfflineEpisodeProgress record, DownloadTask task) =>
+    record.updatedAt.millisecondsSinceEpoch >= task.updatedAtMs;
+
+OfflineEpisodeProgress? offlineProgressForTask(
+  Map<String, OfflineEpisodeProgress> records,
+  DownloadTask task,
+) {
+  final current = records[offlineProgressKeyForTask(task)];
+  if (current != null) return current;
+  final legacy = records[offlineProgressKeyForTask(task, withLabels: false)];
+  return legacy != null && _canUseLegacyProgress(legacy, task) ? legacy : null;
+}

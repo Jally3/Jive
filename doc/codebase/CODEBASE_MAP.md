@@ -29,7 +29,7 @@ lib/shared/
 ├── playback_scrubber.dart             # 播放进度滑杆：缓冲区间合并绘制、可拖动预览 seek
 ├── playback_loading_controller.dart   # Riverpod 起播进度：按页面会话隔离阶段/遮罩状态，自动释放；仅局部订阅
 ├── playback_loading_view.dart         # 起播等待视图：首次延迟文字、固定文案区域避免闪动；短屏大字体适配、无障碍播报及详情局部遮罩
-├── screen_awake_controller.dart        # 屏幕常亮请求协调：播放器与下载页共享持有、前后台同步及平台开关串行化
+├── screen_awake_controller.dart        # 屏幕常亮请求协调、前后台同步；AppPageObserver 跟踪栈顶页面及移除路由后的可见性
 ├── source_selector.dart               # 共享来源面板与选源弹层：选择/管理原地切换、分组筛选/定位、健康检测及不可用设置清理
 ├── source_health_dialog.dart          # 单源一键检测进度与历史明细、并排检测/关闭操作、更多菜单清除记录
 ├── source_personalization.dart        # 来源个人展示：名称解析、选择/管理行、快捷置顶、置底/编辑/恢复菜单及检测状态
@@ -48,12 +48,12 @@ lib/domain/
 ├── device_status.dart                 # 设备状态值对象：网络类型、电量百分比与充电/低电量状态
 ├── app_update_info.dart               # APK 清单：版本、直链/固定蒲公英页模式、说明及可选 SHA-256/文件大小
 ├── recommendation.dart                # 后端推荐候选、模式、会话、分页、元数据与缓存模型
-├── video.dart                         # 核心模型：Video / VideoRef / Episode / PlaybackLine / VideoCategory / VideoPage
+├── video.dart                         # 核心模型 Video / VideoRef / Episode / PlaybackLine / VideoCategory / VideoPage 和完整集名规范化
 ├── video_feed.dart                    # 首页栏目：综合 / 推荐 / 新片 / 热门 / 高分 / 豆瓣热门
 ├── home_discovery.dart                # 豆瓣发现 bundle、来源时间与本地可见投影（36h 旧数据、7d 隐藏）
 ├── tmdb_catalog.dart                  # TMDB Catalog 模型：条目、媒体类型、五种筛选范围与快照解析
 ├── video_search_target.dart           # 跨源搜索目标：脱离 VideoRef 统一承载标题/别名/年份/媒体类型/季数
-├── search_identity.dart               # 片名季号解析、搜索结果去重及自动换源的同片与版本校验
+├── search_identity.dart               # 片名季号解析、下载分季、搜索结果去重及自动换源的同片与版本校验
 ├── vod_source.dart                    # VOD 源模型 VodSource：JSON 解析、HTTPS 与启用状态校验
 ├── vod_source_customization.dart      # 来源个人设置：显示名/标签/备注、互斥的置顶与置底序列及版本化 JSON 容错
 ├── library.dart                       # 统一内容库记录 FavoriteRecord：收藏/追更状态、剧集版本、未读更新与兼容解析
@@ -61,7 +61,7 @@ lib/domain/
 ├── source_switch_failure.dart         # 结构化缺集/集号歧义原因，避免按错误文案判定无资源
 ├── player_exit_result.dart            # 播放器退出结果：已提交的实际影片来源与当前剧集，供详情页同步
 ├── playback_progress.dart             # 播放进度值对象 PlaybackProgress：归一化、完播阈值、续播位置
-├── playback_selection.dart            # 一次播放的完整定位 PlaybackSelection：源/视频/线路/剧集身份 + 播放地址
+├── playback_selection.dart            # PlaybackSelection：源/视频/线路/剧集身份、跨源和跨线路分段匹配、续播和地址刷新
 ├── playback_source.dart               # 播放地址 PlaybackSource 与格式枚举 PlaybackFormat（HLS/MP4/DASH）
 └── playback_status.dart               # 播放模式 PlaybackMode、降级原因 PlaybackFallbackReason、PlaybackStatus
 ```
@@ -82,10 +82,10 @@ lib/data/
 │   ├── recommendation_repository.dart # 偏好指纹、done 后候选缓存、流式/JSON 兼容、可播结果缓存与分页/事件门面
 │   ├── ark_recommendation_config.dart # 仅保留的旧本地调试配置（非生产默认链路）
 │   └── ark_recommendation_client.dart # 仅保留的旧方舟直连调试客户端
-├── video_repository.dart              # 内容访问门面：详情请求合并、MacCMS 播放复用/强制刷新、源配置隔离与敏感内容过滤
+├── video_repository.dart              # 内容访问门面：搜索/详情/播放请求合并与取消、影片身份校验、MacCMS 详情复用与冲突缓存清理、源配置隔离与敏感内容过滤
 ├── library_repository.dart            # 内容库 v2 与旧收藏兼容迁移；收藏/追更修改串行保存后发布，分源检查与已读状态
 ├── history_repository.dart            # 观看历史持久化 HistoryRepository：串行写入、按更新时间排序读取、单条删除、watchHistoryProvider
-├── offline_progress_repository.dart   # 显式下载剧集的轻量逐集观看进度：稳定身份索引、串行写入、最多 100 条
+├── offline_progress_repository.dart   # 最多 100 条离线进度，按来源、线路、影片与完整集名隔离，兼容旧进度键
 ├── theme_mode_preferences.dart         # 外观模式持久化：跟随系统/日间/夜间与 themeModeProvider
 └── search_history_store.dart          # 搜索关键词本地历史：去重、最近优先、最多 20 条
 ```
@@ -99,7 +99,7 @@ lib/data/vod_source/
 ├── local_vod_sources.dart             # 文件预览、冲突分类、本地来源持久化及移除
 ├── vod_source_config.dart             # 源列表加载：缓存优先启动、后台刷新供下次启动；逐条隔离异常，无配置时允许重试/离线入口
 ├── vod_source_registry.dart           # 源注册表 VodSourceRegistry 与内置 Adapter 表、vodSourceRegistryProvider
-├── vod_source_adapter.dart            # Adapter 接口，及可选详情播放复用、Feed 与剧集播放解析能力
+├── vod_source_adapter.dart            # Adapter 接口；支持可取消的详情与播放解析、详情复用、Feed；getVodResponse 管理请求时限和响应流释放
 ├── video_detail_cache.dart            # 单模型详情缓存：两分钟自动到期、32 条 LRU、估算 8 MiB 容量限制与共享对象计量
 ├── home_vod_browse_repository.dart     # 首页综合的首屏和分类目录持久缓存：一小时有效期、按源和过滤状态隔离、请求合并及限流冷却
 ├── vod_source_preferences.dart        # 全局当前源 selectedVodSourceProvider：持久化选择、白名单与 HTTPS 校验
@@ -116,7 +116,7 @@ lib/data/vod_source/
     ├── mac_cms_v10_adapter.dart       # MacCMS v10：详情保留播放线路，列表不保留线路，播放投影复用解析结果
     ├── age_adapter.dart               # AGE 动漫站适配器（age_v2）：自研协议、线路优选与 m3u8 解析器
     ├── olevod_adapter.dart            # Olevod 高清站适配器（olevod_v1）：HTML 抓取、带签名的详情/搜索请求
-    ├── syncnext_plugin_adapter.dart   # Syncnext 插件源适配器：按源缓存 JS 会话，实现 EpisodePlaybackResolver
+    ├── syncnext_plugin_adapter.dart   # Syncnext 插件源适配器：按源缓存 JS 会话、识别占位片名，实现 EpisodePlaybackResolver
     ├── syncnext_plugin_models.dart    # 插件配置模型：SyncnextPluginConfig / 页面 / 端点的 JSON 解析
     └── syncnext_plugin_runtime.dart   # 通用 JS 插件运行时：JsPluginSession 经 flutter_js 执行插件脚本，桥接 HTTP 与 Cookie
 ```
@@ -170,8 +170,8 @@ lib/data/playback/
 
 ```text
 lib/data/cache/
-├── cache_manager.dart                 # 缓存核心 CacheManager：磁盘配额、下载保护的 LRU/TTL 淘汰、旧下载版本延迟回收、引用计数 CacheRef 与写租约 WriteLease
-├── cache_models.dart                  # 缓存记录模型：CacheEntry/RevisionState/CacheResourceRecord、统计视图与 JSON 序列化
+├── cache_manager.dart                 # CacheManager：启动核对分片、校验共享版本、下载保护和旧版本延迟回收、磁盘配额、LRU/TTL、CacheRef 与 WriteLease
+├── cache_models.dart                  # 缓存记录模型：CacheEntry/RevisionState/CacheResourceRecord、片名与集名校验、统计视图与 JSON 序列化
 ├── cache_index.dart                   # 磁盘布局与 CacheIndexStore：index/state/manifest 文件 IO、state.json 探测、目录常量（re-export cache_models）
 ├── cache_io.dart                      # 资源抓取器 ResourceFetcher：读穿/写穿缓存、SingleFlight 合并、响应头白名单、取消清理、完整性校验及可选启动期 I/O 细分诊断
 ├── content_key.dart                   # ContentKey 构建：源+视频+线路+剧集身份编码后的 sha256 寻址
@@ -209,12 +209,12 @@ lib/data/download/
 ├── download_manager.dart              # 边下边播分片预取器 SegmentPrefetcher：并发抓取、指数退避、窗口随播放位置重锚定
 ├── download_network_policy.dart       # 离线下载网络策略：蜂窝网络开关持久化与当前网络准入判定
 ├── download_screen_awake_preferences.dart # 下载页常亮偏好：默认关闭、SharedPreferences 持久化
-├── download_task.dart                 # 下载任务模型：DownloadTask、状态/失败原因枚举、失败文案与 JSON 解析
+├── download_task.dart                 # 下载任务模型：DownloadTask、影片/剧集/进度匹配、冲突标记、自动恢复与暂停条件、失败原因、JSON 解析
 ├── download_permit_pool.dart          # 分片并发许可池 DownloadPermitPool：限制同时抓取的网络分片数
 ├── download_task_store.dart           # 下载任务索引轻量读取：在缓存清理前恢复旧版离线条目保护集
-├── download_task_manager.dart         # 显式下载引擎 DownloadTaskManager：任务持久化、清单版本切换/删除时回收旧下载、网络闸门、暂停/恢复/断点续与进度发布
-├── download_resume.dart               # 恢复时验证原清单、匹配换签资源、比对 AES 密钥并保存最新下载地址
-├── download_providers.dart            # 下载装配 downloadManagerProvider：本地初始化不等待来源；在线回解析时读取来源，联动网络准入
+├── download_task_manager.dart         # 显式下载引擎 DownloadTaskManager：逐集校验与批量持久化、切换版本或删除时仅回收同集旧下载、网络准入、暂停/恢复/断点续传与进度发布
+├── download_resume.dart               # 恢复时核对原清单和缓存所属剧集、匹配换签资源、比对 AES 密钥并保存最新下载地址
+├── download_providers.dart            # 下载装配 downloadManagerProvider：本地初始化不等待来源；换签核对原片、线路和完整集名，传递网络取消信号
 └── platform_disk_space.dart           # 磁盘空间通道 PlatformDiskSpaceProvider：MethodChannel(jive/cache) 读容量/可用空间
 ```
 
@@ -275,7 +275,7 @@ lib/features/
 │       └── detail_relationship_button.dart # 追更/收藏按钮：锚点菜单（追更/收藏/取消）与 favoriteController 持久化
 ├── player/
 │   ├── player_page.dart               # 播放器主页壳 PlayerPage：页面参数、生命周期装配与 UI 组装；状态基类与职责 mixin 见下方 part 文件
-│   ├── compatibility_resume.dart      # 重启后严格匹配来源/线路/剧集；插件按唯一集名、离线按下载任务 ID 恢复
+│   ├── compatibility_resume.dart      # 重启后严格匹配来源、影片、线路和分段；插件按唯一集名、离线还须匹配下载任务 ID
 │   ├── playback_compatibility_restore.dart # 消费一次性快照、重新解析地址并恢复源时间轴位置；独立管理加载弹窗
 │   ├── parts/player_state.dart              # 播放页共享状态基类 PlayerStateBase：全部可变字段（含启动追踪）与跨职责接缝的抽象声明
 │   ├── parts/player_session_lifecycle.dart  # 会话建立与降级 mixin：缓存优先→代理 HLS→直链回退、控制器安装、切集/重试释放、状态总泵与启动分段追踪
@@ -290,7 +290,7 @@ lib/features/
 │   ├── parts/player_source_health.dart      # 在线播放推进、故障采集及上次观看来源确认，隔离离线缓存和搜索健康
 │   ├── parts/player_source_switch.dart      # 自动及手动换源共用同集准备、起播确认、取消恢复、来源策略订阅与进度锚点
 │   ├── parts/player_auto_recovery.dart      # 在线播放最终失败后的候选排序、限时并发查找、顺序试播、停止与手动接管
-│   ├── source_switch_episode.dart           # 跨源同集匹配三态（找到/缺失/不明确）与五秒回退，禁止按源内 ID/位置匹配
+│   ├── source_switch_episode.dart           # 导出播放域的跨源同集匹配三态（找到/缺失/不明确），计算五秒回退
 │   ├── playback_seek_clock.dart       # 拖动/seek 稳定时钟：记住可播时长、冻结尺子、判断 native 落点是否被断点吸附
 │   └── widgets/
 │       ├── player_controls_bar.dart       # 底部控制条：进度、播放/暂停、上下集、下载、倍速、选集、全屏
@@ -309,7 +309,7 @@ lib/features/
 ├── cache/
 │   └── cache_management_page.dart     # 缓存管理页：用量统计、配额展示、单条删除与清空确认
 ├── download/
-│   ├── download_management_page.dart  # 下载管理页壳：编辑/批量状态、分组展开与筛选、蜂窝继续确认、离线播放入口及常亮请求
+│   ├── download_management_page.dart  # 下载管理：分季展开与批量操作、筛选、蜂窝继续确认、离线播放入口及常亮请求
 │   └── widgets/
 │       ├── download_task_card.dart      # 视频分组卡片与单任务卡片：进度、离线观看进度状态文案、主操作按钮
 │       └── download_summary_header.dart # 顶部汇总卡片：当前速度/已下载统计与全部暂停/继续快捷操作
@@ -362,29 +362,30 @@ test/
 └── shared/                            # 共享组件测试（toast、进度滑杆、选源弹层、选集网格边界/字号/窄屏/长名称）；playback_loading_controller_test.dart 覆盖会话隔离/自动释放；playback_loading_view_test.dart 覆盖局部刷新/布局稳定/大字体/退出清理
 ```
 
-新增启动回归测试：`test/data/download/download_providers_test.dart` 验证来源服务未就绪时仍能加载本地任务与已保存的离线播放选择。
+`test/data/download/download_providers_test.dart` 验证来源未就绪时仍能加载本地任务，以及 MacCMS 插入预告片或移除原集时的换签与离线查找。
 
-`test/data/download/download_resume_test.dart` 覆盖换签后重启、连续过期、错误页拦截、密钥轮换和并发下载次序。
+`test/data/download/download_resume_test.dart` 覆盖换签后重启、连续过期、错误页拦截、已验清单回退、撤销网络授权、密钥轮换和并发下载次序。
 
-续播回归测试：`test/features/watch_history/resume_watch_test.dart` 覆盖剧集重排、名称/身份匹配、失效拒绝、历史线路保留及完播续集。
+续播回归测试：`test/features/watch_history/resume_watch_test.dart` 覆盖剧集重排、名称/身份匹配、失效拒绝、历史线路保留、下载页连播列表和进度隔离、完播续集。
 
 ## 系统画中画
 
 - `android/app/src/main/kotlin/com/jive/app/jive/PlayerPictureInPicture.kt` 处理 Android 系统能力检测、画中画比例和播放按钮，由 `MainActivity.kt` 转发退出事件。
 - `ios/Runner/PlayerPictureInPicture.swift` 使用 AVKit 接管当前播放器图层，在退出、超时或失败时复原图层。由 `AppDelegate.swift` 注册。
-- `test/features/player/player_page_test.dart` 覆盖小窗会话复用、跨页还原、关闭、替换播放、画中画拒绝和平台生命周期。
+- `test/features/player/player_page_test.dart` 覆盖小窗会话复用、跨页还原、关闭、替换播放、画中画会话冲突、缓冲中暂停和页面可见性。
 
 ## iOS 后台下载 P0
 
-- `ios/Runner/BackgroundDownloads.swift` 通过后台 URLSession 分批传输、接收临时文件、持久化本轮计划与回执。AppDelegate 转交后台会话回调。
+- `ios/Runner/BackgroundDownloads.swift` 通过后台 URLSession 分批传输、估算在途资源余量、接收临时文件、持久化本轮计划与回执，恢复期间可按任务和版本撤销。AppDelegate 转交后台会话回调。
 - `lib/data/download/ios_download.dart` 管理构建开关、平台通道与暂存文件读取。该文件中的客户端只读取本地文件。
-- `lib/data/download/ios_transfer.dart` 是 DownloadTaskManager 的一部分，负责重连、提交缺片、通过已有缓存链路校验、确认与清理。
-- `test/data/download/ios_download_test.dart` 覆盖交接、离线对账、主动暂停与版本隔离等场景。范围与开放条件见 [iOS 后台下载需求](../flows/IOS_BACKGROUND_DOWNLOAD_REQUIREMENTS.md)。
+- `lib/data/download/ios_transfer.dart` 是 DownloadTaskManager 的一部分，负责重连、定向取消、提交缺片、核对共享缓存、校验暂存文件和空间不足时暂停导入。
+- `test/data/download/ios_download_test.dart` 覆盖交接、离线对账、恢复异常、配额重试、主动暂停与版本隔离。范围与开放条件见 [iOS 后台下载需求](../flows/IOS_BACKGROUND_DOWNLOAD_REQUIREMENTS.md)。
 
 ## iOS 后台下载 P1
 
 - `lib/data/download/ios_download_presentation.dart` 从任务队列汇总同一时段的下载，恢复批次、同步进度并接收通知点击。`detail_page.dart` 在新增下载后请求通知权限，`app.dart` 负责生命周期和下载管理路由。
-- `ios/Runner/DownloadPresentation.swift` 保存批次、发送本地汇总通知、更新或结束实时活动。`AppDelegate.swift` 注册通道及通知代理。
+- `ios/Runner/DownloadPresentation.swift` 保存批次和待发汇总、重试通知授权与投递、记录实时活动的启动与结束。`AppDelegate.swift` 注册通道及通知代理。
+- `ios/Runner/PrivacyInfo.xcprivacy` 是 Runner 的应用级隐私清单，声明应用偏好、磁盘空间与应用容器文件时间戳的使用原因。
 - `ios/DownloadActivity/DownloadAttributes.swift` 定义主应用和 WidgetKit 扩展共用的匿名进度数据。`DownloadWidget.swift` 显示锁屏与灵动岛视图，`Info.plist` 声明扩展类型。
 - `test/data/download/ios_download_presentation_test.dart` 覆盖汇总、校验、暂停、重启、旧缓存失效和平台通道。
 
@@ -392,6 +393,7 @@ test/
 
 - `android/app/src/main/kotlin/com/jive/app/jive/DownloadHost.kt` 管理系统任务、原有 Flutter 引擎与 `jive/downloads` 通道。`MainActivity.kt` 处理通知入口，使用应用上下文注册磁盘查询。
 - 同目录 `DownloadService.kt` 包含 Android 14 起的 DownloadJob、低版本前台服务和暂停广播接收器。`DownloadProgress.kt` 组装汇总通知，使用 `res/layout/download_progress.xml` 与 `res/drawable/ic_download.xml`。
+- `android/app/src/test/kotlin/com/jive/app/jive/DownloadServiceStartsTest.kt` 验证旧版服务在快速取消、迟到启动和新旧批次交错时的前台通知与停服顺序。
 - `test/data/download/android_download_test.dart` 覆盖队列与通知同步、后台中断和拒绝调度。`download_task_manager_test.dart` 覆盖批量保存、去重、网络门控与单集失败隔离。
 
 ## Android 视频输出兼容

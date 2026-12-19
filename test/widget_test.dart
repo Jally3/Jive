@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
@@ -15,6 +16,8 @@ import 'package:jive/data/vod_source/vod_source_preferences.dart';
 import 'package:jive/data/vod_source/vod_source_customization_store.dart';
 import 'package:jive/data/download/download_providers.dart';
 import 'package:jive/data/download/download_task_manager.dart';
+import 'package:jive/data/download/ios_download_presentation.dart';
+import 'package:jive/features/download/download_management_page.dart';
 import 'package:jive/data/library_repository.dart';
 import 'package:jive/data/theme_mode_preferences.dart';
 import 'package:jive/data/video_repository.dart';
@@ -165,6 +168,12 @@ class _LifecycleDownloads extends Fake implements DownloadTaskManager {
   int resumes = 0;
 
   @override
+  List<DownloadTask> get tasks => const [];
+
+  @override
+  Stream<List<DownloadTask>> get changes => const Stream.empty();
+
+  @override
   Future<void> pauseForBackground() async => pauses++;
 
   @override
@@ -208,6 +217,73 @@ void main() {
     tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
     tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
     expect(downloads.resumes, 1);
+  });
+
+  testWidgets('重复下载通知只打开一个当前页，继续点播后仍能再次进入下载管理', (tester) async {
+    final container = ProviderContainer(
+      overrides: [
+        ..._testOverrides,
+        iosDownloadPresentationEnabledProvider.overrideWithValue(true),
+        downloadManagerProvider.overrideWith(
+          (_) async => _LifecycleDownloads(),
+        ),
+      ],
+    );
+    addTearDown(container.dispose);
+    await container.read(vodSourceRegistryProvider.future);
+    await _pumpReadyApp(tester, container);
+    const channel = IosDownloadPresentation.channel;
+    Future<void> notify() async {
+      await tester.binding.defaultBinaryMessenger.handlePlatformMessage(
+        channel.name,
+        channel.codec.encodeMethodCall(const MethodCall('open')),
+        (_) {},
+      );
+    }
+
+    await notify();
+    await notify();
+    await pumpNavigationFrames(tester);
+    final downloads = find.byType(DownloadManagementPage);
+    final first = tester.element(downloads);
+    final navigator = Navigator.of(first);
+    expect(
+      find.byType(DownloadManagementPage, skipOffstage: false),
+      findsOneWidget,
+    );
+    navigator.push(
+      MaterialPageRoute<void>(
+        builder: (_) => const Scaffold(body: Text('点播中')),
+      ),
+    );
+    await pumpNavigationFrames(tester);
+    await notify();
+    await notify();
+    await pumpNavigationFrames(tester);
+    expect(downloads, findsOneWidget);
+    navigator.pop();
+    await pumpNavigationFrames(tester);
+    expect(find.text('点播中'), findsOneWidget);
+    navigator.pop();
+    await pumpNavigationFrames(tester);
+    await notify();
+    await pumpNavigationFrames(tester);
+    expect(tester.element(downloads), same(first));
+    navigator.pop();
+    await pumpNavigationFrames(tester);
+    await tester.tap(find.text('我的'));
+    await pumpNavigationFrames(tester);
+    await tester.tap(find.text('离线下载'));
+    await pumpNavigationFrames(tester);
+    final fromProfile = tester.element(downloads);
+    await notify();
+    await pumpNavigationFrames(tester);
+    expect(tester.element(downloads), same(fromProfile));
+    expect(
+      find.byType(DownloadManagementPage, skipOffstage: false),
+      findsOneWidget,
+    );
+    await tester.pumpWidget(const SizedBox.shrink());
   });
 
   testWidgets('bottom navigation adapts sizing and opacity by device and tab', (

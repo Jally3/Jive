@@ -172,18 +172,13 @@ class DownloadTaskCard extends ConsumerWidget {
         ? null
         : 0.0;
     final isCompleted = task.status == DownloadTaskStatus.completed;
-    var watched = ref
-        .watch(offlineProgressProvider)
-        .value?[offlineProgressKeyForTask(task)];
+    var watched = offlineProgressForTask(
+      ref.watch(offlineProgressProvider).value ?? const {},
+      task,
+    );
     if (watched == null) {
       final latest = (ref.watch(watchHistoryProvider).value ?? const [])
-          .where(
-            (record) =>
-                record.video.sourceId == task.sourceId &&
-                record.video.sourceVideoId == task.sourceVideoId &&
-                record.playbackLineIdentity == task.playbackLineIdentity &&
-                record.episodeIdentity == task.episodeIdentity,
-          )
+          .where(task.matchesWatchRecord)
           .firstOrNull;
       if (latest != null) {
         watched = OfflineEpisodeProgress(
@@ -230,6 +225,8 @@ class DownloadTaskCard extends ConsumerWidget {
       DownloadTaskStatus.queued when !hasKnownProgress => '等待开始',
       DownloadTaskStatus.paused when networkPaused =>
         '$networkWaitText${progressText == null ? '' : ' · $progressText'}',
+      DownloadTaskStatus.paused when task.waitingForAutomaticResume =>
+        '等待恢复${progressText == null ? '' : ' · $progressText'}',
       DownloadTaskStatus.paused when !hasKnownProgress => '等待继续',
       _ => progressText ?? '',
     };
@@ -250,24 +247,6 @@ class DownloadTaskCard extends ConsumerWidget {
     Widget? action;
     if (!editing) {
       action = switch (task.status) {
-        DownloadTaskStatus.downloading ||
-        DownloadTaskStatus.queued => IconButton(
-          key: ValueKey('download-pause-${task.taskId}'),
-          visualDensity: VisualDensity.compact,
-          constraints: BoxConstraints.tightFor(width: 36, height: 32),
-          padding: EdgeInsets.zero,
-          tooltip: pausing ? '暂停中' : '暂停',
-          onPressed: primaryAction,
-          icon: pausing
-              ? SizedBox.square(
-                  dimension: 18,
-                  child: CircularProgressIndicator(
-                    strokeWidth: 2.2,
-                    color: context.appColors.secondary,
-                  ),
-                )
-              : Icon(Icons.pause, size: 22),
-        ),
         DownloadTaskStatus.paused || DownloadTaskStatus.failed => IconButton(
           key: ValueKey('download-resume-${task.taskId}'),
           visualDensity: VisualDensity.compact,
@@ -293,6 +272,8 @@ class DownloadTaskCard extends ConsumerWidget {
           ),
           icon: Icon(Icons.play_arrow, size: 22),
         ),
+        DownloadTaskStatus.downloading ||
+        DownloadTaskStatus.queued ||
         DownloadTaskStatus.cancelled => null,
       };
     }
@@ -337,6 +318,27 @@ class DownloadTaskCard extends ConsumerWidget {
                       ),
                     ),
                   ),
+                  if (!editing && task.canPause)
+                    IconButton(
+                      key: ValueKey('download-pause-${task.taskId}'),
+                      visualDensity: VisualDensity.compact,
+                      constraints: BoxConstraints.tightFor(
+                        width: 36,
+                        height: 32,
+                      ),
+                      padding: EdgeInsets.zero,
+                      tooltip: pausing ? '暂停中' : '暂停',
+                      onPressed: taskBusy ? null : onPause,
+                      icon: pausing
+                          ? SizedBox.square(
+                              dimension: 18,
+                              child: CircularProgressIndicator(
+                                strokeWidth: 2.2,
+                                color: context.appColors.secondary,
+                              ),
+                            )
+                          : Icon(Icons.pause, size: 22),
+                    ),
                   if (action != null) ...[SizedBox(width: 4), action],
                 ],
               ),

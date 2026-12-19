@@ -1,18 +1,23 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:jive/data/download/download_providers.dart';
 import 'package:jive/data/download/download_task_manager.dart';
+import 'package:jive/data/history_repository.dart';
+import 'package:jive/data/offline_progress_repository.dart';
 import 'package:jive/data/video_repository.dart';
 import 'package:jive/data/vod_source/vod_source_registry.dart';
 import 'package:jive/domain/playback_selection.dart';
 import 'package:jive/domain/video.dart';
 import 'package:jive/domain/vod_source.dart';
 import 'package:jive/domain/watch_record.dart';
+import 'package:jive/features/download/download_management_page.dart';
 import 'package:jive/features/player/player_page.dart';
 import 'package:jive/features/watch_history/resume_watch.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 const _video = Video(id: 'video', sourceId: 'source', title: '测试剧集');
 final _source = VodSource(
@@ -42,9 +47,10 @@ WatchRecord _record({
   String name = '第2集',
   String identity = 'old-second',
   String line = 'line',
+  String? title,
   bool completed = false,
 }) => WatchRecord(
-  video: _video,
+  video: title == null ? _video : _video.copyWith(title: title),
   episodeId: id,
   episodeName: name,
   episodeIdentity: identity,
@@ -92,6 +98,7 @@ class _Downloads implements DownloadTaskManager {
     );
     return selectionFor(
       _video.copyWith(
+        title: task.title,
         playbackLines: [
           _line(task.playbackLineIdentity, [episode]),
         ],
@@ -194,11 +201,12 @@ DownloadTask _task(
   required String name,
   required String identity,
   String line = 'line',
+  String? title,
 }) => DownloadTask(
   taskId: taskId,
   sourceId: _video.sourceId,
   sourceVideoId: _video.sourceVideoId,
-  title: _video.title,
+  title: title ?? _video.title,
   playbackLineIdentity: line,
   episodeIdentity: identity,
   episodeId: id,
@@ -209,6 +217,136 @@ DownloadTask _task(
 );
 
 void main() {
+  for (final progressSource in [
+    'history',
+    'other season',
+    'other episode',
+    'legacy before retry',
+    'legacy after download',
+    'matching',
+  ]) {
+    testWidgets(
+      'download playlist and progress exclude a recycled video id: $progressSource',
+      (tester) async {
+        SharedPreferences.setMockInitialValues({});
+        final history = HistoryRepository();
+        await history.save(_record());
+        const title = '测试剧集 第二季';
+        final matching =
+            progressSource == 'matching' ||
+            progressSource == 'legacy after download';
+        if (progressSource.startsWith('legacy')) {
+          await (await SharedPreferences.getInstance()).setString(
+            'offline_episode_progress_v1',
+            jsonEncode([
+              {
+                'key': 'source|video|line|old-second',
+                'positionMs': 120000,
+                'durationMs': 1200000,
+                'updatedAt': matching
+                    ? '2026-11-13T00:00:00.000'
+                    : '2026-11-11T00:00:00.000',
+                'completed': false,
+              },
+            ]),
+          );
+        } else if (progressSource != 'history') {
+          await OfflineProgressRepository().saveWatchRecord(
+            _record(
+              title: progressSource == 'other season'
+                  ? _video.title
+                  : '$title HD',
+              name: progressSource == 'other episode' ? '预告片' : '第 2 集',
+            ),
+          );
+        }
+        final tasks = [
+          _task(
+            'a',
+            id: '1',
+            name: '第2集',
+            identity: 'old-second',
+            title: title,
+          ).copyWith(
+            updatedAtMs: DateTime(2026, 11, 12).millisecondsSinceEpoch,
+          ),
+          _task('b', id: '2', name: '第3集', identity: 'third', title: title),
+          _task('c', id: '3', name: '第4集', identity: 'fourth'),
+        ];
+        PlayerPage? player;
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              historyRepositoryProvider.overrideWithValue(history),
+              downloadManagerProvider.overrideWith(
+                (_) async => _Downloads(tasks),
+              ),
+              downloadTasksProvider.overrideWith((_) => Stream.value(tasks)),
+            ],
+            child: MaterialApp(
+              builder: (_, _) => _RecordingNavigator(
+                onPlayer: (value) => player = value,
+                onGenerateRoute: (_) => MaterialPageRoute<void>(
+                  builder: (_) => const DownloadManagementPage(),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(find.text(title));
+        await tester.pumpAndSettle();
+        final staleProgress = find.textContaining('看到').evaluate().length;
+        await tester.tap(find.byTooltip('播放').first);
+        await tester.pumpAndSettle();
+        expect(player?.selection?.episodeIdentity, 'old-second');
+        expect(player?.episodeSelections.keys, ['old-second', 'third']);
+        expect(
+          player?.resumePosition,
+          matching ? const Duration(minutes: 2) : Duration.zero,
+        );
+        expect(staleProgress, matching ? 1 : 0);
+      },
+    );
+  }
+
+  for (final downloaded in [false, true]) {
+    testWidgets(
+      'a reused video id cannot replace history (downloaded: $downloaded)',
+      (tester) async {
+        final second = _episode('1', '第2集', 'old-second');
+        final result = await _resume(
+          tester,
+          detail: _video.copyWith(
+            title: downloaded ? _video.title : '测试剧集 第二季',
+            episodes: [second],
+            playbackLines: [
+              _line('line', [second]),
+            ],
+          ),
+          record: _record(),
+          tasks: [
+            if (downloaded)
+              _task(
+                'other-season',
+                id: '1',
+                name: '第2集',
+                identity: 'old-second',
+                title: '测试剧集 第二季',
+              ),
+          ],
+        );
+        expect(result.downloads.chosenTaskId, isNull);
+        expect(result.repository.resolves, 1);
+        if (downloaded) {
+          expect(result.player?.episode, same(second));
+        } else {
+          expect(result.player, isNull);
+        }
+      },
+    );
+  }
+
   testWidgets('续播解析期间还原播放器只移除加载框，保留新路由', (tester) async {
     final episode = _episode('1', '第2集', 'old-second');
     final result = await _resume(

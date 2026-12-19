@@ -56,10 +56,10 @@ class _FakeDiskSpace implements DiskSpaceProvider {
   Future<int?> totalCapacityBytes() async => 64 * (1 << 30);
 }
 
-PlaybackSelection _selection() => PlaybackSelection(
+PlaybackSelection _selection({String title = '影片'}) => PlaybackSelection(
   sourceId: 'source',
   sourceVideoId: 'video',
-  title: '影片',
+  title: title,
   playbackLineIdentity: 'line',
   episodeIdentity: 'episode',
   episode: const Episode(
@@ -96,6 +96,379 @@ PlaybackSelection _selectionFor(int index) {
 }
 
 void main() {
+  test(
+    'a download cannot take over a cached revision for another episode',
+    () async {
+      final root = await Directory.systemTemp.createTemp('jive-reused-slot');
+      final store = CacheIndexStore(root);
+      final cache = CacheManager(store: store, diskSpace: _FakeDiskSpace());
+      await cache.initialize();
+      final proxy = LocalProxyServer();
+      await proxy.start();
+      final client = MockClient(
+        (request) async => http.Response(
+          request.url.path.endsWith('.ts')
+              ? 'Gsample'
+              : '#EXTM3U\n#EXTINF:4,\na.ts\n#EXT-X-ENDLIST\n',
+          200,
+        ),
+      );
+      final manager = DownloadTaskManager(
+        store: store,
+        cacheManager: cache,
+        client: client,
+        resolveSelection: (_) async => null,
+      );
+      addTearDown(() async {
+        await manager.dispose();
+        await proxy.close();
+        client.close();
+        await cache.flush();
+        await root.delete(recursive: true);
+      });
+      final original = _selection();
+      final playback = await PlaybackSession.prepare(
+        selection: original,
+        proxy: proxy,
+        parser: HlsParser(client: client),
+        client: client,
+        cacheManager: cache,
+        store: store,
+      );
+      await playback.session!.close(proxy);
+      await manager.initialize();
+      final settled = manager.changes.firstWhere(
+        (list) =>
+            list.single.status == DownloadTaskStatus.failed ||
+            list.single.status == DownloadTaskStatus.completed,
+      );
+      await manager.enqueue(
+        original.copyWith(
+          episode: Episode(
+            id: '1',
+            name: '预告片',
+            identity: 'episode',
+            url: original.episode.url,
+          ),
+        ),
+      );
+      final result = (await settled.timeout(const Duration(seconds: 3))).single;
+      expect(result.error, DownloadFailureReason.invalidSelection);
+      expect(result.requiresSelection, isTrue);
+      final cached = (await cache.stats()).entries.single;
+      expect(cached.downloadOrigin, isFalse);
+      expect(cached.episodeName, '第1集');
+      expect(cached.committedResourceCount, 0);
+    },
+  );
+
+  for (final (action, replacement, reading) in [
+    ('delete', null, false),
+    ('delete while the original is playing', null, true),
+    ('retry with new media', 'b.ts', false),
+    ('retry with a new signature', 'a.ts?token=fresh', false),
+  ]) {
+    test(
+      'a conflicting season cannot retire the original after restart: $action',
+      () async {
+        final root = await Directory.systemTemp.createTemp('jive-reused-cache');
+        final store = CacheIndexStore(root);
+        final cache = CacheManager(store: store, diskSpace: _FakeDiskSpace());
+        await cache.initialize();
+        var segment = 'a.ts';
+        final client = MockClient(
+          (request) async => http.Response(
+            request.url.path.endsWith('.ts')
+                ? 'G${request.url.pathSegments.last}'
+                : '#EXTM3U\n#EXTINF:4,\n$segment\n#EXT-X-ENDLIST\n',
+            200,
+          ),
+        );
+        DownloadTaskManager create() => DownloadTaskManager(
+          store: store,
+          cacheManager: cache,
+          client: client,
+          resolveSelection: (_) async => _selection(title: '影片 第二季'),
+        );
+        var manager = create();
+        addTearDown(() async {
+          await manager.dispose();
+          client.close();
+          await cache.flush();
+          await root.delete(recursive: true);
+        });
+        await manager.initialize();
+        final settled = manager.changes.firstWhere(
+          (list) => list.single.status == DownloadTaskStatus.completed,
+        );
+        await manager.enqueue(_selection());
+        final completed = (await settled.timeout(
+          const Duration(seconds: 3),
+        )).single;
+        await manager.dispose();
+        await File('${root.path}/$downloadTaskFileName').writeAsString(
+          jsonEncode({
+            'tasks': [
+              {...completed.toJson(), 'title': '影片 第二季'},
+            ],
+          }),
+        );
+        manager = create();
+        await manager.initialize();
+        final restored = manager.tasks.single;
+        expect(restored.status, DownloadTaskStatus.failed);
+        expect(restored.error, DownloadFailureReason.invalidSelection);
+        expect(await manager.selectionForTask(restored), isNull);
+        final original = (await cache.stats()).entries.single;
+        expect(original.offlinePlayable, isTrue);
+        final resource = (await cache.resourceCatalog(
+          original.key,
+        )).entries.single;
+        final file = store.resourceFile(
+          original.contentKeyHash,
+          original.revisionKeyHash,
+          resource.key,
+          resource.value.ext,
+        );
+        expect(await file.readAsString(), 'Ga.ts');
+        if (replacement != null) {
+          segment = replacement;
+          final retried = manager.changes.firstWhere(
+            (list) =>
+                list.single.status == DownloadTaskStatus.completed ||
+                list.single.status == DownloadTaskStatus.failed,
+          );
+          await manager.retry(restored.taskId);
+          final latest = (await retried.timeout(
+            const Duration(seconds: 3),
+          )).single;
+          expect(
+            latest.status,
+            DownloadTaskStatus.completed,
+            reason: '${latest.error}',
+          );
+          expect(latest.revisionKeyHash, isNot(completed.revisionKeyHash));
+          await manager.pause(restored.taskId, waitUntilPaused: true);
+          expect(await file.exists(), isTrue);
+        }
+        final reader = reading ? await cache.acquire(original.key) : null;
+        try {
+          await manager.removeTask(restored.taskId);
+        } finally {
+          await reader?.dispose();
+        }
+        expect(manager.tasks, isEmpty);
+        expect(await file.exists(), isTrue);
+        expect(await file.readAsString(), 'Ga.ts');
+        expect((await cache.stats()).entries.single.key, original.key);
+        expect((await cache.getEntry(original.key))?.offlinePlayable, isTrue);
+      },
+    );
+  }
+
+  for (final conflictFirst in [true, false]) {
+    test(
+      'mixed batch saves the valid episode despite a reused slot: $conflictFirst',
+      () async {
+        final root = await Directory.systemTemp.createTemp('jive-batch-reuse');
+        final store = CacheIndexStore(root);
+        final cache = CacheManager(store: store, diskSpace: _FakeDiskSpace());
+        await cache.initialize();
+        final client = MockClient(
+          (_) async => throw StateError('blocked network'),
+        );
+        final manager = DownloadTaskManager(
+          store: store,
+          cacheManager: cache,
+          client: client,
+          resolveSelection: (_) async => null,
+          initialNetworkAccess: DownloadNetworkAccess.cellularBlocked,
+        );
+        addTearDown(() async {
+          await manager.dispose();
+          client.close();
+          await cache.flush();
+          await root.delete(recursive: true);
+        });
+        await manager.initialize();
+        final original = await manager.enqueue(_selection());
+        await manager.pause(original.taskId);
+        final trailer = _selection(title: '影片 第二季').copyWith(
+          episode: const Episode(
+            id: '1',
+            name: '预告',
+            identity: 'episode',
+            url: 'https://cdn.example.com/trailer.m3u8',
+          ),
+        );
+        final moved = PlaybackSelection(
+          sourceId: 'source',
+          sourceVideoId: 'video',
+          title: '影片 第二季',
+          playbackLineIdentity: 'line',
+          episodeIdentity: 'episode-2',
+          episode: const Episode(
+            id: '2',
+            name: '第1集',
+            identity: 'episode-2',
+            url: 'https://cdn.example.com/second.m3u8',
+          ),
+          playbackSource: PlaybackSource(
+            url: Uri.parse('https://cdn.example.com/second.m3u8'),
+            format: PlaybackFormat.hls,
+          ),
+        );
+        final accepted = await manager.enqueueBatch(
+          conflictFirst ? [trailer, moved] : [moved, trailer],
+        );
+        expect(accepted.single.episodeIdentity, 'episode-2');
+        expect(accepted.single.title, '影片 第二季');
+        final retry = await manager.enqueueBatchWithResult([moved, trailer]);
+        expect(retry.created, 0);
+        expect(retry.duplicates, 1);
+        expect(retry.rejected, 1);
+        expect(retry.tasks.single.taskId, accepted.single.taskId);
+        final saved = jsonDecode(
+          await File('${root.path}/$downloadTaskFileName').readAsString(),
+        );
+        final items = (saved['tasks'] as List).cast<Map<String, dynamic>>();
+        expect(items, hasLength(2));
+        expect(
+          items.singleWhere(
+            (item) => item['taskId'] == original.taskId,
+          )['pauseReason'],
+          'user',
+        );
+        expect(
+          items.singleWhere((item) => item['title'] == '影片 第二季')['episodeName'],
+          '第1集',
+        );
+      },
+    );
+  }
+
+  test(
+    'a reused video id cannot resume or deduplicate against another season',
+    () async {
+      final root = await Directory.systemTemp.createTemp('jive-season');
+      final store = CacheIndexStore(root);
+      final cache = CacheManager(store: store, diskSpace: _FakeDiskSpace());
+      await cache.initialize();
+      final client = MockClient((_) async => http.Response(_manifest, 200));
+      final manager = DownloadTaskManager(
+        store: store,
+        cacheManager: cache,
+        client: client,
+        resolveSelection: (_) async => null,
+        initialNetworkAccess: DownloadNetworkAccess.cellularBlocked,
+      );
+      addTearDown(() async {
+        await manager.dispose();
+        client.close();
+        await cache.flush();
+        await root.delete(recursive: true);
+      });
+      await manager.initialize();
+      final original = await manager.enqueue(_selection());
+      final second = _selection(title: '影片 第二季');
+      await expectLater(manager.enqueueBatch([second]), throwsFormatException);
+      await expectLater(manager.enqueue(second), throwsFormatException);
+      expect(manager.tasks.single.taskId, original.taskId);
+      expect(manager.tasks.single.pauseReason, DownloadPauseReason.network);
+      final duplicate = await manager.enqueueBatch([
+        _selection(title: '影 片 HD'),
+      ]);
+      expect(duplicate.single.taskId, original.taskId);
+    },
+  );
+
+  test(
+    'single downloads defer unknown URL probes until network admission',
+    () async {
+      final root = await Directory.systemTemp.createTemp('jive-gate-probe');
+      final store = CacheIndexStore(root);
+      final cache = CacheManager(store: store, diskSpace: _FakeDiskSpace());
+      await cache.initialize();
+      final requests = <Uri>[];
+      final client = MockClient((r) async {
+        requests.add(r.url);
+        return http.Response(_manifest, 200);
+      });
+      final manager = DownloadTaskManager(
+        store: store,
+        cacheManager: cache,
+        client: client,
+        resolveSelection: (_) async => null,
+        initialNetworkAccess: DownloadNetworkAccess.cellularBlocked,
+      );
+      addTearDown(() async {
+        await manager.dispose();
+        client.close();
+        await cache.flush();
+        await root.delete(recursive: true);
+      });
+      await manager.initialize();
+      final paused = await manager.enqueue(
+        _selection().copyWith(
+          playbackSource: PlaybackSource(
+            url: Uri.parse('https://cdn.example.com/play/1'),
+            format: PlaybackFormat.unknown,
+          ),
+        ),
+      );
+      expect(paused.pauseReason, DownloadPauseReason.network);
+      expect(requests, isEmpty);
+    },
+  );
+
+  test(
+    'pause all covers the entire network recovery batch across restart',
+    () async {
+      final root = await Directory.systemTemp.createTemp('jive-pause-batch');
+      final store = CacheIndexStore(root);
+      final cache = CacheManager(store: store, diskSpace: _FakeDiskSpace());
+      await cache.initialize();
+      final client = MockClient((_) async => http.Response(_manifest, 200));
+      DownloadTaskManager create(DownloadNetworkAccess access) =>
+          DownloadTaskManager(
+            store: store,
+            cacheManager: cache,
+            client: client,
+            resolveSelection: (_) async => null,
+            initialNetworkAccess: access,
+          );
+      var manager = create(DownloadNetworkAccess.cellularBlocked);
+      addTearDown(() async {
+        await manager.dispose();
+        client.close();
+        await cache.flush();
+        await root.delete(recursive: true);
+      });
+      await manager.initialize();
+      await manager.enqueueBatch(List.generate(6, _selectionFor));
+      final starting = manager.changes.firstWhere(
+        (list) => list.any((t) => t.status == DownloadTaskStatus.queued),
+      );
+      final resuming = manager.setNetworkAccess(DownloadNetworkAccess.allowed);
+      await starting.timeout(const Duration(seconds: 3));
+      await manager.pauseAll();
+      await resuming;
+      expect(
+        manager.tasks.map((t) => t.pauseReason),
+        everyElement(DownloadPauseReason.user),
+      );
+      await manager.dispose();
+      manager = create(DownloadNetworkAccess.allowed);
+      await manager.initialize();
+      await manager.setNetworkAccess(DownloadNetworkAccess.allowed);
+      expect(manager.tasks, hasLength(6));
+      expect(
+        manager.tasks.map((t) => t.pauseReason),
+        everyElement(DownloadPauseReason.user),
+      );
+    },
+  );
+
   test(
     'batch is durable before probing, deduplicated and network gated',
     () async {
@@ -135,12 +508,29 @@ void main() {
             url: Uri.parse('https://cdn.example.com/probe'),
           ),
         );
+        final missingLine = PlaybackSelection(
+          sourceId: 'source',
+          sourceVideoId: 'video',
+          title: '影片',
+          playbackLineIdentity: '',
+          episodeIdentity: 'episode-8',
+          episode: probe.episode,
+          playbackSource: probe.playbackSource,
+        );
         final batch = [
           invalid,
           for (var i = 1; i <= 6; i++) _selectionFor(i),
           probe,
         ];
-        await manager.enqueueBatch([...batch, ...batch]);
+        final result = await manager.enqueueBatchWithResult([
+          ...batch,
+          missingLine,
+          ...batch,
+        ]);
+        expect(result.created, 8);
+        expect(result.duplicates, 8);
+        expect(result.rejected, 1);
+        expect(result.tasks, hasLength(8));
         await manager.enqueueBatch(batch);
         expect(manager.tasks, hasLength(8));
         expect(requests, isEmpty);

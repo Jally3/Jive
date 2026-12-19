@@ -2,12 +2,12 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
-import 'package:flutter/services.dart' show MissingPluginException;
+import 'package:flutter/services.dart'
+    show MissingPluginException, PlatformException;
 import 'package:crypto/crypto.dart';
 import 'package:http/http.dart' as http;
 import '../../domain/playback_selection.dart';
 import '../../domain/playback_source.dart';
-import '../../domain/video.dart';
 import '../playback/ad_filter.dart';
 import '../cache/cache_index.dart';
 import '../cache/cache_io.dart';
@@ -29,12 +29,22 @@ export 'download_task.dart';
 part 'download_resume.dart';
 part 'ios_transfer.dart';
 
+/// Tasks are unique; counts refer to the original selections, including
+/// duplicates within this batch and against earlier batches.
+typedef DownloadBatchResult = ({
+  List<DownloadTask> tasks,
+  int created,
+  int duplicates,
+  int rejected,
+});
+
 class DownloadTaskManager {
   DownloadTaskManager({
     required this.store,
     required this.cacheManager,
     required this.client,
     required this.resolveSelection,
+    this.resolveSelectionWithAbort,
     this.taskClientFactory,
     this.ios,
     this.onWifiOrEthernet,
@@ -50,13 +60,14 @@ class DownloadTaskManager {
        assert(resourceTotalTimeout > Duration.zero),
        assert(stallTimeout > Duration.zero),
        _networkAccess = initialNetworkAccess,
-       _permits = DownloadPermitPool(concurrency),
-       _urlResolver = PlaybackUrlResolver(client: client);
+       _permits = DownloadPermitPool(concurrency);
 
   final CacheIndexStore store;
   final CacheManager cacheManager;
   final http.Client client;
   final DownloadSelectionResolver resolveSelection;
+  final Future<PlaybackSelection?> Function(DownloadTask, Future<void>)?
+  resolveSelectionWithAbort;
 
   /// Production creates a separate client for each cancellable task attempt.
   /// Tests may omit this to use their injected client.
@@ -66,13 +77,14 @@ class DownloadTaskManager {
   final bool Function()? onWifiOrEthernet;
   final _hosted = <String, String>{};
   final _handingOff = <String>{};
+  final _awaitingRestore = <String>{};
+  bool _retryIosRestore = false;
   bool _iosAvailable = false;
   final DownloadPermitPool _permits;
   final Duration connectionTimeout;
   final Duration resourceIdleTimeout;
   final Duration resourceTotalTimeout;
   final Duration stallTimeout;
-  final PlaybackUrlResolver _urlResolver;
   final Map<String, DownloadTask> _tasks = {};
   final Map<String, Future<void>> _running = {};
   final Map<String, _DownloadAttempt> _attempts = {};
@@ -85,9 +97,11 @@ class DownloadTaskManager {
   final _batchLock = AsyncMutex();
   final _staging = <String>{};
   final Set<String> _pauseRequested = {};
+  final _pauseGeneration = <String, int>{};
   final Set<String> _cancelRequested = {};
   final AsyncMutex _lifecycleLock = AsyncMutex();
   bool _inBackground = false;
+  bool _initializing = false;
   final Set<String> _cellularOverrides = {};
   final Map<String, Map<String, int>> _resourceLengths = {};
   final Map<String, List<({int atMs, int bytes})>> _speedSamples = {};
@@ -107,6 +121,7 @@ class DownloadTaskManager {
   );
 
   Future<void> initialize() async {
+    _initializing = true;
     var changed = false;
     try {
       final file = File('${store.root.path}/$downloadTaskFileName');
@@ -155,6 +170,18 @@ class DownloadTaskManager {
       final entry = contentHash == null || revisionHash == null
           ? null
           : await cacheManager.getEntry('$contentHash|$revisionHash');
+      if (entry != null && !entry.matchesLabels(task.title, task.episodeName)) {
+        if (task.status != DownloadTaskStatus.cancelled) {
+          _tasks[task.taskId] = task.copyWith(
+            status: DownloadTaskStatus.failed,
+            error: DownloadFailureReason.invalidSelection,
+            requiresSelection: true,
+            speedBytesPerSecond: 0,
+          );
+          changed = true;
+        }
+        continue;
+      }
       if (entry?.offlinePlayable == true &&
           task.status == DownloadTaskStatus.completed) {
         final restored = task.copyWith(
@@ -207,9 +234,10 @@ class DownloadTaskManager {
     }
     if (ios != null) {
       await _restoreIos();
-      if (_hosted.isNotEmpty) changed = true;
+      if (_hosted.isNotEmpty || _awaitingRestore.isNotEmpty) changed = true;
     }
     if (changed) await _persist();
+    _initializing = false;
     _emit();
     _pumpQueue();
   }
@@ -218,69 +246,98 @@ class DownloadTaskManager {
     if (!selection.hasStableIdentity) {
       throw const FormatException('缺少稳定的线路或剧集标识');
     }
-    selection = await _urlResolver.resolveSelection(selection);
-    if (selection.playbackSource.format != PlaybackFormat.hls) {
+    // Probe unknown URLs only after admission to the cancellable queue.
+    if (selection.playbackSource.format != PlaybackFormat.hls &&
+        selection.playbackSource.format != PlaybackFormat.unknown) {
       throw FormatException(
         '仅支持 HLS VOD 下载，当前格式：${playbackFormatLabel(selection.playbackSource.format)}',
       );
     }
     final contentKey = _contentKey(selection);
     for (final task in _tasks.values) {
-      if (task.contentKeyHash == contentKey.hash &&
-          task.episodeIdentity == selection.episodeIdentity) {
+      if (task.status != DownloadTaskStatus.cancelled &&
+          task.contentKeyHash == contentKey.hash) {
+        if (!task.matchesSelection(selection)) throw _identityConflict;
         if (task.status == DownloadTaskStatus.paused ||
             task.status == DownloadTaskStatus.failed) {
           await resume(task.taskId);
           return _tasks[task.taskId]!;
         }
-        if (task.status != DownloadTaskStatus.cancelled) return task;
+        return task;
       }
     }
     return (await enqueueBatch([selection])).single;
   }
 
-  // Save the whole selection before probing unknown URLs. Each attempt is
-  // subsequently subject to the same network policy and cancellation rules.
-  Future<List<DownloadTask>> enqueueBatch(List<PlaybackSelection> selections) =>
-      _batchLock.synchronize(() async {
-        final existing = {
-          for (final task in _tasks.values)
-            if (task.status != DownloadTaskStatus.cancelled)
-              task.contentKeyHash: task,
-        };
-        final added = <String, PlaybackSelection>{};
-        final result = <String, DownloadTask>{};
-        for (final selection in selections) {
-          if (!selection.hasStableIdentity) {
-            throw const FormatException('缺少稳定的线路或剧集标识');
-          }
-          final key = _contentKey(selection);
-          if (result.containsKey(key.hash)) continue;
-          final prior = existing[key.hash];
-          final task = prior ?? _newTask(selection, key);
-          result[key.hash] = task;
-          if (prior == null) added[task.taskId] = selection;
+  static const _identityConflict = FormatException(
+    '已有下载使用相同标识，但影片或剧集不同，请先核对下载管理中的旧任务',
+  );
+
+  Future<List<DownloadTask>> enqueueBatch(
+    List<PlaybackSelection> selections,
+  ) async => (await enqueueBatchWithResult(selections)).tasks;
+
+  // Reject individual conflicts before staging. All accepted episodes still
+  // share one atomic write, before any network probe or success feedback.
+  Future<DownloadBatchResult> enqueueBatchWithResult(
+    List<PlaybackSelection> selections,
+  ) => _batchLock.synchronize(() async {
+    final existing = {
+      for (final task in _tasks.values)
+        if (task.status != DownloadTaskStatus.cancelled)
+          task.contentKeyHash: task,
+    };
+    final added = <String, PlaybackSelection>{};
+    final result = <String, DownloadTask>{};
+    FormatException? firstError;
+    var duplicates = 0;
+    for (final selection in selections) {
+      if (!selection.hasStableIdentity) {
+        firstError ??= const FormatException('缺少稳定的线路或剧集标识');
+        continue;
+      }
+      final key = _contentKey(selection);
+      final prior = result[key.hash] ?? existing[key.hash];
+      if (prior != null) {
+        if (!prior.matchesSelection(selection)) {
+          firstError ??= _identityConflict;
+          continue;
         }
-        if (added.isEmpty) return result.values.toList();
-        _staging.addAll(added.keys);
-        for (final task in result.values) {
-          if (added.containsKey(task.taskId)) _tasks[task.taskId] = task;
-        }
-        try {
-          await _persist();
-        } catch (_) {
-          for (final id in added.keys) {
-            _tasks.remove(id);
-          }
-          rethrow;
-        } finally {
-          _staging.removeAll(added.keys);
-        }
-        _pendingSelections.addAll(added);
-        _emit();
-        _pumpQueue();
-        return result.values.toList();
-      });
+        duplicates++;
+        result[key.hash] = prior;
+        continue;
+      }
+      final task = _newTask(selection, key);
+      result[key.hash] = task;
+      added[task.taskId] = selection;
+    }
+    if (result.isEmpty && firstError != null) throw firstError;
+    final batch = (
+      tasks: result.values.toList(),
+      created: added.length,
+      duplicates: duplicates,
+      rejected: selections.length - added.length - duplicates,
+    );
+    if (added.isEmpty) return batch;
+    _staging.addAll(added.keys);
+    for (final task in result.values) {
+      if (added.containsKey(task.taskId)) _tasks[task.taskId] = task;
+    }
+    try {
+      await _persist();
+    } catch (_) {
+      for (final id in added.keys) {
+        _tasks.remove(id);
+      }
+      rethrow;
+    } finally {
+      _staging.removeAll(added.keys);
+    }
+    _pendingSelections.addAll(added);
+    _emit();
+    _pumpQueue();
+    return batch;
+  });
 
   DownloadTask _newTask(PlaybackSelection selection, ContentKey contentKey) {
     final now = DateTime.now().millisecondsSinceEpoch;
@@ -313,8 +370,10 @@ class DownloadTaskManager {
     if (reason == DownloadPauseReason.user) {
       _cellularOverrides.remove(taskId);
     }
+    _pauseGeneration[taskId] = (_pauseGeneration[taskId] ?? 0) + 1;
     _pauseRequested.add(taskId);
     _attempts[taskId]?.cancel();
+    final running = _running[taskId];
     final task = _tasks[taskId];
     if (task != null &&
         (task.status == DownloadTaskStatus.queued ||
@@ -325,40 +384,60 @@ class DownloadTaskManager {
     } else if (task != null && task.status == DownloadTaskStatus.downloading) {
       await _set(task.copyWith(pauseReason: reason));
     }
-    if (ios != null) await _stopIos(taskId);
-    if (waitUntilPaused) {
-      // 等待在途请求取消和分片临时文件清理完成。
-      final running = _running[taskId];
-      if (running != null) await running;
-    }
+    // A resume can supersede this pause while the intent is being persisted.
+    if (ios != null && _pauseRequested.contains(taskId)) await _stopIos(taskId);
+    if (waitUntilPaused && running != null) await running;
   }
+
+  /// Capture before the first await of a multi-task resume. A later pause,
+  /// cancellation or deletion invalidates the pending action for this task.
+  int? resumeGeneration(String taskId) =>
+      _tasks.containsKey(taskId) && !_cancelRequested.contains(taskId)
+      ? _pauseGeneration[taskId] ?? 0
+      : null;
 
   Future<DownloadResumeResult> resume(
     String taskId, {
     bool allowCellularOnce = false,
   }) async {
-    if (_networkAccess == DownloadNetworkAccess.unavailable) {
+    final generation = resumeGeneration(taskId);
+    if (generation == null) return DownloadResumeResult.unavailable;
+    if (_awaitingRestore.contains(taskId)) {
+      await _lifecycleLock.synchronize(() async {
+        if (_retryIosRestore) await _restoreIos();
+      });
+      if (_awaitingRestore.contains(taskId)) {
+        return DownloadResumeResult.unavailable;
+      }
+    }
+    final stopping =
+        _pauseRequested.contains(taskId) ||
+        _tasks[taskId]?.status == DownloadTaskStatus.failed;
+    final running = _running[taskId];
+    if (running != null && stopping) await running;
+    if (generation != resumeGeneration(taskId)) {
       return DownloadResumeResult.unavailable;
     }
-    if (_networkAccess == DownloadNetworkAccess.cellularBlocked &&
+    final hosted = _hosted.containsKey(taskId);
+    if (!hosted && _networkAccess == DownloadNetworkAccess.unavailable) {
+      return DownloadResumeResult.unavailable;
+    }
+    if (!hosted &&
+        _networkAccess == DownloadNetworkAccess.cellularBlocked &&
         !allowCellularOnce &&
         !_cellularOverrides.contains(taskId)) {
       return DownloadResumeResult.blockedByCellular;
     }
     if (allowCellularOnce) _cellularOverrides.add(taskId);
-    final stopping = _pauseRequested.contains(taskId);
-    final running = _running[taskId];
     if (running != null && !stopping) return DownloadResumeResult.started;
-    if (running != null) await running;
     _pauseRequested.remove(taskId);
-    _cancelRequested.remove(taskId);
     _stalled.remove(taskId);
     final task = _tasks[taskId];
     if (task == null || task.status == DownloadTaskStatus.completed) {
       return DownloadResumeResult.started;
     }
     // 显式重试失败任务需要刷新，普通暂停恢复优先复用本地清单。
-    if (task.status == DownloadTaskStatus.failed) {
+    if (task.status == DownloadTaskStatus.failed && !hosted) {
       _refreshAtCount[taskId] = task.completedResourceCount;
     } else {
       _refreshAtCount.remove(taskId);
@@ -397,7 +476,9 @@ class DownloadTaskManager {
     final task = _tasks[taskId];
     if (task == null) return;
     if (task.status == DownloadTaskStatus.queued ||
-        task.status == DownloadTaskStatus.downloading) {
+        task.status == DownloadTaskStatus.downloading ||
+        _hosted.containsKey(taskId) ||
+        _awaitingRestore.contains(taskId)) {
       await cancel(taskId);
       final running = _running[taskId];
       if (running != null) await running;
@@ -409,6 +490,8 @@ class DownloadTaskManager {
         final result = await cacheManager.retireDownloadRevisions(
           latest.contentKeyHash!,
           retainedEntryKeys: _referencedEntryKeys(excludingTaskId: taskId),
+          title: latest.title,
+          episodeName: latest.episodeName,
           deletingEntryKey: _entryKey(latest),
         );
         if (result == DeleteResult.blocked || result == DeleteResult.failed) {
@@ -416,6 +499,8 @@ class DownloadTaskManager {
         }
       }
       _tasks.remove(taskId);
+      _awaitingRestore.remove(taskId);
+      _pauseGeneration.remove(taskId);
       _refreshAtCount.remove(taskId);
       _pendingSelections.remove(taskId);
       _pauseRequested.remove(taskId);
@@ -454,66 +539,90 @@ class DownloadTaskManager {
   /// Restores a task's selection without a network request when the manifest
   /// URL was persisted. Older tasks fall back to the repository resolver.
   Future<PlaybackSelection?> selectionForTask(DownloadTask task) async {
+    try {
+      return await _selectionForTask(task);
+    } on DownloadSelectionMismatch {
+      return null;
+    }
+  }
+
+  Future<PlaybackSelection?> _selectionForTask(
+    DownloadTask task, [
+    _DownloadAttempt? attempt,
+  ]) async {
+    if (task.requiresSelection) return null;
     final url = Uri.tryParse(task.playbackUrl);
     if (url != null && url.isAbsolute && task.playbackUrl.isNotEmpty) {
-      return _selectionFromUrl(task, url);
+      return task.selectionWithUrl(url);
     }
     // Tasks created before playbackUrl was persisted can still be played
     // offline by using the manifest URL stored in the completed cache entry.
     final contentKeyHash = task.contentKeyHash;
     if (contentKeyHash != null && contentKeyHash.isNotEmpty) {
-      final entry = await cacheManager.findOffline(contentKeyHash, '');
+      final entry = await cacheManager.findOffline(
+        contentKeyHash,
+        '',
+        title: task.title,
+        episodeName: task.episodeName,
+      );
       final cachedUrl = Uri.tryParse(entry?.manifestBaseUrl ?? '');
       if (cachedUrl != null && cachedUrl.isAbsolute) {
-        return _selectionFromUrl(task, cachedUrl);
+        return task.selectionWithUrl(cachedUrl);
       }
     }
+    if (attempt != null) return _refreshSelection(task, attempt);
     return resolveSelection(task);
   }
 
-  PlaybackSelection _selectionFromUrl(DownloadTask task, Uri url) {
-    final urlText = url.toString();
-    final episode = Episode(
-      id: task.episodeId,
-      name: task.episodeName,
-      url: urlText,
-      identity: task.episodeIdentity,
-    );
-    return PlaybackSelection(
-      sourceId: task.sourceId,
-      sourceVideoId: task.sourceVideoId,
-      title: task.title,
-      playbackLineIdentity: task.playbackLineIdentity,
-      episodeIdentity: task.episodeIdentity,
-      episode: episode,
-      playbackSource: PlaybackSource(
-        url: url,
-        format: inferPlaybackFormat(url.toString()),
-      ),
-    );
+  Future<PlaybackSelection?> _refreshSelection(
+    DownloadTask task,
+    _DownloadAttempt attempt,
+  ) {
+    if (attempt.isCancelled || !_canDownload(task.taskId)) {
+      throw const _DownloadInterrupted();
+    }
+    return resolveSelectionWithAbort?.call(task, attempt.cancelled) ??
+        resolveSelection(task);
   }
 
+  bool _canDownload(String id) =>
+      _networkAccess == DownloadNetworkAccess.allowed ||
+      (_networkAccess == DownloadNetworkAccess.cellularBlocked &&
+          _cellularOverrides.contains(id));
+
   Future<DownloadResumeResult> retry(String taskId) => resume(taskId);
+
+  Future<void> _resumeAutomatic(DownloadPauseReason reason) async {
+    for (final task in tasks) {
+      if (task.pauseReason != reason) continue;
+      final id = task.taskId;
+      if (_awaitingRestore.contains(id)) continue;
+      // A pause records its reason before the workers have finished stopping.
+      // A later user pause or cancellation must win, including during this wait.
+      final stopping = _running[id];
+      if (stopping != null && _pauseRequested.contains(id)) await stopping;
+      final current = _tasks[id];
+      if (current?.status != DownloadTaskStatus.paused ||
+          current?.pauseReason != reason ||
+          _cancelRequested.contains(id)) {
+        continue;
+      }
+      if (_canDownload(id)) {
+        await resume(id);
+      } else if (reason == DownloadPauseReason.lifecycle) {
+        await pause(id, reason: DownloadPauseReason.network);
+      }
+    }
+  }
 
   Future<void> setNetworkAccess(DownloadNetworkAccess access) async {
     final changed = access != _networkAccess;
     _networkAccess = access;
     if (changed) _cellularOverrides.clear();
+    if (_initializing) return;
 
     if (access == DownloadNetworkAccess.allowed) {
-      final taskIds = tasks
-          .where(
-            (task) =>
-                task.status == DownloadTaskStatus.paused &&
-                task.pauseReason == DownloadPauseReason.network,
-          )
-          .map((task) => task.taskId)
-          .toList();
-      for (final taskId in taskIds) {
-        if (_tasks[taskId]?.pauseReason == DownloadPauseReason.network) {
-          await resume(taskId);
-        }
-      }
+      await _resumeAutomatic(DownloadPauseReason.network);
       _pumpQueue();
       return;
     }
@@ -536,11 +645,15 @@ class DownloadTaskManager {
     ]);
   }
 
-  Future<void> pauseAll() async {
+  Future<void> pauseAll() => _pauseAll(includeAutomatic: true);
+
+  Future<void> _pauseAll({required bool includeAutomatic}) async {
+    // Publish the user's intent for the entire batch before the first await,
+    // including tasks still waiting for network/foreground recovery.
     await Future.wait([
       for (final task in tasks)
-        if (task.status == DownloadTaskStatus.queued ||
-            task.status == DownloadTaskStatus.downloading)
+        if (task.canPause &&
+            (includeAutomatic || !task.waitingForAutomaticResume))
           pause(task.taskId, waitUntilPaused: true),
     ]);
   }
@@ -565,25 +678,16 @@ class DownloadTaskManager {
 
   Future<void> resumeFromForeground() => _lifecycleLock.synchronize(() async {
     _inBackground = false;
+    if (_retryIosRestore) await _restoreIos();
     for (final id in _hosted.keys) {
       _stopSpeedTimer(id);
     }
-    for (final task in tasks) {
-      final current = _tasks[task.taskId];
-      if (current?.pauseReason != DownloadPauseReason.lifecycle ||
-          current?.status != DownloadTaskStatus.paused) {
-        continue;
-      }
-      final result = await resume(task.taskId);
-      if (result != DownloadResumeResult.started) {
-        await pause(task.taskId, reason: DownloadPauseReason.network);
-      }
-    }
+    await _resumeAutomatic(DownloadPauseReason.lifecycle);
     _pumpQueue();
   });
 
   Future<void> dispose() async {
-    await pauseAll();
+    await _pauseAll(includeAutomatic: false);
     if (_running.isNotEmpty) {
       await Future.wait(_running.values.toList());
     }
@@ -599,11 +703,9 @@ class DownloadTaskManager {
       (task) =>
           task.status == DownloadTaskStatus.queued &&
           !_staging.contains(task.taskId) &&
+          !_awaitingRestore.contains(task.taskId) &&
           !_running.containsKey(task.taskId) &&
-          (_hosted.containsKey(task.taskId) ||
-              _networkAccess == DownloadNetworkAccess.allowed ||
-              (_networkAccess == DownloadNetworkAccess.cellularBlocked &&
-                  _cellularOverrides.contains(task.taskId))),
+          (_hosted.containsKey(task.taskId) || _canDownload(task.taskId)),
     );
     for (final task in queued) {
       if (ios == null && _running.length >= concurrency) break;
@@ -648,6 +750,7 @@ class DownloadTaskManager {
       }
     });
     CacheRef? ref;
+    var preserveStaged = false;
     try {
       if (_cancelRequested.contains(taskId)) return;
       task = await _set(
@@ -658,46 +761,60 @@ class DownloadTaskManager {
       );
       _resourceLengths[taskId] = {};
       final parser = HlsParser(
-        client: attempt.client,
+        client: attempt,
         adFilter: const AdFilter(enabled: true),
       );
       final saved = initial == null ? await _savedDecision(task, parser) : null;
-      final refresh = _refreshAtCount.containsKey(taskId);
+      final refresh =
+          task.requiresSelection || _refreshAtCount.containsKey(taskId);
       if (_hosted.containsKey(taskId) &&
           (saved == null || task.playbackUrl.isEmpty)) {
         throw const _DownloadException(
           DownloadFailureReason.offlineFilesIncomplete,
         );
       }
+      final currentTask = task;
       PlaybackSelection? fresh;
       if (refresh) {
         try {
           fresh = await attempt.run(
-            resolveSelection(task),
+            () => _refreshSelection(currentTask, attempt),
             const Duration(seconds: 20),
           );
+        } on DownloadSelectionMismatch {
+          rethrow;
         } on _DownloadInterrupted {
           rethrow;
         } catch (_) {
           // The saved URL and manifest can still complete an offline task.
+        }
+        if (task.requiresSelection && fresh == null) {
+          throw const DownloadSelectionMismatch();
         }
       }
       var selection =
           initial ??
           fresh ??
           await attempt.run(
-            selectionForTask(task),
+            () => _selectionForTask(currentTask, attempt),
             const Duration(seconds: 20),
           );
-      if (selection == null || !selection.hasStableIdentity) {
-        throw const _DownloadException(DownloadFailureReason.invalidSelection);
+      if (selection == null ||
+          !selection.hasStableIdentity ||
+          !task.matchesSelection(selection)) {
+        throw const DownloadSelectionMismatch();
+      }
+      final contentKey = _contentKey(selection);
+      if (task.contentKeyHash != null &&
+          task.contentKeyHash != contentKey.hash) {
+        throw const DownloadSelectionMismatch();
       }
       if ((saved == null || refresh) &&
           selection.playbackSource.format == PlaybackFormat.unknown) {
+        final unresolved = selection;
         selection = await attempt.run(
-          PlaybackUrlResolver(
-            client: attempt.client,
-          ).resolveSelection(selection),
+          () =>
+              PlaybackUrlResolver(client: attempt).resolveSelection(unresolved),
           const Duration(seconds: 25),
         );
       }
@@ -706,20 +823,29 @@ class DownloadTaskManager {
         throw const _DownloadException(DownloadFailureReason.unsupportedFormat);
       }
       // 暂停恢复直接使用落盘清单。地址过期时由 _queueFreshRetry 刷新一次。
+      final currentSelection = selection;
       var decision = saved != null && !refresh
           ? saved
           : await attempt.run(
-              parser.resolve(selection.playbackSource),
+              () => parser.resolve(currentSelection.playbackSource),
               const Duration(seconds: 45),
             );
       if (!decision.isCacheable || decision.mediaPlaylist == null) {
-        throw _DownloadException(_reasonForManifest(decision.reason));
+        final reason = _reasonForManifest(decision.reason);
+        if (saved == null ||
+            fresh != null ||
+            reason != DownloadFailureReason.manifestRequestFailed ||
+            decision.httpStatusCode != null && decision.httpStatusCode! < 500) {
+          throw _DownloadException(reason);
+        }
+        // Only the verified original plan may fill gaps during an outage.
+        // Keep the retry counter until a resource has actually been committed.
+        decision = saved;
       }
-      final contentKey = _contentKey(selection);
       final token = _proxyToken();
       final verifiedKeys = <Uri, List<int>>{};
       HlsProxyPlan? resumed;
-      if (refresh &&
+      if (decision != saved &&
           saved != null &&
           task.contentKeyHash == contentKey.hash &&
           _unsigned(selection.playbackSource.url) ==
@@ -762,13 +888,27 @@ class DownloadTaskManager {
       final fingerprint = _fingerprint(playlist);
       final revisionKeyHash = hlsRevisionKeyHash(playlist.baseUri, fingerprint);
       final origins = _DownloadOrigins(store, contentKey.hash, revisionKeyHash);
-      final requestUrls = decision == saved && !refresh
+      final requestUrls = decision == saved && resumed == null
           ? await origins.restore(plan.resources)
           : plan.resources;
+      if (refresh &&
+          decision == saved &&
+          resumed == null &&
+          playlist.hasEncryption &&
+          !await _keysMatch(
+            task,
+            plan,
+            attempt,
+            selection.playbackSource.headers,
+            verifiedKeys,
+            origins: requestUrls,
+          )) {
+        // An unavailable manifest does not prove that the key stayed put.
+        throw const CacheResourceValidationException();
+      }
       final mapping = playlist.timelineMapping;
       final filterVersion = mapping == null ? 0 : downloadFilterVersion;
       final timelineVersion = mapping == null ? 0 : adTimelineVersion;
-      final currentSelection = selection;
       late CacheEntry entry;
       await _revisionLock.synchronize(() async {
         if (attempt.isCancelled) throw const _DownloadInterrupted();
@@ -826,6 +966,7 @@ class DownloadTaskManager {
         if (attempt.isCancelled) throw const _DownloadInterrupted();
         await _set(
           _tasks[taskId]!.copyWith(
+            requiresSelection: false,
             contentKeyHash: contentKey.hash,
             revisionKeyHash: revisionKeyHash,
             expectedResourceCount: plan.expectedResourceCount,
@@ -843,13 +984,15 @@ class DownloadTaskManager {
           await cacheManager.retireDownloadRevisions(
             contentKey.hash,
             retainedEntryKeys: _referencedEntryKeys(),
+            title: currentTask.title,
+            episodeName: currentTask.episodeName,
           );
         } catch (_) {
           // 清理失败不阻断新版本下载；删除任务时仍会处理这些旧版本。
         }
       });
       ResourceFetcher makeFetcher([IosFile? file]) => ResourceFetcher(
-        client: file ?? attempt.client,
+        client: file ?? attempt,
         sessionHeaders: currentSelection.playbackSource.headers,
         manager: cacheManager,
         store: store,
@@ -903,7 +1046,11 @@ class DownloadTaskManager {
           try {
             if (_shouldStop(taskId)) return;
             final result = await attempt.run(
-              fetcher.fetch(origin: resource.value, resourceId: id, ext: ext),
+              () => fetcher.fetch(
+                origin: resource.value,
+                resourceId: id,
+                ext: ext,
+              ),
               connectionTimeout,
             );
             if (result.statusCode >= 400) {
@@ -996,16 +1143,13 @@ class DownloadTaskManager {
           speedBytesPerSecond: 0,
         ),
       );
+    } on DownloadSelectionMismatch {
+      await _fail(taskId, DownloadFailureReason.invalidSelection);
+    } on CacheIdentityConflict {
+      await _fail(taskId, DownloadFailureReason.invalidSelection);
     } on CacheQuotaException {
-      final current = _tasks[taskId];
-      if (current != null && !_cancelRequested.contains(taskId)) {
-        await _set(
-          current.copyWith(
-            status: DownloadTaskStatus.failed,
-            error: DownloadFailureReason.quotaExceeded,
-          ),
-        );
-      }
+      preserveStaged = await _holdIos(taskId);
+      await _fail(taskId, DownloadFailureReason.quotaExceeded);
     } on CacheResourceValidationException {
       if (!await _queueFreshRetry(
         taskId,
@@ -1039,6 +1183,7 @@ class DownloadTaskManager {
         await _fail(taskId, DownloadFailureReason.network);
       }
     } on FileSystemException catch (error) {
+      preserveStaged = error.osError?.errorCode == 28 && await _holdIos(taskId);
       await _fail(
         taskId,
         error.osError?.errorCode == 28
@@ -1084,7 +1229,7 @@ class DownloadTaskManager {
     } catch (_) {
       await _fail(taskId, DownloadFailureReason.unexpected);
     } finally {
-      if (ios != null) await _stopIos(taskId);
+      if (ios != null && !preserveStaged) await _stopIos(taskId);
       _stallTimers.remove(taskId)?.cancel();
       _lastBytesAt.remove(taskId);
       _attempts.remove(taskId);
@@ -1121,8 +1266,11 @@ class DownloadTaskManager {
   }
 
   Future<void> _fail(String taskId, DownloadFailureReason reason) async {
-    final current = _tasks[taskId];
+    var current = _tasks[taskId];
     if (current == null) return;
+    if (reason == DownloadFailureReason.invalidSelection) {
+      current = current.copyWith(requiresSelection: true);
+    }
     if (_pauseRequested.contains(taskId)) {
       await _set(current.copyWith(status: DownloadTaskStatus.paused));
     } else if (!_cancelRequested.contains(taskId)) {
@@ -1317,7 +1465,7 @@ class _DownloadInterrupted implements Exception {
   const _DownloadInterrupted();
 }
 
-class _DownloadAttempt {
+class _DownloadAttempt extends http.BaseClient {
   _DownloadAttempt(this.client, {required this.ownsClient});
 
   final http.Client client;
@@ -1326,17 +1474,25 @@ class _DownloadAttempt {
   bool get isCancelled => _cancelled.isCompleted;
   Future<void> get cancelled => _cancelled.future;
 
-  Future<T> run<T>(Future<T> work, Duration timeout) =>
-      Future.any<T>([
-        work,
-        _cancelled.future.then<T>((_) => throw const _DownloadInterrupted()),
-      ]).timeout(
-        timeout,
-        onTimeout: () {
-          cancel();
-          throw TimeoutException('下载请求超时', timeout);
-        },
-      );
+  @override
+  Future<http.StreamedResponse> send(http.BaseRequest request) {
+    if (isCancelled) throw const _DownloadInterrupted();
+    return client.send(request);
+  }
+
+  Future<T> run<T>(Future<T> Function() work, Duration timeout) {
+    if (isCancelled) throw const _DownloadInterrupted();
+    return Future.any<T>([
+      work(),
+      _cancelled.future.then<T>((_) => throw const _DownloadInterrupted()),
+    ]).timeout(
+      timeout,
+      onTimeout: () {
+        cancel();
+        throw TimeoutException('下载请求超时', timeout);
+      },
+    );
+  }
 
   Future<void> drain(
     Stream<List<int>> body, {
@@ -1364,7 +1520,7 @@ class _DownloadAttempt {
           cancelOnError: true,
         );
     try {
-      await run(completed.future, totalTimeout);
+      await run(() => completed.future, totalTimeout);
     } finally {
       await subscription.cancel();
     }
@@ -1376,7 +1532,6 @@ class _DownloadAttempt {
     if (ownsClient) client.close();
   }
 
-  void close() {
-    if (ownsClient) client.close();
-  }
+  @override
+  void close() => cancel();
 }

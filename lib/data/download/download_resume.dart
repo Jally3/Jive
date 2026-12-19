@@ -61,6 +61,12 @@ extension _DownloadResume on DownloadTaskManager {
         !base.isAbsolute) {
       return null;
     }
+    // A newly confirmed URL may differ from a different season's URL only
+    // by its signature. Never map it onto that season's saved resource IDs.
+    final entry = await cacheManager.getEntry('$content|$revision');
+    if (entry != null && !entry.matchesLabels(task.title, task.episodeName)) {
+      return null;
+    }
     final raw = await store.loadSourceManifest(content, revision);
     if (raw == null || raw.isEmpty) return null;
     try {
@@ -83,15 +89,16 @@ extension _DownloadResume on DownloadTaskManager {
     HlsProxyPlan plan,
     _DownloadAttempt attempt,
     Map<String, String> headers,
-    Map<Uri, List<int>> verifiedKeys,
-  ) async {
+    Map<Uri, List<int>> verifiedKeys, {
+    Map<String, Uri>? origins,
+  }) async {
     final catalog = await cacheManager.resourceCatalog(
       DownloadTaskManager._entryKey(task)!,
     );
     final hasMedia = catalog.entries.any(
       (item) => item.value.complete && plan.extByResourceId[item.key] != 'key',
     );
-    for (final resource in plan.resources.entries) {
+    for (final resource in (origins ?? plan.resources).entries) {
       if (plan.extByResourceId[resource.key] != 'key') continue;
       if (catalog[resource.key]?.complete != true) {
         if (hasMedia) return false;
@@ -109,7 +116,7 @@ extension _DownloadResume on DownloadTaskManager {
       if (release == null) throw const _DownloadInterrupted();
       try {
         final incoming = await attempt.run(
-          _readKey(attempt.client, resource.value, headers),
+          () => _readKey(attempt, resource.value, headers),
           connectionTimeout,
         );
         verifiedKeys[resource.value] = incoming;

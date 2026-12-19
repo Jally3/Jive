@@ -6,7 +6,8 @@ import '../../../domain/vod_source.dart';
 import '../../video_repository.dart';
 import '../vod_source_adapter.dart';
 
-class OlevodAdapter implements VodSourceAdapter, CancellableVodSourceAdapter {
+class OlevodAdapter
+    implements CancellablePlaybackAdapter, CancellableVodSourceAdapter {
   OlevodAdapter(this.client, {this.now});
 
   final http.Client client;
@@ -75,12 +76,18 @@ class OlevodAdapter implements VodSourceAdapter, CancellableVodSourceAdapter {
   }
 
   @override
-  Future<Video> fetchDetail(VodSource source, VideoRef ref) =>
-      _detail(source, ref);
+  Future<Video> fetchDetail(
+    VodSource source,
+    VideoRef ref, {
+    Future<void>? abortTrigger,
+  }) => _detail(source, ref, abortTrigger);
 
   @override
-  Future<Video> resolvePlayback(VodSource source, VideoRef ref) =>
-      _detail(source, ref);
+  Future<Video> resolvePlayback(
+    VodSource source,
+    VideoRef ref, {
+    Future<void>? abortTrigger,
+  }) => _detail(source, ref, abortTrigger);
 
   Future<VideoPage> _catalog(
     VodSource source, {
@@ -148,10 +155,15 @@ class OlevodAdapter implements VodSourceAdapter, CancellableVodSourceAdapter {
     return VideoPage(items: items, page: 1, pageCount: 1);
   }
 
-  Future<Video> _detail(VodSource source, VideoRef ref) async {
+  Future<Video> _detail(
+    VodSource source,
+    VideoRef ref,
+    Future<void>? abortTrigger,
+  ) async {
     final json = await _getJson(
       source,
       '/v1/pub/vod/detail/${ref.sourceVideoId}/true',
+      abortTrigger: abortTrigger,
     );
     final data = _dataMap(json);
     final id = _str(data['id'], fallback: ref.sourceVideoId);
@@ -283,16 +295,13 @@ class OlevodAdapter implements VodSourceAdapter, CancellableVodSourceAdapter {
         'User-Agent': playerUserAgent,
         'Accept': 'application/json',
       };
-      final response = abortTrigger == null
-          ? await client
-                .get(uri, headers: headers)
-                .timeout(const Duration(seconds: 15))
-          : await http.Response.fromStream(
-              await client.send(
-                http.AbortableRequest('GET', uri, abortTrigger: abortTrigger)
-                  ..headers.addAll(headers),
-              ),
-            ).timeout(const Duration(seconds: 15));
+      final response = await getVodResponse(
+        client,
+        uri,
+        timeout: const Duration(seconds: 15),
+        abortTrigger: abortTrigger,
+        headers: headers,
+      );
       if (response.statusCode == 401 || response.statusCode == 403) {
         throw VideoDataException.http(response, message: '该来源需要海外 IP，或签名校验失败');
       }

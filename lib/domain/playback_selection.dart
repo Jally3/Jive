@@ -37,52 +37,152 @@ class PlaybackSelection {
   );
 }
 
-/// Finds [target] in [episodes] by identity, then name, then id.
-int? indexOfEpisode(List<Episode> episodes, Episode target) {
-  if (target.identity.isNotEmpty) {
-    for (var i = 0; i < episodes.length; i++) {
-      if (episodes[i].identity == target.identity) return i;
-    }
-  }
-  if (target.name.isNotEmpty) {
-    for (var i = 0; i < episodes.length; i++) {
-      if (episodes[i].name == target.name) return i;
-    }
-  }
-  if (target.id.isNotEmpty) {
-    for (var i = 0; i < episodes.length; i++) {
-      if (episodes[i].id == target.id) return i;
-    }
-  }
-  return null;
+String _label(Episode episode) => normalizeEpisodeLabel(episode.name);
+
+enum SourceEpisodeMatchOutcome { matched, missing, ambiguous }
+
+typedef SourceEpisodeMatch = ({
+  SourceEpisodeMatchOutcome outcome,
+  Episode? episode,
+});
+
+final _plainEpisodeNumber = RegExp(r'^(?:第|ep(?:isode)?)?0*(\d+)(?:集|话|話|回)?$');
+final _leadingEpisodeNumber = RegExp(r'^(?:第|ep(?:isode)?)?0*(\d+)');
+
+int? _episodeNumber(String label) {
+  final match = _plainEpisodeNumber.firstMatch(label);
+  return match == null ? null : int.tryParse(match.group(1)!);
 }
 
-PlaybackSelection? selectionFor(Video video, Episode episode) {
-  if (video.playbackLines.isEmpty) return null;
-  final line = preferredPlaybackLine(video)!;
-  final matched = playbackEpisodeFor(video, episode);
-  if (line.identity.isEmpty || matched == null || matched.identity.isEmpty) {
-    return null;
+/// Across lines and sources, a plain episode number must be unambiguous
+/// even among annotated labels. Parts require a unique full label.
+SourceEpisodeMatch matchSourceSwitchEpisodeResult(
+  Episode prior,
+  List<Episode> candidates,
+) {
+  const missing = (outcome: SourceEpisodeMatchOutcome.missing, episode: null);
+  const ambiguous = (
+    outcome: SourceEpisodeMatchOutcome.ambiguous,
+    episode: null,
+  );
+  if (candidates.isEmpty) return missing;
+  final name = _label(prior);
+  if (name.isEmpty) return ambiguous;
+  final number = _episodeNumber(name);
+  Episode? match;
+  var allNumbered = true;
+  for (final candidate in candidates) {
+    final label = _label(candidate);
+    if (number == null) {
+      if (label != name) continue;
+    } else {
+      final candidateNumber = _episodeNumber(label);
+      if (candidateNumber == null) {
+        allNumbered = false;
+        final leading = _leadingEpisodeNumber.firstMatch(label);
+        final competitor = leading != null
+            ? int.tryParse(leading.group(1)!) == number
+            : label.startsWith('第') || label.startsWith('ep');
+        if (competitor) return ambiguous;
+        continue;
+      }
+      if (candidateNumber != number) continue;
+    }
+    if (match != null) return ambiguous;
+    match = candidate;
   }
+  if (match != null) {
+    return (outcome: SourceEpisodeMatchOutcome.matched, episode: match);
+  }
+  // Only a fully numbered list can establish that an episode is missing.
+  return number != null && allNumbered ? missing : ambiguous;
+}
+
+Episode? matchSourceSwitchEpisode(Episode prior, List<Episode> candidates) =>
+    matchSourceSwitchEpisodeResult(prior, candidates).episode;
+
+bool _sharedIdentity(PlaybackLine line, Episode episode) =>
+    episode.identity.isNotEmpty &&
+    line.episodes
+        .where((item) => item.identity == episode.identity)
+        .skip(1)
+        .isNotEmpty;
+
+/// Display and legacy history can survive a rename if the identity is unique.
+/// A shared number alone cannot identify an upper/lower segment.
+int? indexOfEpisode(List<Episode> episodes, Episode target) {
+  final match = _matchingEpisode(
+    episodes,
+    target,
+    allowRename: true,
+    allowPositionalId: true,
+  );
+  return match == null ? null : episodes.indexOf(match);
+}
+
+PlaybackSelection? selectionFor(
+  Video video,
+  Episode episode, {
+  PlaybackLine? line,
+  Map<String, String> headers = const {},
+}) {
+  final match = _playableMatch(video, episode, line: line);
+  if (match == null) return null;
+  final (selectedLine, matched) = match;
+  if (selectedLine.identity.isEmpty || matched.identity.isEmpty) return null;
+  // Some sources (including AGE) give every part of an episode the same
+  // identity. Scope only those cache/history keys by the full, verified label.
+  final shared = _sharedIdentity(selectedLine, matched);
+  if (shared && _label(episode).isEmpty) return null;
   return PlaybackSelection(
     sourceId: video.sourceId,
     sourceVideoId: video.sourceVideoId,
     title: video.title,
-    playbackLineIdentity: line.identity,
-    episodeIdentity: matched.identity,
+    playbackLineIdentity: selectedLine.identity,
+    episodeIdentity: shared
+        ? '${matched.identity}:segment:${_label(matched)}'
+        : matched.identity,
     episode: matched,
     playbackSource: PlaybackSource(
       url: Uri.tryParse(matched.url) ?? Uri(),
       format: inferPlaybackFormat(matched.url),
+      headers: headers,
     ),
   );
+}
+
+/// Prefer direct media only when the line has the exact segment. If a caller
+/// already validated an episode in another line, preserve that concrete pair.
+(PlaybackLine, Episode)? _playableMatch(
+  Video video,
+  Episode requested, {
+  PlaybackLine? line,
+}) {
+  final preferred = line ?? preferredPlaybackLine(video);
+  if (preferred == null) return null;
+  if (line == null && !preferred.episodes.contains(requested)) {
+    final original = video.playbackLines
+        .where((item) => item.episodes.contains(requested))
+        .singleOrNull;
+    if (original != null) {
+      final verified = _matchingEpisode(original.episodes, requested);
+      if (verified == null) return null;
+      if (_sharedIdentity(original, verified)) return (original, verified);
+      final direct = matchSourceSwitchEpisode(verified, preferred.episodes);
+      return direct == null ? (original, verified) : (preferred, direct);
+    }
+  }
+  final match = _matchingEpisode(preferred.episodes, requested);
+  return match == null ? null : (preferred, match);
 }
 
 /// Matches a displayed episode in the preferred playable line. Positional ids
 /// are only a fallback for unnamed legacy episodes; filtering can renumber ids.
 Episode? playbackEpisodeFor(Video video, Episode requested) {
-  final episodes = preferredPlaybackLine(video)?.episodes ?? video.episodes;
-  return _matchingEpisode(episodes, requested.identity, requested);
+  if (video.playbackLines.isEmpty) {
+    return _matchingEpisode(video.episodes, requested, allowRename: true);
+  }
+  return _playableMatch(video, requested)?.$2;
 }
 
 /// Rebuilds a playback selection from freshly resolved video data.
@@ -96,77 +196,76 @@ PlaybackSelection? refreshSelectionFor({
   required Episode priorEpisode,
   PlaybackSelection? previousSelection,
 }) {
-  final PlaybackLine? line;
-  if (previousSelection != null) {
-    line = _lineByIdentity(
-      freshVideo.playbackLines,
-      previousSelection.playbackLineIdentity,
-    );
-    if (line == null) return null;
-  } else {
-    line = preferredPlaybackLine(freshVideo);
+  if (previousSelection == null) return selectionFor(freshVideo, priorEpisode);
+  if (previousSelection.sourceId != freshVideo.sourceId ||
+      previousSelection.sourceVideoId != freshVideo.sourceVideoId) {
+    return null;
   }
-  if (line == null || line.identity.isEmpty) return null;
-
-  final episodeIdentity =
-      previousSelection?.episodeIdentity ?? priorEpisode.identity;
-  final episodeForFallback = previousSelection?.episode ?? priorEpisode;
-  final episode = _episodeInLine(
-    line,
-    identity: episodeIdentity,
-    fallback: episodeForFallback,
-  );
-  if (episode == null || episode.identity.isEmpty) return null;
-
-  return PlaybackSelection(
-    sourceId: freshVideo.sourceId,
-    sourceVideoId: freshVideo.sourceVideoId,
-    title: freshVideo.title,
-    playbackLineIdentity: line.identity,
-    episodeIdentity: episode.identity,
-    episode: episode,
-    playbackSource: PlaybackSource(
-      url: Uri.tryParse(episode.url) ?? Uri(),
-      format: inferPlaybackFormat(episode.url),
-      headers: previousSelection?.playbackSource.headers ?? const {},
-    ),
+  final line = freshVideo.playbackLines
+      .where((item) => item.identity == previousSelection.playbackLineIdentity)
+      .singleOrNull;
+  if (line == null) return null;
+  return selectionFor(
+    freshVideo,
+    previousSelection.episode,
+    line: line,
+    headers: previousSelection.playbackSource.headers,
   );
 }
 
-PlaybackLine? _lineByIdentity(List<PlaybackLine> lines, String identity) {
-  if (identity.isEmpty) return null;
-  for (final line in lines) {
-    if (line.identity == identity) return line;
-  }
-  return null;
-}
+// Even a currently unique key may refer to the other half if a provider
+// removed a part since the history record was saved.
+final _partMarker = RegExp(r'[(【\[]|[上中下](?:集|篇|部|期|段|半)?$|part\d+$');
 
-Episode? _episodeInLine(
-  PlaybackLine line, {
-  required String identity,
-  required Episode fallback,
-}) {
-  return _matchingEpisode(line.episodes, identity, fallback);
-}
+// These providers derive the key from a slot or raw listing index. A slot
+// can be reused when a trailer is inserted or the listing is reordered.
+bool _isPositionalIdentity(String identity) =>
+    identity.startsWith('olevod:episode:') ||
+    identity.startsWith('age:episode:slot:') ||
+    identity.startsWith('macv10:episode:');
 
 Episode? _matchingEpisode(
   List<Episode> episodes,
-  String identity,
-  Episode fallback,
-) {
-  if (identity.isNotEmpty) {
-    for (final episode in episodes) {
-      if (episode.identity == identity) return episode;
+  Episode requested, {
+  bool allowRename = false,
+  bool allowPositionalId = false,
+}) {
+  final label = _label(requested);
+  if (label.isNotEmpty && _isPositionalIdentity(requested.identity)) {
+    return episodes.where((item) => _label(item) == label).singleOrNull;
+  }
+
+  bool compatible(Episode item) {
+    if (label.isEmpty || _label(item) == label) return true;
+    if (_isPositionalIdentity(item.identity)) return false;
+    if (_partMarker.hasMatch(label) || _partMarker.hasMatch(_label(item))) {
+      return false;
+    }
+    final before = requested.parsedEpisodeNumber;
+    final after = item.parsedEpisodeNumber;
+    return before == null || after == null || before == after;
+  }
+
+  if ((allowRename || label.isEmpty) && requested.identity.isNotEmpty) {
+    final matches = episodes.where(
+      (item) => item.identity == requested.identity,
+    );
+    if (matches.isNotEmpty) {
+      final unique = matches.singleOrNull;
+      if (unique == null) {
+        if (label.isEmpty) return null;
+        return matches.where((item) => _label(item) == label).singleOrNull;
+      }
+      if (compatible(unique)) return unique;
     }
   }
-  for (final episode in episodes) {
-    if (fallback.name.isNotEmpty) {
-      if (episode.name == fallback.name) return episode;
-    } else if (fallback.id.isNotEmpty && episode.id == fallback.id) {
-      return episode;
-    }
+  if (label.isNotEmpty) {
+    final matches = episodes.where((item) => _label(item) == label);
+    if (!allowPositionalId || matches.isNotEmpty) return matches.singleOrNull;
   }
-  return null;
+  if (requested.id.isEmpty) return null;
+  final byId = episodes.where((item) => item.id == requested.id).singleOrNull;
+  return byId != null && compatible(byId) ? byId : null;
 }
 
 PlaybackLine? preferredPlaybackLine(Video video) {

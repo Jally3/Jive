@@ -36,11 +36,12 @@ final _segmentId = 'sha256:${'a' * 64}';
 PlaybackSelection _selection({
   String episodeId = '1',
   String episodeIdentity = 'ep',
+  String title = '影片',
   String url = 'https://cdn.example.com/a.m3u8',
 }) => PlaybackSelection(
   sourceId: 's',
   sourceVideoId: 'v',
-  title: '影片',
+  title: title,
   playbackLineIdentity: 'line',
   episodeIdentity: episodeIdentity,
   episode: Episode(
@@ -155,6 +156,25 @@ void main() {
 
     // 离线会话关闭后释放缓存引用。
     await session.close(proxy);
+
+    // Providers can reuse both the slot and the manifest path.
+    for (final other in [
+      _selection(title: '影片 第二季'),
+      _selection(episodeId: '2'),
+    ]) {
+      final mismatch = await PlaybackSession.prepare(
+        selection: other,
+        proxy: proxy,
+        parser: HlsParser(client: throwing),
+        client: throwing,
+        cacheManager: manager,
+        store: store,
+        cacheOnly: true,
+      );
+      await mismatch.session?.close(proxy);
+      expect(mismatch.session, isNull);
+      expect(mismatch.status.reason, PlaybackFallbackReason.cacheUnavailable);
+    }
   });
 
   test('offline-only cache miss never contacts the network', () async {
@@ -319,6 +339,17 @@ void main() {
       expect(preparation.status.mode, PlaybackMode.streamingAndCaching);
       expect(session, isNotNull);
       await session!.close(proxy);
+      final conflict = await PlaybackSession.prepare(
+        selection: _selection(title: '影片 第二季'),
+        proxy: proxy,
+        parser: HlsParser(client: client),
+        client: client,
+        cacheManager: manager,
+        store: store,
+      );
+      expect(conflict.status.mode, PlaybackMode.direct);
+      expect(conflict.session, isNull);
+      expect((await manager.stats()).entries.single.title, '影片');
       await manager.flush();
 
       // 再次初始化后应能找到离线条目且代理 manifest 已落盘。

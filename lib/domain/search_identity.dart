@@ -37,6 +37,11 @@ String _compact(String value) => value.replaceAll(RegExp(r'\s+'), '');
 /// Retains the existing width/case/whitespace and quality-only normalization.
 String safeSearchTitle(String value) => _compact(_titleText(value));
 
+/// Older download and cache records may lack a title. For named records,
+/// retain the full season and edition even when a provider recycles an ID.
+bool matchesSavedVideoTitle(String saved, String current) =>
+    saved.trim().isEmpty || safeSearchTitle(saved) == safeSearchTitle(current);
+
 const _numberText = r'[+\-]?[0-9零〇一二两三四五六七八九十百千万\s]+';
 final _chineseSeason = RegExp(
   '第\\s*($_numberText)\\s*季|(?<![0-9.])([+\\-]?\\d+)\\s*季',
@@ -127,6 +132,15 @@ _SeasonEvidence _scanSeasons(String text) {
             .allMatches(text)
             .any((m) => _englishLeftBoundary(text, m.start)),
   );
+}
+
+/// A season can precede an edition label, e.g. "S2 国语". Keep the full
+/// normalized title for grouping even when the season isn't a suffix.
+String? seasonTitleKey(String value) {
+  final text = _titleText(value);
+  final evidence = _scanSeasons(text);
+  if (evidence.tokens.isEmpty && !evidence.hasRange) return null;
+  return _compact(text);
 }
 
 ({int baseEnd, int? seasonNumber})? _trailingSeason(
@@ -224,14 +238,23 @@ String? _contentType(Video video) {
 
 /// A recovery candidate must agree on season and edition even when one
 /// catalogue omits year or category. Never infer the latest variety season.
-bool sameRecoveryVideo(Video original, Video candidate) {
+bool sameRecoveryVideo(
+  Video original,
+  Video candidate, {
+  bool fromListing = false,
+}) {
   final a = _identityParts(original);
   final b = _identityParts(candidate);
   if (a == null ||
       b == null ||
       a.title.baseTitle != b.title.baseTitle ||
-      a.title.seasonNumber != b.title.seasonNumber ||
-      a.qualifiers.join('|') != b.qualifiers.join('|')) {
+      a.title.seasonNumber != b.title.seasonNumber) {
+    return false;
+  }
+  // A list card may omit details such as the dub. It must still agree with
+  // the detail on every qualifier it provided. Recovery requires both sets.
+  if ((!fromListing && a.qualifiers.length != b.qualifiers.length) ||
+      !a.qualifiers.every(b.qualifiers.contains)) {
     return false;
   }
   final year = RegExp(r'(?:19|20)\d{2}');

@@ -104,6 +104,7 @@ void main() {
       'completed': 1,
       'failed': 1,
       'notify': true,
+      'resultIds': hasLength(2),
     });
     expect(restored.update([done, failed])['notify'], false);
   });
@@ -137,6 +138,79 @@ void main() {
     ]);
     expect(result['notify'], true);
     expect(result['completed'], 1);
+  });
+
+  testWidgets('pending results require the same verified task generation', (
+    tester,
+  ) async {
+    const channel = IosDownloadPresentation.channel;
+    final messenger = tester.binding.defaultBinaryMessenger;
+    final verified = done.copyWith(
+      createdAtMs: 10,
+      updatedAtMs: 20,
+      revisionKeyHash: 'private-revision',
+      completedResourceCount: 4,
+    );
+    final failed = queued.copyWith(
+      status: DownloadTaskStatus.failed,
+      updatedAtMs: 30,
+      error: DownloadFailureReason.network,
+    );
+    final history = _task('old', DownloadTaskStatus.completed);
+    final queue = _Queue()..tasks = [history, verified, failed];
+    var ids = <Object?>[];
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      if (call.method == 'ready') return ['a', 'b'];
+      if (call.method == 'sync') {
+        final data = call.arguments as Map<Object?, Object?>;
+        ids = data['resultIds'] as List<Object?>;
+      }
+      return null;
+    });
+    final bridge = IosDownloadPresentation(onOpen: () {});
+    addTearDown(() async {
+      bridge.dispose();
+      await queue.events.close();
+      messenger.setMockMethodCallHandler(channel, null);
+    });
+    Future<Object?> confirm() async {
+      Object? result;
+      await messenger.handlePlatformMessage(
+        channel.name,
+        channel.codec.encodeMethodCall(MethodCall('confirmResults', ids)),
+        (reply) {
+          if (reply != null) result = channel.codec.decodeEnvelope(reply);
+        },
+      );
+      return result;
+    }
+
+    expect(await confirm(), isNull);
+    bridge.attach(queue);
+    await tester.pump();
+    expect(ids.toSet(), hasLength(2));
+    expect(ids, everyElement(isA<String>()));
+    expect(ids.join(), isNot(contains('private')));
+    expect(ids.join(), isNot(contains('secret')));
+    expect(await confirm(), {'completed': 1, 'failed': 1});
+    queue.tasks = [history, failed];
+    expect(await confirm(), {'completed': 0, 'failed': 1});
+    queue.tasks = [history, verified];
+    expect(await confirm(), {'completed': 1, 'failed': 0});
+    for (final replacement in [
+      verified.copyWith(
+        status: DownloadTaskStatus.paused,
+        error: DownloadFailureReason.cacheWriteFailed,
+      ),
+      verified.copyWith(status: DownloadTaskStatus.cancelled),
+      verified.copyWith(status: DownloadTaskStatus.failed),
+      verified.copyWith(createdAtMs: 11),
+      verified.copyWith(updatedAtMs: 21),
+      verified.copyWith(revisionKeyHash: 'another-revision'),
+    ]) {
+      queue.tasks = [history, replacement, failed.copyWith(updatedAtMs: 31)];
+      expect(await confirm(), {'completed': 0, 'failed': 0});
+    }
   });
 
   testWidgets('bridge restores membership, opens downloads and stops updates', (

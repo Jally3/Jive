@@ -15,6 +15,12 @@ class SyncnextPluginAdapter implements EpisodePlaybackResolver {
 
   static const adapterTypeName = 'syncnext_plugin';
 
+  /// Episodes supplies no film title. Recognize only the exact fallback that
+  /// this adapter derives from the requested detail URL.
+  static bool hasFallbackTitle(Video detail) =>
+      detail.sourceVideoId.isNotEmpty &&
+      detail.title == _fallbackTitle(detail.sourceVideoId);
+
   final http.Client client;
   final SyncnextPluginSessionFactory _sessionFactory;
   final Map<String, Future<SyncnextPluginSession>> _sessions = {};

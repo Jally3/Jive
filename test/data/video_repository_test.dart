@@ -3,7 +3,9 @@ import 'dart:convert';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
+import 'package:jive/data/vod_source/adapters/age_adapter.dart';
 import 'package:jive/data/vod_source/adapters/mac_cms_v10_adapter.dart';
+import 'package:jive/data/vod_source/adapters/olevod_adapter.dart';
 import 'package:jive/data/video_repository.dart';
 import 'package:jive/data/vod_source/video_detail_cache.dart';
 import 'package:jive/data/vod_source/source_quick_probe.dart';
@@ -12,6 +14,7 @@ import 'package:jive/data/vod_source/vod_source_health_service.dart';
 import 'package:jive/domain/video.dart';
 import 'package:jive/domain/vod_source.dart';
 import 'package:jive/features/search/multi_source_search_controller.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 final _testSource = VodSource(
   id: 'storm',
@@ -23,6 +26,38 @@ final _testSource = VodSource(
 VideoRef _ref(String id) => VideoRef(sourceId: 'storm', sourceVideoId: id);
 
 void main() {
+  test(
+    'listing accepts missing metadata but refuses conflicting seasons or years',
+    () {
+      final repository = VideoRepositoryImpl();
+      addTearDown(repository.dispose);
+      const listing = Video(
+        id: '1',
+        title: '测试剧集',
+        year: '2025',
+        remarks: '第二季 更新至第1集',
+      );
+      final detail = listing.copyWith(category: '电视剧', remarks: '第二季 国语');
+      Video check(Video card, Video response) => repository.checkedVideo(
+        _testSource,
+        card,
+        response,
+        fromListing: true,
+      );
+      expect(check(listing, detail), same(detail));
+      expect(
+        check(listing.copyWith(remarks: '', year: ''), detail),
+        same(detail),
+      );
+      for (final other in [
+        detail.copyWith(remarks: '第一季 国语'),
+        detail.copyWith(year: '2026'),
+      ]) {
+        expect(() => check(listing, other), throwsA(isA<VideoDataException>()));
+      }
+    },
+  );
+
   test(
     'quick probe sends one page request per run and uses filtered items',
     () async {
@@ -269,6 +304,377 @@ void main() {
       );
     },
   );
+
+  for (final firstAutomatic in [true, false]) {
+    test(
+      'shared search attributes a denial to the remaining subscriber (first automatic: $firstAutomatic)',
+      () async {
+        final service = SourceHealthService();
+        addTearDown(service.dispose);
+        final response = Completer<http.Response>();
+        final adapter = MacCmsV10Adapter(MockClient((_) => response.future));
+        final repository = VideoRepositoryImpl(
+          adapterResolver: (_) => adapter,
+          healthService: service,
+        );
+        addTearDown(repository.dispose);
+        final abort = Completer<void>();
+        final first = repository.fetchPageWithHealth(
+          _testSource,
+          keyword: 'same',
+          automatic: firstAutomatic,
+          abortTrigger: abort.future,
+        );
+        final second = repository.fetchPageWithHealth(
+          _testSource,
+          keyword: 'same',
+          automatic: !firstAutomatic,
+        );
+        abort.complete();
+        await expectLater(first, throwsA(isA<http.RequestAbortedException>()));
+        response.complete(http.Response('', 403));
+        await expectLater(second, throwsA(isA<VideoDataException>()));
+        final sample = service
+            .stateFor(_testSource, SourceCapability.search)
+            .samples
+            .single;
+        expect(sample.reason, SourceFailureReason.denied);
+        expect(sample.automatic, !firstAutomatic);
+      },
+    );
+  }
+
+  testWidgets('a timeout aborts a pending send and releases a late body', (
+    tester,
+  ) async {
+    final headers = Completer<http.StreamedResponse>();
+    var aborted = false;
+    final client = MockClient.streaming((request, _) {
+      if (request is http.AbortableRequest) {
+        request.abortTrigger!.then((_) => aborted = true);
+      }
+      return headers.future;
+    });
+    addTearDown(client.close);
+    final failure = expectLater(
+      MacCmsV10Adapter(client).fetchCategories(_testSource),
+      throwsA(isA<VideoDataException>()),
+    );
+    await tester.pump(const Duration(seconds: 12));
+    expect(aborted, isTrue);
+    await failure;
+
+    final released = Completer<void>();
+    final body = StreamController<List<int>>(onCancel: released.complete);
+    headers.complete(http.StreamedResponse(body.stream, 200));
+    await tester.pump();
+    expect(released.isCompleted, isTrue);
+    unawaited(body.close());
+  });
+
+  for (final type in [
+    'mac_cms_v10',
+    AgeAdapter.adapterTypeName,
+    OlevodAdapter.adapterTypeName,
+  ]) {
+    testWidgets(
+      '$type aborts a stalled response body at the shared resolution timeout',
+      (tester) async {
+        final body = StreamController<List<int>>();
+        var aborted = false;
+        final client = MockClient.streaming((request, _) async {
+          final trigger = (request as http.AbortableRequest).abortTrigger!;
+          trigger.then((_) => aborted = true);
+          return http.StreamedResponse(body.stream, 200);
+        });
+        final service = SourceHealthService();
+        final repository = VideoRepositoryImpl(
+          adapterResolver: (_) => switch (type) {
+            AgeAdapter.adapterTypeName => AgeAdapter(client),
+            OlevodAdapter.adapterTypeName => OlevodAdapter(client),
+            _ => MacCmsV10Adapter(client),
+          },
+          healthService: service,
+        );
+        addTearDown(() {
+          unawaited(body.close());
+          repository.dispose();
+          service.dispose();
+          client.close();
+        });
+        final automatic = resolvePlaybackCancellable(
+          repository,
+          _testSource,
+          _ref('9'),
+          automatic: true,
+          abortTrigger: Completer<void>().future,
+        );
+        await tester.pump();
+        final manual = repository.resolvePlayback(_testSource, _ref('9'));
+        final failures = Future.wait([
+          for (final result in [automatic, manual])
+            expectLater(result, throwsA(isA<VideoDataException>())),
+        ]);
+        final seconds = type == OlevodAdapter.adapterTypeName ? 15 : 12;
+        await tester.pump(Duration(seconds: seconds - 1));
+        expect(aborted, isFalse);
+        expect(body.hasListener, isTrue);
+        body.add([123]);
+        await tester.pump(const Duration(seconds: 1));
+        final state = service.stateFor(_testSource, SourceCapability.resolve);
+        expect(state.samples.single.reason, SourceFailureReason.timeout);
+        expect(state.samples.single.automatic, isFalse);
+        expect(state.consecutiveFailures, 1);
+        expect(aborted, isTrue);
+        expect(body.hasListener, isFalse);
+        await failures;
+      },
+    );
+
+    test(
+      '$type forwards cancellation of a forced resolution to the HTTP request',
+      () async {
+        final started = Completer<http.BaseRequest>();
+        final response = Completer<http.StreamedResponse>();
+        final client = MockClient.streaming((request, _) {
+          started.complete(request);
+          return response.future;
+        });
+        final service = SourceHealthService();
+        final repository = VideoRepositoryImpl(
+          adapterResolver: (_) => switch (type) {
+            AgeAdapter.adapterTypeName => AgeAdapter(client),
+            OlevodAdapter.adapterTypeName => OlevodAdapter(client),
+            _ => MacCmsV10Adapter(client),
+          },
+          healthService: service,
+        );
+        addTearDown(() {
+          repository.dispose();
+          service.dispose();
+          client.close();
+        });
+        final abort = Completer<void>();
+        final pending = resolvePlaybackCancellable(
+          repository,
+          _testSource,
+          _ref('9'),
+          forceRefresh: true,
+          abortTrigger: abort.future,
+        );
+        final cancelled = expectLater(
+          pending,
+          throwsA(isA<http.RequestAbortedException>()),
+        );
+        final request = await started.future.timeout(
+          const Duration(seconds: 3),
+        );
+        expect(request, isA<http.AbortableRequest>());
+        final transportAbort = (request as http.AbortableRequest).abortTrigger!;
+        abort.complete();
+        await transportAbort.timeout(const Duration(seconds: 3));
+        response.complete(http.StreamedResponse(const Stream.empty(), 403));
+        await cancelled;
+        await Future<void>.delayed(Duration.zero);
+        final sample = service
+            .stateFor(_testSource, SourceCapability.resolve)
+            .samples
+            .single;
+        expect(sample.reason, SourceFailureReason.cancelled);
+        expect(sample.automatic, isFalse);
+      },
+    );
+  }
+
+  test('an already cancelled resolution never dispatches a request', () async {
+    final adapter = _SeparatePlaybackAdapter();
+    final repository = VideoRepositoryImpl(adapterResolver: (_) => adapter);
+    addTearDown(repository.dispose);
+    await expectLater(
+      resolvePlaybackCancellable(
+        repository,
+        _testSource,
+        _ref('9'),
+        abortTrigger: Future.value(),
+      ),
+      throwsA(isA<http.RequestAbortedException>()),
+    );
+    expect(adapter.playbackCalls, 0);
+  });
+
+  test(
+    'cancelling while health history loads prevents deferred search and resolution requests',
+    () async {
+      SharedPreferences.setMockInitialValues({
+        'source_health_migrated_v1': '1',
+      });
+      final ready = Completer<SharedPreferences>();
+      final service = SourceHealthService(preferences: () => ready.future);
+      var requests = 0;
+      final client = MockClient((_) async {
+        requests++;
+        return http.Response('', 403);
+      });
+      final repository = VideoRepositoryImpl(
+        adapterResolver: (_) => MacCmsV10Adapter(client),
+        healthService: service,
+      );
+      addTearDown(() {
+        repository.dispose();
+        service.dispose();
+        client.close();
+      });
+      final abort = Completer<void>();
+      final search = repository.fetchPageWithHealth(
+        _testSource,
+        keyword: '测试影片',
+        automatic: true,
+        abortTrigger: abort.future,
+      );
+      final pending = resolvePlaybackCancellable(
+        repository,
+        _testSource,
+        _ref('9'),
+        forceRefresh: true,
+        abortTrigger: abort.future,
+      );
+      final cancelled = Future.wait([
+        expectLater(search, throwsA(isA<http.RequestAbortedException>())),
+        expectLater(pending, throwsA(isA<http.RequestAbortedException>())),
+      ]);
+      await Future<void>.delayed(Duration.zero);
+      abort.complete();
+      await cancelled;
+      ready.complete(await SharedPreferences.getInstance());
+      await service.ready;
+      await Future<void>.delayed(Duration.zero);
+      expect(requests, 0);
+      for (final capability in [
+        SourceCapability.search,
+        SourceCapability.detail,
+        SourceCapability.resolve,
+      ]) {
+        final state = service.stateFor(_testSource, capability);
+        expect(state.samples.single.reason, SourceFailureReason.cancelled);
+        expect(state.samples.single.outcome, SourceHealthOutcome.neutral);
+        expect(state.lastResult, isNull);
+        expect(state.lastManualUse, isNull);
+      }
+    },
+  );
+
+  test(
+    'an early detail error reaches playback after health history loads',
+    () async {
+      SharedPreferences.setMockInitialValues({
+        'source_health_migrated_v1': '1',
+      });
+      final ready = Completer<SharedPreferences>();
+      final service = SourceHealthService(preferences: () => ready.future);
+      final adapter = _RejectedDetailAdapter();
+      final repository = VideoRepositoryImpl(
+        adapterResolver: (_) => adapter,
+        healthService: service,
+      );
+      addTearDown(() {
+        repository.dispose();
+        service.dispose();
+      });
+      final denied = expectLater(
+        repository.resolvePlayback(_testSource, _ref('9')),
+        throwsA(same(adapter.failure)),
+      );
+      ready.complete(await SharedPreferences.getInstance());
+      await denied;
+      for (final capability in [
+        SourceCapability.detail,
+        SourceCapability.resolve,
+      ]) {
+        final state = service.stateFor(_testSource, capability);
+        expect(state.samples.single.reason, SourceFailureReason.denied);
+        expect(state.status, SourceHealthStatus.cooling);
+      }
+    },
+  );
+
+  for (final manualPlayback in [true, false]) {
+    test(
+      'cancelled automatic subscriber preserves shared manual ${manualPlayback ? 'playback' : 'detail'}',
+      () async {
+        final started = Completer<void>();
+        final response = Completer<http.StreamedResponse>();
+        var requests = 0;
+        var transportCancelled = false;
+        final client = MockClient.streaming((request, _) {
+          requests++;
+          if (!started.isCompleted) started.complete();
+          if (request is http.AbortableRequest) {
+            request.abortTrigger!.then((_) => transportCancelled = true);
+          }
+          return response.future;
+        });
+        final service = SourceHealthService();
+        final repository = VideoRepositoryImpl(
+          adapterResolver: (_) => MacCmsV10Adapter(client),
+          healthService: service,
+        );
+        addTearDown(() {
+          repository.dispose();
+          service.dispose();
+          client.close();
+        });
+        final abort = Completer<void>();
+        final automatic = resolvePlaybackCancellable(
+          repository,
+          _testSource,
+          _ref('9'),
+          automatic: true,
+          abortTrigger: abort.future,
+        );
+        final cancelled = expectLater(
+          automatic,
+          throwsA(isA<http.RequestAbortedException>()),
+        );
+        await started.future.timeout(const Duration(seconds: 3));
+        final manual = manualPlayback
+            ? repository.resolvePlayback(_testSource, _ref('9'))
+            : repository.fetchDetail(_testSource, _ref('9'));
+        final denied = expectLater(
+          manual,
+          throwsA(
+            isA<VideoDataException>().having(
+              (e) => e.statusCode,
+              'statusCode',
+              403,
+            ),
+          ),
+        );
+        abort.complete();
+        await cancelled;
+        expect(transportCancelled, isFalse);
+        response.complete(http.StreamedResponse(const Stream.empty(), 403));
+        await denied;
+        expect(requests, 1);
+        final detail = service
+            .stateFor(_testSource, SourceCapability.detail)
+            .samples
+            .single;
+        expect(detail.automatic, isFalse);
+        expect(detail.reason, SourceFailureReason.denied);
+        final resolve = service
+            .stateFor(_testSource, SourceCapability.resolve)
+            .samples
+            .single;
+        expect(resolve.automatic, !manualPlayback);
+        expect(
+          resolve.reason,
+          manualPlayback
+              ? SourceFailureReason.denied
+              : SourceFailureReason.cancelled,
+        );
+      },
+    );
+  }
 
   test(
     'reusable network resolution records once while cache projections add no network sample',
@@ -637,6 +1043,65 @@ void main() {
           200,
         );
 
+    test(
+      'a paused forced refresh leaves an automatic subscriber and its attribution intact',
+      () async {
+        final pending = Completer<http.Response>();
+        var requests = 0;
+        final client = MockClient((_) {
+          requests++;
+          return pending.future;
+        });
+        final service = SourceHealthService();
+        final repository = VideoRepositoryImpl(
+          adapterResolver: (_) => MacCmsV10Adapter(client),
+          healthService: service,
+        );
+        addTearDown(() {
+          repository.dispose();
+          service.dispose();
+          client.close();
+        });
+        final pause = Completer<void>();
+        final refresh = resolvePlaybackCancellable(
+          repository,
+          _testSource,
+          _ref('9'),
+          forceRefresh: true,
+          abortTrigger: pause.future,
+        );
+        final automatic = resolvePlaybackCancellable(
+          repository,
+          _testSource,
+          _ref('9'),
+          automatic: true,
+          abortTrigger: Completer<void>().future,
+        );
+        final cancelled = expectLater(
+          refresh,
+          throwsA(isA<http.RequestAbortedException>()),
+        );
+        final remaining = expectLater(
+          automatic,
+          completion(isA<Video>().having((v) => v.title, 'title', 'fresh')),
+        );
+        await Future<void>.delayed(Duration.zero);
+        pause.complete();
+        await cancelled;
+        pending.complete(response('fresh'));
+        await remaining;
+        expect(requests, 1);
+        for (final capability in [
+          SourceCapability.detail,
+          SourceCapability.resolve,
+        ]) {
+          final state = service.stateFor(_testSource, capability);
+          expect(state.samples.single.automatic, isTrue);
+          expect(state.lastManualUse, isNull);
+        }
+      },
+    );
+
     for (final playbackFirst in [false, true]) {
       test(
         'detail and playback share one request, playbackFirst=$playbackFirst',
@@ -672,6 +1137,59 @@ void main() {
         },
       );
     }
+
+    test(
+      'an abandoned forced refresh cannot replace a newer cached result',
+      () async {
+        final pending = Completer<http.Response>();
+        final started = Completer<void>();
+        var requests = 0;
+        final adapter = MacCmsV10Adapter(
+          MockClient((_) async {
+            if (++requests == 2) {
+              started.complete();
+              return pending.future;
+            }
+            return response('v$requests');
+          }),
+        );
+        final repository = VideoRepositoryImpl(adapterResolver: (_) => adapter);
+        addTearDown(repository.dispose);
+        await repository.fetchDetail(_testSource, _ref('9'));
+        final abort = Completer<void>();
+        final refresh = resolvePlaybackCancellable(
+          repository,
+          _testSource,
+          _ref('9'),
+          forceRefresh: true,
+          abortTrigger: abort.future,
+        );
+        final cancelled = expectLater(
+          refresh,
+          throwsA(isA<http.RequestAbortedException>()),
+        );
+        try {
+          await started.future.timeout(const Duration(seconds: 3));
+          abort.complete();
+          await cancelled;
+          // Retry in the cancellation continuation, before the stale response
+          // arrives. This must dispatch a third request even on synchronous abort.
+          final retry = await repository
+              .resolvePlayback(_testSource, _ref('9'))
+              .timeout(const Duration(seconds: 3));
+          expect(retry.title, 'v3');
+          expect(requests, 3);
+        } finally {
+          pending.complete(response('stale'));
+        }
+        await Future<void>.delayed(Duration.zero);
+        expect(
+          (await repository.fetchDetail(_testSource, _ref('9'))).title,
+          'v3',
+        );
+        expect(requests, 3);
+      },
+    );
 
     test('concurrent detail and playback share an in-flight request', () async {
       final result = Completer<http.Response>();
@@ -862,4 +1380,17 @@ class _SeparatePlaybackAdapter implements VodSourceAdapter {
     int? categoryId,
     String? keyword,
   }) async => const VideoPage(items: [], page: 1, pageCount: 1);
+}
+
+class _RejectedDetailAdapter extends _SeparatePlaybackAdapter
+    implements ReusablePlaybackDetailAdapter {
+  final failure = VideoDataException.http(http.Response('denied', 403));
+
+  // Fail synchronously when the detail observation resumes, before the
+  // playback observation has resumed from the same preferences read.
+  @override
+  Future<Video> fetchDetail(VodSource source, VideoRef ref) => throw failure;
+
+  @override
+  Video playbackFromDetail(Video detail) => detail;
 }

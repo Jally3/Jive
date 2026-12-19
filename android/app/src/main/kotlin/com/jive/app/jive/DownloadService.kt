@@ -7,8 +7,10 @@ import android.app.job.JobService
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
+import androidx.core.app.NotificationCompat
 
 interface DownloadPublisher {
     fun publish(progress: DownloadProgress)
@@ -44,17 +46,48 @@ class DownloadJob : JobService(), DownloadPublisher {
     }
 }
 
+/** Android start IDs cover all requests to this service, including expired download sessions. */
+internal class DownloadServiceStarts(
+    private val sdk: Int,
+    private val promote: (DownloadProgress?) -> Unit,
+    private val stopSelfResult: (Int) -> Boolean,
+    private val removeForeground: () -> Unit,
+) {
+    private var latestStartId = 0
+
+    fun received(startId: Int, publishing: Boolean, current: DownloadProgress?) {
+        latestStartId = maxOf(latestStartId, startId)
+        if (publishing) return
+
+        // Even an expired startForegroundService request must enter foreground.
+        // A newer batch may be waiting for its own onStartCommand.
+        if (sdk in 26..33) promote(current)
+        if (current == null) stop(startId)
+    }
+
+    fun finish() = stop(latestStartId)
+
+    private fun stop(startId: Int) {
+        if (stopSelfResult(startId)) removeForeground()
+    }
+}
+
 /** API 24–33. The CPU lock does not turn on the display. */
 class DownloadService : Service(), DownloadPublisher {
     private var wakeLock: PowerManager.WakeLock? = null
-    private var start = 0
+    private val starts = DownloadServiceStarts(
+        sdk = Build.VERSION.SDK_INT,
+        promote = ::promote,
+        stopSelfResult = ::stopSelfResult,
+        removeForeground = { stopForeground(STOP_FOREGROUND_REMOVE) },
+    )
+
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        start = startId
-        if (!DownloadHost.connect(intent?.getIntExtra("session", -1) ?: -1, this)) {
-            stopSelf(startId)
-        } else if (wakeLock == null) {
+        val connected = DownloadHost.connect(intent?.getIntExtra("session", -1) ?: -1, this)
+        starts.received(startId, DownloadHost.publisher === this, DownloadHost.progress)
+        if (connected && wakeLock == null) {
             wakeLock = getSystemService(PowerManager::class.java)
                 .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Jive:Downloads")
                 .apply { acquire(6 * 60 * 60 * 1000L) }
@@ -62,14 +95,19 @@ class DownloadService : Service(), DownloadPublisher {
         return START_NOT_STICKY
     }
 
-    override fun publish(progress: DownloadProgress) {
-        startForeground(DownloadHost.ID, progress.notification(this))
+    override fun publish(progress: DownloadProgress) = promote(progress)
+
+    private fun promote(current: DownloadProgress?) {
+        val notification = current?.notification(this)
+            ?: NotificationCompat.Builder(this, DownloadHost.CHANNEL)
+                .setSmallIcon(R.drawable.ic_download)
+                .setContentTitle("离线下载")
+                .setSilent(true)
+                .build()
+        startForeground(DownloadHost.ID, notification)
     }
 
-    override fun finishDownload() {
-        stopForeground(STOP_FOREGROUND_REMOVE)
-        stopSelf(start)
-    }
+    override fun finishDownload() = starts.finish()
 
     override fun onDestroy() {
         wakeLock?.let { if (it.isHeld) it.release() }

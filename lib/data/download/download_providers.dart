@@ -17,6 +17,49 @@ final downloadManagerProvider = FutureProvider<DownloadTaskManager>((
 ) async {
   final cache = await ref.watch(cacheManagerProvider.future);
   final client = http.Client();
+  Future<PlaybackSelection?> resolve(
+    DownloadTask task, [
+    Future<void>? abort,
+  ]) async {
+    // Local tasks and offline playback must not depend on the source registry.
+    var cancelled = false;
+    abort?.then((_) => cancelled = true);
+    final registry = await ref.read(vodSourceRegistryProvider.future);
+    if (cancelled) return null;
+    final source = registry.findById(task.sourceId);
+    if (source == null || !source.enabled) return null;
+    final repository = ref.read(videoRepositoryProvider);
+    final video = VideoRef(
+      sourceId: task.sourceId,
+      sourceVideoId: task.sourceVideoId,
+    );
+    final fresh = abort == null
+        ? await repository.resolvePlayback(source, video, forceRefresh: true)
+        : await resolvePlaybackCancellable(
+            repository,
+            source,
+            video,
+            abortTrigger: abort,
+            forceRefresh: true,
+          );
+    if (!task.matchesVideo(fresh)) {
+      repository.discardConflictingDetail(source, video, fresh);
+      throw const DownloadSelectionMismatch();
+    }
+    final lines = fresh.playbackLines.where(
+      (line) => line.identity == task.playbackLineIdentity,
+    );
+    if (lines.length != 1) throw const DownloadSelectionMismatch();
+    // Numbered IDs and even some identities contain a position in the listing.
+    // Resolve by the unique full label (including part), never by the ordinal.
+    final matches = lines.single.episodes.where(task.matchesEpisode);
+    if (matches.length != 1) throw const DownloadSelectionMismatch();
+    final url = matches.single.url;
+    final uri = Uri.tryParse(url);
+    if (uri == null || !uri.isAbsolute) throw const DownloadSelectionMismatch();
+    return task.selectionWithUrl(uri);
+  }
+
   final manager = DownloadTaskManager(
     store: cache.store,
     ios: IosDownload.enabled ? IosDownload() : null,
@@ -29,43 +72,16 @@ final downloadManagerProvider = FutureProvider<DownloadTaskManager>((
     client: client,
     taskClientFactory: http.Client.new,
     initialNetworkAccess: ref.read(downloadNetworkAccessProvider),
-    resolveSelection: (task) async {
-      // 本地任务初始化与离线播放不依赖来源服务；仅刷新在线地址时加载。
-      final registry = await ref.read(vodSourceRegistryProvider.future);
-      final repository = ref.read(videoRepositoryProvider);
-      final source = registry.findById(task.sourceId);
-      if (source == null || !source.enabled) return null;
-      final fresh = await repository.resolvePlayback(
-        source,
-        VideoRef(sourceId: task.sourceId, sourceVideoId: task.sourceVideoId),
-        forceRefresh: true,
-      );
-      final lines = fresh.playbackLines
-          .where((line) => line.identity == task.playbackLineIdentity)
-          .toList();
-      if (lines.isEmpty) return null;
-      final line = lines.first;
-      final episodes = line.episodes
-          .where((episode) => episode.identity == task.episodeIdentity)
-          .toList();
-      final episode = episodes.isNotEmpty
-          ? episodes.first
-          : line.episodes
-                .where(
-                  (item) =>
-                      item.id == task.episodeId ||
-                      item.name == task.episodeName,
-                )
-                .firstOrNull;
-      if (episode == null) return null;
-      return selectionFor(fresh.copyWith(playbackLines: [line]), episode);
-    },
+    resolveSelection: resolve,
+    resolveSelectionWithAbort: resolve,
   );
-  await manager.initialize();
-  await manager.setNetworkAccess(ref.read(downloadNetworkAccessProvider));
+  // Subscribe before startup can resume any task, including while the task
+  // index is being read and when a large batch is being re-queued.
   ref.listen<DownloadNetworkAccess>(downloadNetworkAccessProvider, (_, next) {
     unawaited(manager.setNetworkAccess(next));
   });
+  await manager.initialize();
+  await manager.setNetworkAccess(ref.read(downloadNetworkAccessProvider));
   ref.onDispose(() {
     unawaited(manager.dispose().whenComplete(client.close));
   });

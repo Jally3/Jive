@@ -215,6 +215,9 @@ class HlsParser {
       );
       try {
         final body = utf8.decode(response.bodyBytes);
+        if (!_header.hasMatch(body)) {
+          return const HlsDecision.directFallback('manifest 请求返回无效内容');
+        }
         final finalUri = response.request?.url ?? current.url;
         if (_isMaster(body)) {
           final variant = _firstVariantUri(body, finalUri);
@@ -239,10 +242,15 @@ class HlsParser {
     return const HlsDecision.directFallback('master 层级过深');
   }
 
+  static final _header = RegExp(r'^\s*#EXTM3U[ \t]*(?:\r?\n|$)');
+
   /// 校验并解析媒体清单 [body]；[baseUri] 用于解析其中的相对 URL。
   ///
   /// 直播、不支持的标签/加密格式会回退直连；其余清单可选执行广告过滤。
   HlsDecision decideMedia(String body, Uri baseUri) {
+    if (!_header.hasMatch(body)) {
+      return const HlsDecision.directFallback('manifest 请求返回无效内容');
+    }
     final unsupported = _unsupportedTag(body);
     if (unsupported != null) {
       return HlsDecision.directFallback('不支持标签 $unsupported');

@@ -10,6 +10,13 @@ class VideoCategory {
   final int parentId;
 }
 
+/// Keep the entire segment label, ignoring spacing and bracket typography.
+String normalizeEpisodeLabel(String name) => name
+    .replaceAll(RegExp(r'\s+'), '')
+    .replaceAll('（', '(')
+    .replaceAll('）', ')')
+    .toLowerCase();
+
 class Episode {
   const Episode({
     required this.id,

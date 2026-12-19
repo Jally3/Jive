@@ -32,6 +32,7 @@ class DownloadSummaryHeader extends StatelessWidget {
       0,
       (sum, task) => sum + task.speedBytesPerSecond,
     );
+    final canPause = tasks.any((task) => task.canPause);
     final resumable = tasks
         .where(
           (task) =>
@@ -81,6 +82,8 @@ class DownloadSummaryHeader extends StatelessWidget {
                                 ? '等待系统调度'
                                 : waitingForNetwork > 0
                                 ? '$waitingForNetwork 个任务等待网络'
+                                : canPause
+                                ? '等待恢复下载'
                                 : '暂无进行中的下载',
                             style: TextStyle(
                               fontSize: 16,
@@ -156,7 +159,7 @@ class DownloadSummaryHeader extends StatelessWidget {
                         label: Text('全部继续'),
                         style: batchActionStyle,
                       ),
-                    if (transferring.isNotEmpty)
+                    if (canPause)
                       OutlinedButton.icon(
                         onPressed: batchBusy ? null : onPauseAll,
                         icon: Icon(Icons.pause, size: 18),
@@ -177,7 +180,7 @@ class DownloadSummaryHeader extends StatelessWidget {
                           downloadedView,
                         ],
                       ),
-                      if (transferring.isNotEmpty || resumable > 0) ...[
+                      if (canPause || resumable > 0) ...[
                         SizedBox(height: 12),
                         actions,
                       ],
@@ -189,7 +192,7 @@ class DownloadSummaryHeader extends StatelessWidget {
                   children: [
                     Expanded(child: speedView),
                     downloadedView,
-                    if (transferring.isNotEmpty || resumable > 0) ...[
+                    if (canPause || resumable > 0) ...[
                       SizedBox(width: 16),
                       actions,
                     ],

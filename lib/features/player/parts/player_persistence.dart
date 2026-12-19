@@ -2,7 +2,69 @@ part of '../player_page.dart';
 
 /// 进度记忆与前台/后台生命周期：定时保存观看进度（含离线进度）、
 /// 前后台切换时暂停/恢复播放、wakelock 同步与心跳。
-mixin PlayerProgressPersistence on PlayerStateBase {
+mixin PlayerProgressPersistence on PlayerStateBase implements RouteAware {
+  late final _pageObserver = ref.read(screenAwakeRouteObserverProvider);
+  PageRoute<dynamic>? _observedPage;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    // 小窗与播放页之间会迁移同一个 State，每次换路由都要重新订阅。
+    final route = ModalRoute.of(context);
+    final page = route is PageRoute<dynamic> ? route : null;
+    if (_observedPage == page) return;
+    if (_observedPage != null) _pageObserver.unsubscribe(this);
+    _observedPage = page;
+    if (page != null) _pageObserver.subscribe(this, page);
+  }
+
+  @override
+  void dispose() {
+    if (_observedPage != null) _pageObserver.unsubscribe(this);
+    super.dispose();
+  }
+
+  @override
+  void didPush() {
+    // 在播放器首帧前就可能收到通知，此时不能假定刚订阅的页面位于栈顶。
+    final observer = _pageObserver;
+    _pageVisible = observer is AppPageObserver && observer.currentPage != null
+        ? observer.currentPage == _observedPage
+        : _observedPage!.isCurrent;
+    _syncPageVisibility();
+  }
+
+  @override
+  void didPopNext() {
+    _pageVisible = true;
+    if (_inSmallWindow) return;
+    PlayerWindows._prepareForPlayer(Navigator.of(context));
+    // RouteObserver 先通知底页 didPopNext，再通知顶页 didPop。等顶页发出
+    // pause 后再恢复，同时重新检查同一轮导航是否又盖住了当前页。
+    scheduleMicrotask(_syncPageVisibility);
+  }
+
+  @override
+  void didPushNext() {
+    _pageVisible = false;
+    _syncPageVisibility();
+  }
+
+  @override
+  void didPop() => didPushNext();
+
+  void _syncPageVisibility() {
+    if (!mounted || _inSmallWindow) return;
+    final state =
+        _appLifecycle ??
+        WidgetsBinding.instance.lifecycleState ??
+        AppLifecycleState.resumed;
+    if (_isAppForeground !=
+        (_pageVisible && state == AppLifecycleState.resumed)) {
+      _applyPlaybackLifecycle(state);
+    }
+  }
+
   /// 播放期定时任务：每 15 秒保存观看进度，并按当前播放位置重锚定预取窗口，
   /// 让预取始终维持在播放点前方一个窗口（seek 后也会在下一拍跟上）。
   @override
@@ -68,7 +130,8 @@ mixin PlayerProgressPersistence on PlayerStateBase {
       playbackLineIdentity: record.playbackLineIdentity,
       episodeIdentity: record.episodeIdentity,
     );
-    if (widget.offlineOnly || _downloadedEpisodeKeys.contains(key)) {
+    if (widget.offlineOnly ||
+        _downloadedEpisodes[key]?.matchesWatchRecord(record) == true) {
       await offlineProgressRepository.saveWatchRecord(record);
     }
   }
@@ -90,17 +153,18 @@ mixin PlayerProgressPersistence on PlayerStateBase {
 
   @override
   void _applyPlaybackLifecycle(AppLifecycleState state) {
-    if (state == AppLifecycleState.inactive ||
-        state == AppLifecycleState.paused ||
-        state == AppLifecycleState.hidden ||
-        state == AppLifecycleState.detached) {
+    if (_pipSuspended ||
+        state != AppLifecycleState.resumed ||
+        (!_inSmallWindow && !_pageVisible)) {
+      if (!_isAppForeground) return;
+      _isAppForeground = false;
       _stopRecovery();
       _sourceController?.cancelSwitch();
       _cancelSourceAttempt(true);
       _suspendSkipForBackground();
-      _isAppForeground = false;
       final generation = ++_lifecycleGeneration;
-      final current = controller;
+      // play 已发给平台但倍速设置尚未返回时，控制器还没有正式安装。
+      final current = controller ?? _startingController;
       _stopSpeedBoost(current);
       saveTimer?.cancel();
       saveTimer = null;
@@ -125,7 +189,7 @@ mixin PlayerProgressPersistence on PlayerStateBase {
         unawaited(_syncWakelock());
       }
       unawaited(_save());
-    } else if (state == AppLifecycleState.resumed) {
+    } else {
       _isAppForeground = true;
       _lifecycleGeneration++;
       final prefetcher = _activeSession?.prefetcher;

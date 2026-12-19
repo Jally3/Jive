@@ -116,8 +116,12 @@ class PlaybackSession {
       );
 
       if (contentKey != null) {
-        Future<CacheEntry?> lookup() =>
-            cacheManager!.findOffline(contentKey.hash, manifestBaseUrl);
+        Future<CacheEntry?> lookup() => cacheManager!.findOffline(
+          contentKey.hash,
+          manifestBaseUrl,
+          title: selection.title,
+          episodeName: selection.episode.name,
+        );
         final cached =
             await (startupTrace?.measure(
                   PlaybackTraceStage.sessionCacheLookup,
@@ -204,7 +208,7 @@ class PlaybackSession {
           PlaybackTraceStage.sessionCacheEntry,
           parent: PlaybackTraceStage.hlsSessionPrepare,
         );
-        await mgr.upsertEntry(
+        final entry = await mgr.upsertEntry(
           CacheEntry(
             contentKeyVersion: contentKey.version,
             contentKeyHash: contentKey.hash,
@@ -223,6 +227,18 @@ class PlaybackSession {
             episodeName: selection.episode.name,
           ),
         );
+        if (!entry.matchesLabels(selection.title, selection.episode.name)) {
+          // The legacy content and revision keys both collided. Leave the
+          // earlier download intact and play the fresh URL without caching.
+          startupTrace?.finishStage(cacheEntry, result: 'miss');
+          return const PlaybackSessionPreparation(
+            session: null,
+            status: PlaybackStatus(
+              mode: PlaybackMode.direct,
+              reason: PlaybackFallbackReason.cacheUnavailable,
+            ),
+          );
+        }
         startupTrace?.finishStage(cacheEntry);
         activePreparation = null;
         final persist = activePreparation = startupTrace?.startStage(

@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -25,6 +26,7 @@ import 'package:jive/data/vod_source/vod_source_health_service.dart';
 import 'package:jive/data/playback/trace/playback_startup_trace.dart';
 import 'package:jive/data/playback/trace/playback_trace_config.dart';
 import 'package:jive/data/history_repository.dart';
+import 'package:jive/data/offline_progress_repository.dart';
 import 'package:jive/data/video_repository.dart';
 import 'package:jive/data/vod_source/recent_playback_source.dart';
 import 'package:jive/data/vod_source/vod_source_registry.dart';
@@ -36,6 +38,8 @@ import 'package:jive/features/settings/playback_trace/playback_trace_report.dart
 import 'package:jive/domain/video.dart';
 import 'package:jive/domain/player_exit_result.dart';
 import 'package:jive/features/detail/detail_more_sources_sheet.dart';
+import 'package:jive/features/download/download_management_page.dart';
+import 'package:jive/features/home/widgets/home_hot_banners.dart';
 import 'package:jive/domain/vod_source.dart';
 import 'package:jive/domain/watch_record.dart';
 import 'package:jive/app/theme.dart';
@@ -47,6 +51,7 @@ import 'package:jive/shared/is_tv.dart';
 import 'package:jive/shared/episode_grid.dart';
 import 'package:jive/shared/playback_loading_view.dart';
 import 'package:jive/shared/playback_scrubber.dart';
+import 'package:jive/shared/screen_awake_controller.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:video_player/video_player.dart';
 // These interfaces are transitive test fixtures of the production plugins.
@@ -56,7 +61,16 @@ import 'package:wakelock_plus/wakelock_plus.dart';
 // ignore: depend_on_referenced_packages
 import 'package:wakelock_plus_platform_interface/wakelock_plus_platform_interface.dart';
 
+import '../../support/navigation_frames.dart';
+
 enum _InitializationResult { success, failure, pending }
+
+class _PageReveal with RouteAware {
+  int reveals = 0;
+
+  @override
+  void didPopNext() => reveals++;
+}
 
 class _FakeCacheDiskSpace implements DiskSpaceProvider {
   @override
@@ -134,6 +148,16 @@ class _FakeVideoPlayerPlatform extends VideoPlayerPlatform {
 
   void emitCompleted(int playerId) {
     _streams[playerId]!.add(VideoEvent(eventType: VideoEventType.completed));
+  }
+
+  void emitNativePlay(int playerId) {
+    playing[playerId] = true;
+    _streams[playerId]!.add(
+      VideoEvent(
+        eventType: VideoEventType.isPlayingStateUpdate,
+        isPlaying: true,
+      ),
+    );
   }
 
   void emitBuffering(int playerId, {required bool buffering}) {
@@ -223,12 +247,14 @@ class _FakeWakelockPlatform extends WakelockPlusPlatformInterface {
 
 class _FakeHistoryRepository extends HistoryRepository {
   final records = <WatchRecord>[];
+  Completer<void>? saveGate;
   @override
   Future<List<WatchRecord>> load() async => const [];
 
   @override
   Future<void> save(WatchRecord record) async {
     records.add(record);
+    if (saveGate != null) await saveGate!.future;
   }
 
   @override
@@ -384,7 +410,7 @@ Video _playableSeries(String urlPrefix, {int count = 3}) {
 Future<ProviderContainer> _pumpPlayerPage(
   WidgetTester tester, {
   required Video video,
-  required _FakeVideoRepository repository,
+  required VideoRepository repository,
   Episode? episode,
   Duration resumePosition = Duration.zero,
   double textScale = 1,
@@ -392,6 +418,7 @@ Future<ProviderContainer> _pumpPlayerPage(
   bool fromRoute = false,
   bool offlineOnly = false,
   bool rememberSource = true,
+  List<DownloadTask> downloads = const [],
   ThemeData? theme,
   Map<String, Duration> episodeResumePositions = const {},
   PlaybackStartupTrace? startupTrace,
@@ -411,9 +438,7 @@ Future<ProviderContainer> _pumpPlayerPage(
       vodSourceRegistryProvider.overrideWith(
         (ref) async => registry ?? VodSourceRegistry([_testSource], const {}),
       ),
-      downloadTasksProvider.overrideWith(
-        (ref) => Stream.value(const <DownloadTask>[]),
-      ),
+      downloadTasksProvider.overrideWith((ref) => Stream.value(downloads)),
       prefetchAheadProvider.overrideWithValue(Duration.zero),
       isTvProvider.overrideWith((ref) async => isTv),
       if (deviceClock != null)
@@ -434,6 +459,10 @@ Future<ProviderContainer> _pumpPlayerPage(
       container: container,
       child: MaterialApp(
         theme: theme ?? buildDarkTheme(),
+        navigatorObservers: [
+          container.read(screenAwakeRouteObserverProvider),
+          container.read(homeDiscoveryRouteObserverProvider),
+        ],
         builder: (context, child) => MediaQuery(
           data: MediaQuery.of(
             context,
@@ -790,6 +819,35 @@ void main() {
     await _unmountPlayerPage(tester);
   });
 
+  testWidgets('缩小播放器立即通知底页的常亮和轮播观察者，关闭小窗不重复通知', (tester) async {
+    final video = _playableSeries('https://example.com/window');
+    final container = await _pumpPlayerPage(
+      tester,
+      video: video,
+      repository: _FakeVideoRepository(video),
+      fromRoute: true,
+    );
+    final origin = tester.element(find.text('打开影片', skipOffstage: false));
+    final route = ModalRoute.of(origin)! as PageRoute<dynamic>;
+    final awake = _PageReveal();
+    final banners = _PageReveal();
+    container.read(screenAwakeRouteObserverProvider).subscribe(awake, route);
+    container
+        .read(homeDiscoveryRouteObserverProvider)
+        .subscribe(banners, route);
+    videoPlatform.calls.clear();
+    await openWindow(tester, '应用内小窗');
+    expect(route.isCurrent, isTrue);
+    expect(awake.reveals, 1);
+    expect(banners.reveals, 1);
+    expect(videoPlatform.calls, isNot(contains('pause:0')));
+    await tester.tap(find.byTooltip('关闭小窗'));
+    await tester.pump();
+    expect(awake.reveals, 1);
+    expect(banners.reveals, 1);
+    await _unmountPlayerPage(tester);
+  });
+
   testWidgets('小窗还原后忽略原页面尚未完成的点播请求', (tester) async {
     await startMini(tester);
     final origin = tester.element(find.text('打开影片'));
@@ -864,6 +922,341 @@ void main() {
     });
   }
 
+  void pushDownloads(NavigatorState navigator) {
+    navigator.push(
+      MaterialPageRoute<void>(builder: (_) => const DownloadManagementPage()),
+    );
+  }
+
+  testWidgets('返回普通播放器先关闭下载页上方的小窗，再缩小仅保留一个会话', (tester) async {
+    final video = _playableSeries('https://example.com/window');
+    await _pumpPlayerPage(
+      tester,
+      video: video,
+      repository: _FakeVideoRepository(video),
+      fromRoute: true,
+    );
+    final navigator = tester.state<NavigatorState>(find.byType(Navigator));
+    pushDownloads(navigator);
+    await pumpNavigationFrames(tester);
+    final downloads = tester.element(find.byType(DownloadManagementPage));
+    unawaited(
+      PlayerPage(video: video, episode: video.episodes.last).open(downloads),
+    );
+    await pumpNavigationFrames(tester);
+    await openWindow(tester, '应用内小窗');
+    expect(miniWindow, findsOneWidget);
+    expect(videoPlatform.playing, {0: false, 1: true});
+
+    videoPlatform.calls.clear();
+    navigator.pop();
+    await pumpNavigationFrames(tester);
+    expect(videoPlatform.playing, {0: true, 1: false});
+    expect(videoPlatform.calls, containsAllInOrder(['pause:1', 'play:0']));
+    expect(
+      videoPlatform.calls.where((call) => call == 'dispose:1'),
+      hasLength(1),
+    );
+    expect(miniWindow, findsNothing);
+
+    await openWindow(tester, '应用内小窗');
+    expect(miniWindow, findsOneWidget);
+    expect(find.byKey(const ValueKey('fake-video-0')), findsOneWidget);
+    await tester.tap(find.byTooltip('关闭小窗'));
+    await tester.pump();
+    expect(miniWindow, findsNothing);
+    expect(videoPlatform.playing, {0: false, 1: false});
+    await _unmountPlayerPage(tester);
+  });
+
+  testWidgets('直接返回普通播放器时先暂停离开的播放器，再恢复底页', (tester) async {
+    final video = _playableSeries('https://example.com/window');
+    await _pumpPlayerPage(
+      tester,
+      video: video,
+      repository: _FakeVideoRepository(video),
+      fromRoute: true,
+    );
+    final first = tester.element(find.byType(PlayerPage));
+    final navigator = Navigator.of(first);
+    unawaited(
+      PlayerPage(video: video, episode: video.episodes.last).open(first),
+    );
+    await pumpNavigationFrames(tester);
+    expect(videoPlatform.playing, {0: false, 1: true});
+    videoPlatform.calls.clear();
+    navigator.pop();
+    await pumpNavigationFrames(tester);
+    expect(videoPlatform.calls, containsAllInOrder(['pause:1', 'play:0']));
+    expect(videoPlatform.playing, {0: true, 1: false});
+    await _unmountPlayerPage(tester);
+  });
+
+  testWidgets('已安装控制器恢复回执晚于下载页往返，仍只补发一次播放', (tester) async {
+    final video = _playableVideo('https://example.com/resume.mp4');
+    await _pumpPlayerPage(
+      tester,
+      video: video,
+      repository: _FakeVideoRepository(video),
+      fromRoute: true,
+    );
+    final navigator = tester.state<NavigatorState>(find.byType(Navigator));
+    await tester.tap(find.byTooltip('暂停').hitTestable());
+    await tester.pump();
+    expect(videoPlatform.playing[0], isFalse);
+    final gate = Completer<void>();
+    videoPlatform.speedGate = gate;
+    videoPlatform.calls.clear();
+    await tester.tap(find.byTooltip('播放').hitTestable());
+    await tester.pump();
+    expect(
+      videoPlatform.calls,
+      containsAllInOrder(['play:0', 'setPlaybackSpeed:0:1.0']),
+    );
+    pushDownloads(navigator);
+    await pumpNavigationFrames(tester);
+    expect(videoPlatform.playing[0], isFalse);
+    videoPlatform.calls.clear();
+    navigator.pop();
+    await pumpNavigationFrames(tester);
+    gate.complete();
+    await tester.pump();
+    expect(videoPlatform.calls.where((call) => call == 'play:0'), hasLength(1));
+    expect(videoPlatform.playing[0], isTrue);
+    expect(wakelockPlatform.isEnabled, isTrue);
+    await _unmountPlayerPage(tester);
+  });
+
+  for (final resumeFirst in [true, false]) {
+    testWidgets('下载通知覆盖普通播放器后仅返回播放页时恢复（先回前台 $resumeFirst）', (tester) async {
+      final video = _playableSeries('https://example.com/window');
+      await _pumpPlayerPage(
+        tester,
+        video: video,
+        repository: _FakeVideoRepository(video),
+        fromRoute: true,
+      );
+      final navigator = tester.state<NavigatorState>(find.byType(Navigator));
+      expect(videoPlatform.playing[0], isTrue);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+      await tester.pump();
+      expect(videoPlatform.playing[0], isFalse);
+      if (resumeFirst) {
+        tester.binding.handleAppLifecycleStateChanged(
+          AppLifecycleState.resumed,
+        );
+        await tester.pump();
+      }
+      videoPlatform.calls.clear();
+      pushDownloads(navigator);
+      if (!resumeFirst) {
+        tester.binding.handleAppLifecycleStateChanged(
+          AppLifecycleState.resumed,
+        );
+      }
+      await pumpNavigationFrames(tester);
+      expect(videoPlatform.calls, isNot(contains('play:0')));
+      expect(videoPlatform.playing[0], isFalse);
+      expect(wakelockPlatform.isEnabled, isFalse);
+
+      final downloads = tester.element(find.byType(DownloadManagementPage));
+      unawaited(
+        PlayerPage(video: video, episode: video.episodes.last).open(downloads),
+      );
+      await pumpNavigationFrames(tester);
+      expect(videoPlatform.playing, {0: false, 1: true});
+      navigator.pop();
+      await pumpNavigationFrames(tester);
+      expect(videoPlatform.playing, {0: false, 1: false});
+      navigator.pop();
+      await pumpNavigationFrames(tester);
+      expect(videoPlatform.playing, {0: true, 1: false});
+      await _unmountPlayerPage(tester);
+    });
+  }
+
+  testWidgets('播放器菜单不打断播放，覆盖菜单的页面仍会暂停，手动暂停后返回不自启', (tester) async {
+    final video = _playableSeries('https://example.com/window');
+    await _pumpPlayerPage(
+      tester,
+      video: video,
+      repository: _FakeVideoRepository(video),
+      fromRoute: true,
+    );
+    final navigator = tester.state<NavigatorState>(find.byType(Navigator));
+    videoPlatform.calls.clear();
+    await tester.tap(find.byTooltip('小窗播放'));
+    await pumpNavigationFrames(tester);
+    expect(videoPlatform.calls, isNot(contains('pause:0')));
+    pushDownloads(navigator);
+    await pumpNavigationFrames(tester);
+    expect(videoPlatform.playing[0], isFalse);
+    navigator.pop();
+    await pumpNavigationFrames(tester);
+    expect(find.text('系统画中画'), findsOneWidget);
+    expect(videoPlatform.playing[0], isTrue);
+    navigator.pop();
+    await pumpNavigationFrames(tester);
+    await tester.tap(find.byTooltip('暂停').hitTestable());
+    await tester.pump();
+    videoPlatform.calls.clear();
+    pushDownloads(navigator);
+    await pumpNavigationFrames(tester);
+    navigator.pop();
+    await pumpNavigationFrames(tester);
+    expect(videoPlatform.calls, isNot(contains('play:0')));
+    expect(videoPlatform.playing[0], isFalse);
+    await _unmountPlayerPage(tester);
+  });
+
+  testWidgets('被覆盖期间初始化完成不抢播，后台返回播放页仍等前台恢复', (tester) async {
+    videoPlatform.initializationPlan = [_InitializationResult.pending];
+    final video = _playableSeries('https://example.com/window');
+    await _pumpPlayerPage(
+      tester,
+      video: video,
+      repository: _FakeVideoRepository(video),
+      fromRoute: true,
+    );
+    final navigator = tester.state<NavigatorState>(find.byType(Navigator));
+    pushDownloads(navigator);
+    videoPlatform.emitInitialized(0);
+    await pumpNavigationFrames(tester);
+    expect(videoPlatform.calls, isNot(contains('play:0')));
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+    navigator.pop();
+    await tester.pump();
+    expect(videoPlatform.calls, isNot(contains('play:0')));
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await pumpNavigationFrames(tester);
+    expect(videoPlatform.playing[0], isTrue);
+    await _unmountPlayerPage(tester);
+  });
+
+  for (final returnEarly in [false, true]) {
+    testWidgets('起播命令仍在等待平台回执时，覆盖立即暂停，返回恢复（提前返回 $returnEarly）', (tester) async {
+      // video_player 已向平台发送 play，仍在等待后续的倍速设置。
+      final gate = Completer<void>();
+      videoPlatform.speedGate = gate;
+      final video = _playableVideo('https://example.com/slow-start.mp4');
+      await _pumpPlayerPage(
+        tester,
+        video: video,
+        repository: _FakeVideoRepository(video),
+        fromRoute: true,
+      );
+      expect(videoPlatform.playing[0], isTrue);
+      final navigator = tester.state<NavigatorState>(find.byType(Navigator));
+      pushDownloads(navigator);
+      await pumpNavigationFrames(tester);
+      expect(videoPlatform.playing[0], isFalse);
+      if (returnEarly) {
+        navigator.pop();
+        await pumpNavigationFrames(tester);
+      }
+      gate.complete();
+      await tester.pump();
+      if (!returnEarly) {
+        expect(videoPlatform.playing[0], isFalse);
+        navigator.pop();
+      }
+      await pumpNavigationFrames(tester);
+      expect(videoPlatform.playing[0], isTrue);
+      await _unmountPlayerPage(tester);
+    });
+  }
+
+  testWidgets('重播跳回片头期间打开下载页，跳转完成后仍保持暂停', (tester) async {
+    final video = _playableVideo('https://example.com/replay.mp4');
+    await _pumpPlayerPage(
+      tester,
+      video: video,
+      repository: _FakeVideoRepository(video),
+      fromRoute: true,
+    );
+    final navigator = tester.state<NavigatorState>(find.byType(Navigator));
+    videoPlatform.emitCompleted(0);
+    await tester.pump();
+    await tester.pump();
+    videoPlatform.calls.clear();
+    final gate = Completer<void>();
+    videoPlatform.seekGate = gate;
+    await tester.tap(find.byKey(const ValueKey('player-center-replay-button')));
+    await tester.pump();
+    expect(videoPlatform.calls, contains('seekTo:0'));
+    pushDownloads(navigator);
+    gate.complete();
+    await pumpNavigationFrames(tester);
+    expect(videoPlatform.calls, isNot(contains('play:0')));
+    navigator.pop();
+    await pumpNavigationFrames(tester);
+    expect(videoPlatform.playing[0], isTrue);
+    await _unmountPlayerPage(tester);
+  });
+
+  for (final sameSeason in [false, true]) {
+    testWidgets(
+      'online progress updates only the downloaded season: $sameSeason',
+      (tester) async {
+        final video = _playableVideo('https://example.com/resume.mp4');
+        final task = DownloadTask(
+          taskId: 'old',
+          sourceId: video.sourceId,
+          sourceVideoId: '1',
+          title: sameSeason ? '测试剧集 HD' : '测试剧集 第二季',
+          playbackLineIdentity: 'line:1',
+          episodeIdentity: 'episode:1',
+          episodeId: '1',
+          episodeName: '第1集',
+          status: DownloadTaskStatus.completed,
+        );
+        final container = await _pumpPlayerPage(
+          tester,
+          video: video,
+          repository: _FakeVideoRepository(video),
+          downloads: [task],
+          fromRoute: true,
+        );
+        await _advancePlayback(tester, videoPlatform, playerId: 0, seconds: 16);
+        await tester.binding.handlePopRoute();
+        await pumpNavigationFrames(tester);
+        final history =
+            container.read(historyRepositoryProvider) as _FakeHistoryRepository;
+        expect(history.records.last.positionMs, greaterThan(0));
+        final progress = await container
+            .read(offlineProgressRepositoryProvider)
+            .load();
+        expect(progress, sameSeason ? hasLength(1) : isEmpty);
+        await _unmountPlayerPage(tester);
+      },
+    );
+  }
+
+  testWidgets('退出时进度保存晚于下载通知，不会弹出新打开的下载页', (tester) async {
+    final video = _playableVideo('https://example.com/exit.mp4');
+    final container = await _pumpPlayerPage(
+      tester,
+      video: video,
+      repository: _FakeVideoRepository(video),
+      fromRoute: true,
+    );
+    final history =
+        container.read(historyRepositoryProvider) as _FakeHistoryRepository;
+    final navigator = tester.state<NavigatorState>(find.byType(Navigator));
+    final gate = Completer<void>();
+    history.saveGate = gate;
+    history.records.clear();
+    await tester.binding.handlePopRoute();
+    await tester.pump();
+    expect(history.records, isNotEmpty);
+    pushDownloads(navigator);
+    gate.complete();
+    await pumpNavigationFrames(tester);
+    expect(find.byType(DownloadManagementPage), findsOneWidget);
+    expect(videoPlatform.playing[0], isFalse);
+    await _unmountPlayerPage(tester);
+  });
+
   const pip = MethodChannel('jive/picture_in_picture');
   for (final accepted in [true, false]) {
     testWidgets('系统画中画仅在开启时允许失焦播放，退出恢复后台暂停 ($accepted)', (tester) async {
@@ -901,6 +1294,48 @@ void main() {
       await _unmountPlayerPage(tester);
     });
   }
+
+  testWidgets(
+    'Android 缓冲时开启画中画，按暂停会撤销原生播放请求并更新按钮',
+    (tester) async {
+      final messenger = tester.binding.defaultBinaryMessenger;
+      final actions = <bool>[];
+      messenger.setMockMethodCallHandler(pip, (call) async {
+        if (call.method == 'enter') {
+          actions.add((call.arguments as Map)['playing'] as bool);
+          return true;
+        }
+        if (call.method == 'playing') actions.add(call.arguments as bool);
+        return null;
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(pip, null));
+      final video = _playableSeries('https://example.com/window');
+      await _pumpPlayerPage(
+        tester,
+        video: video,
+        repository: _FakeVideoRepository(video),
+        fromRoute: true,
+      );
+      videoPlatform.emitBuffering(0, buffering: true);
+      await tester.pump();
+      await openWindow(tester, '系统画中画');
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      expect(actions.last, isTrue);
+      videoPlatform.calls.clear();
+      await messenger.handlePlatformMessage(
+        pip.name,
+        pip.codec.encodeMethodCall(const MethodCall('toggle')),
+        (_) {},
+      );
+      await tester.pump();
+      expect(videoPlatform.calls, contains('pause:0'));
+      expect(videoPlatform.calls, isNot(contains('play:0')));
+      expect(actions.last, isFalse);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await _unmountPlayerPage(tester);
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.android),
+  );
 
   testWidgets('Android 画中画响应暂停和继续，完播更新按钮且不会换集', (tester) async {
     final messenger = tester.binding.defaultBinaryMessenger;
@@ -975,6 +1410,84 @@ void main() {
 
   for (final restore in [false, true]) {
     testWidgets(
+      'iOS 第二个播放器申请被拒后，原画中画会话独占退出事件且只在可见时恢复 ($restore)',
+      (tester) async {
+        final messenger = tester.binding.defaultBinaryMessenger;
+        var enters = 0;
+        var stops = 0;
+        messenger.setMockMethodCallHandler(pip, (call) async {
+          if (call.method == 'enter') return ++enters != 2;
+          if (call.method == 'stop') stops++;
+          return null;
+        });
+        addTearDown(() => messenger.setMockMethodCallHandler(pip, null));
+        final video = _playableSeries('https://example.com/window');
+        await _pumpPlayerPage(
+          tester,
+          video: video,
+          repository: _FakeVideoRepository(video),
+          fromRoute: true,
+        );
+        final navigator = tester.state<NavigatorState>(find.byType(Navigator));
+        await openWindow(tester, '系统画中画');
+        expect(find.text('返回播放器'), findsOneWidget);
+        pushDownloads(navigator);
+        await pumpNavigationFrames(tester);
+        expect(videoPlatform.playing[0], isTrue);
+        final downloads = tester.element(find.byType(DownloadManagementPage));
+        videoPlatform.calls.clear();
+        unawaited(
+          PlayerPage(
+            video: video,
+            episode: video.episodes.last,
+          ).open(downloads),
+        );
+        await pumpNavigationFrames(tester);
+        expect(videoPlatform.playing, {0: false, 1: true});
+        expect(videoPlatform.calls, containsAllInOrder(['pause:0', 'play:1']));
+        tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+        await tester.pump();
+        expect(videoPlatform.playing, {0: false, 1: false});
+        tester.binding.handleAppLifecycleStateChanged(
+          AppLifecycleState.resumed,
+        );
+        await tester.pump();
+        expect(videoPlatform.playing, {0: false, 1: true});
+        // AVKit 的播放键可以绕过 Dart，旧画中画不能抢回播放。
+        videoPlatform.emitNativePlay(0);
+        await tester.pump();
+        expect(videoPlatform.playing, {0: false, 1: true});
+        await openWindow(tester, '系统画中画');
+        expect(enters, 2);
+        expect(find.byTooltip('小窗播放'), findsOneWidget);
+        expect(stops, 0);
+        await messenger.handlePlatformMessage(
+          pip.name,
+          pip.codec.encodeMethodCall(MethodCall('exit', restore)),
+          (_) {},
+        );
+        await tester.pump();
+        expect(videoPlatform.playing, {0: false, 1: true});
+        if (restore) {
+          // 原生播放状态来自 video_player 的事件通道，可能晚于画中画 exit。
+          videoPlatform.emitNativePlay(0);
+          await tester.pump();
+          expect(videoPlatform.playing, {0: false, 1: true});
+        }
+        navigator.pop();
+        await pumpNavigationFrames(tester);
+        navigator.pop();
+        await pumpNavigationFrames(tester);
+        expect(find.text('返回播放器'), findsNothing);
+        expect(videoPlatform.playing[0], restore);
+        await openWindow(tester, '系统画中画');
+        expect(find.text('返回播放器'), findsOneWidget);
+        await _unmountPlayerPage(tester);
+      },
+      variant: TargetPlatformVariant.only(TargetPlatform.iOS),
+    );
+
+    testWidgets(
       'iOS 暂停后从系统画中画播放，退出时同步原生进度 (还原 $restore)',
       (tester) async {
         final messenger = tester.binding.defaultBinaryMessenger;
@@ -998,12 +1511,7 @@ void main() {
         tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
         await tester.pump();
         // AVKit 改变原生播放状态，不经过 Dart 的 play()，轮询仍处于暂停。
-        videoPlatform._streams[0]!.add(
-          VideoEvent(
-            eventType: VideoEventType.isPlayingStateUpdate,
-            isPlaying: true,
-          ),
-        );
+        videoPlatform.emitNativePlay(0);
         videoPlatform.positions[0] = const Duration(seconds: 20);
         await tester.pump(const Duration(seconds: 20));
         if (restore) {
@@ -1278,6 +1786,237 @@ void main() {
           return response.future;
         }),
       );
+    },
+  );
+
+  for (final outcome in [
+    'wrong season',
+    'same season',
+    'stop',
+    'timeout',
+    'manual',
+  ]) {
+    testWidgets('auto recovery rechecks expired backup address: $outcome', (
+      tester,
+    ) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(390, 844);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(tester.view.resetPhysicalSize);
+      final health = SourceHealthService();
+      addTearDown(health.dispose);
+      const title = '测试剧集 第二季';
+      final original = _playableVideo(
+        'https://old.example.com/1.mp4',
+      ).copyWith(title: title);
+      final pending = Completer<http.StreamedResponse>();
+      var details = 0;
+      var transportAborted = false;
+      http.StreamedResponse catalog(String name, String url) {
+        final bytes = utf8.encode(
+          jsonEncode({
+            'code': 1,
+            'list': [
+              {
+                'vod_id': 42,
+                'vod_name': name,
+                'vod_play_from': 'line',
+                'vod_play_url': '第1集\$$url',
+              },
+            ],
+          }),
+        );
+        return http.StreamedResponse(Stream.value(bytes), 200);
+      }
+
+      final adapter = MacCmsV10Adapter(
+        MockClient.streaming((request, _) async {
+          if (request.url.queryParameters.containsKey('ids') &&
+              ++details == 2) {
+            if (request is http.AbortableRequest) {
+              request.abortTrigger!.then((_) => transportAborted = true);
+            }
+            return pending.future;
+          }
+          return catalog(title, 'https://backup.example.com/m3u8/?url=expired');
+        }),
+      );
+      final repository = VideoRepositoryImpl(
+        adapterResolver: (_) => adapter,
+        healthService: health,
+      );
+      addTearDown(repository.dispose);
+      await http.runWithClient(() async {
+        await _pumpPlayerPage(
+          tester,
+          video: original,
+          repository: repository,
+          registry: VodSourceRegistry(
+            [_testSource, _backupSource],
+            {'mac_cms_v10': adapter},
+          ),
+        );
+        await _pumpUntil(tester, () => videoPlatform.playing[0] == true);
+        videoPlatform.emitError(0);
+        await _pumpUntil(
+          tester,
+          () => details == 2,
+          reason: 'backup did not refresh',
+        );
+        const freshUrl = 'https://fresh.example.com/1.mp4';
+        if (outcome.endsWith('season')) {
+          pending.complete(
+            catalog(outcome == 'wrong season' ? '测试剧集 第一季' : title, freshUrl),
+          );
+          await _pumpUntil(
+            tester,
+            () =>
+                videoPlatform.dataSources.length > 1 ||
+                find.text('切换来源').evaluate().isNotEmpty,
+          );
+          if (outcome == 'same season') {
+            expect(videoPlatform.dataSources.last.uri, freshUrl);
+          } else {
+            expect(videoPlatform.dataSources, hasLength(1));
+            expect(find.text('切换来源'), findsOneWidget);
+          }
+        } else {
+          if (outcome == 'timeout') {
+            await tester.pump(const Duration(seconds: 11));
+          } else {
+            await tester.tap(find.text(outcome == 'manual' ? '手动选源' : '停止'));
+          }
+          await tester.pump();
+          pending.complete(http.StreamedResponse(const Stream.empty(), 403));
+          await tester.pump();
+          for (final capability in [
+            SourceCapability.detail,
+            SourceCapability.resolve,
+          ]) {
+            final state = health.stateFor(_backupSource, capability);
+            expect(state.samples.last.outcome, SourceHealthOutcome.neutral);
+            expect(state.samples.last.reason, SourceFailureReason.cancelled);
+            expect(state.status, isNot(SourceHealthStatus.cooling));
+          }
+          expect(transportAborted, isTrue);
+        }
+        for (final capability in [
+          SourceCapability.detail,
+          SourceCapability.resolve,
+        ]) {
+          final samples = health.stateFor(_backupSource, capability).samples;
+          expect(samples, hasLength(2));
+          expect(samples.last.automatic, isTrue);
+        }
+        if (outcome == 'wrong season') {
+          final retry = await repository.fetchDetail(
+            _backupSource,
+            const VideoRef(sourceId: 'backup', sourceVideoId: '42'),
+          );
+          expect(retry.title, title);
+          expect(details, 3);
+        }
+        await _unmountPlayerPage(tester);
+        repository.dispose();
+      }, () => MockClient((_) async => http.Response('', 403)));
+    });
+  }
+
+  for (final type in ['age_v2', 'olevod_v1']) {
+    testWidgets('a reused video id on $type cannot change season on retry', (
+      tester,
+    ) async {
+      final old = _playableVideo(
+        'https://old.example.com/1.mp4',
+      ).copyWith(title: '测试剧集 第二季');
+      final repository = _FakeVideoRepository(
+        _playableVideo(
+          'https://fresh.example.com/1.mp4',
+        ).copyWith(title: '测试剧集 第一季'),
+      );
+      final source = VodSource(
+        id: _testSource.id,
+        name: type,
+        baseUri: _testSource.baseUri,
+        adapterType: type,
+      );
+      final client = MockClient((_) async => http.Response('', 404));
+      addTearDown(client.close);
+      await _pumpPlayerPage(
+        tester,
+        video: old,
+        repository: repository,
+        registry: VodSourceRegistry([source], builtInVodSourceAdapters(client)),
+      );
+      await _pumpUntil(
+        tester,
+        () => find.byKey(const ValueKey('fake-video-0')).evaluate().isNotEmpty,
+      );
+      videoPlatform.emitError(videoPlatform.lastPlayerId);
+      final retry = find.text('重新获取并重试');
+      await _pumpUntil(tester, () => retry.evaluate().isNotEmpty);
+      await tester.tap(retry);
+      await tester.pump();
+      await _pumpUntil(
+        tester,
+        () =>
+            repository.resolveCalls > 0 &&
+            (retry.evaluate().isNotEmpty ||
+                videoPlatform.dataSources.length > 1),
+      );
+      expect(videoPlatform.dataSources.map((s) => s.uri), [
+        'https://old.example.com/1.mp4',
+      ]);
+      expect(retry, findsOneWidget);
+      await _unmountPlayerPage(tester);
+    });
+  }
+
+  testWidgets(
+    'a reused MacCMS id cannot replace the season on refresh or retry',
+    (tester) async {
+      final old = _playableVideo(
+        'https://old.example.com/m3u8/?url=expired',
+      ).copyWith(title: '测试剧集 第二季');
+      final repository = _FakeVideoRepository(
+        _playableVideo(
+          'https://fresh.example.com/1.mp4',
+        ).copyWith(title: '测试剧集 第一季'),
+      );
+      await http.runWithClient(() async {
+        await _pumpPlayerPage(
+          tester,
+          video: old,
+          repository: repository,
+          registry: VodSourceRegistry(
+            [_testSource],
+            {
+              'mac_cms_v10': MacCmsV10Adapter(
+                MockClient((_) async => http.Response('', 200)),
+              ),
+            },
+          ),
+        );
+        final retry = find.text('重新获取并重试');
+        await _pumpUntil(
+          tester,
+          () =>
+              retry.evaluate().isNotEmpty ||
+              videoPlatform.dataSources.isNotEmpty,
+        );
+        expect(videoPlatform.dataSources, isEmpty);
+        await tester.tap(retry);
+        await tester.pump();
+        await _pumpUntil(
+          tester,
+          () =>
+              retry.evaluate().isNotEmpty ||
+              videoPlatform.dataSources.isNotEmpty,
+        );
+        expect(repository.refreshRequests, [true, true]);
+        expect(videoPlatform.dataSources, isEmpty);
+        await _unmountPlayerPage(tester);
+      }, () => MockClient((_) async => http.Response('', 403)));
     },
   );
 
@@ -2817,6 +3556,60 @@ void main() {
     expect(repository.refreshRequests, [true]);
     expect(videoPlatform.dataSources.last.uri, freshUrl);
     expect(tester.takeException(), isNull);
+    await _unmountPlayerPage(tester);
+  });
+
+  testWidgets('line fallback skips a reused identity for the other half', (
+    tester,
+  ) async {
+    const requested = Episode(
+      id: '1',
+      name: '第1集（下）',
+      identity: 'episode:1',
+      // An unsupported resolver fails before sending any HTTP request.
+      url: 'invalid://example.com/m3u8/?url=expired',
+    );
+    const upper = Episode(
+      id: '1',
+      name: '第1集（上）',
+      identity: 'episode:1',
+      url: 'https://cdn.example.com/upper.mp4',
+    );
+    const lower = Episode(
+      id: '1',
+      name: '第1集 (下)',
+      identity: 'episode:1',
+      url: 'https://cdn.example.com/lower.mp4',
+    );
+    const first = [
+      requested,
+      Episode(
+        id: '2',
+        name: '第2集',
+        identity: 'episode:2',
+        url: 'https://cdn.example.com/2.mp4',
+      ),
+    ];
+    final video = _playableSeries('https://cdn.example.com').copyWith(
+      episodes: first,
+      playbackLines: const [
+        PlaybackLine(id: 'a', name: 'A', identity: 'a', episodes: first),
+        PlaybackLine(id: 'b', name: 'B', identity: 'b', episodes: [upper]),
+        PlaybackLine(
+          id: 'c',
+          name: 'C',
+          identity: 'c',
+          episodes: [upper, lower],
+        ),
+      ],
+    );
+    await _pumpPlayerPage(
+      tester,
+      video: video,
+      repository: _FakeVideoRepository(video),
+    );
+    await _pumpUntil(tester, () => videoPlatform.playing[0] == true);
+    expect(videoPlatform.dataSources.single.uri, lower.url);
     await _unmountPlayerPage(tester);
   });
 

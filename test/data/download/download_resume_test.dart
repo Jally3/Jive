@@ -6,6 +6,7 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:jive/data/cache/cache_index.dart';
 import 'package:jive/data/cache/cache_manager.dart';
+import 'package:jive/data/download/download_network_policy.dart';
 import 'package:jive/data/download/download_task_manager.dart';
 import 'package:jive/domain/playback_selection.dart';
 import 'package:jive/domain/playback_source.dart';
@@ -18,6 +19,19 @@ class _Disk implements DiskSpaceProvider {
   Future<int?> platformCacheLimitBytes() async => null;
   @override
   Future<int?> totalCapacityBytes() async => 64 << 30;
+}
+
+class _DelayedStore extends CacheIndexStore {
+  _DelayedStore(super.root);
+  final reading = Completer<void>();
+  final release = Completer<void>();
+
+  @override
+  Future<String?> loadSourceManifest(String content, String revision) async {
+    if (!reading.isCompleted) reading.complete();
+    await release.future;
+    return super.loadSourceManifest(content, revision);
+  }
 }
 
 PlaybackSelection _selection(int version) {
@@ -46,6 +60,7 @@ void main() {
   late bool encrypted;
   late bool offlineManifest;
   late bool keepUrl;
+  late bool htmlManifest;
   late FutureOr<http.Response> Function(String name, int version) respond;
 
   Future<void> open({int concurrency = 1}) async {
@@ -64,7 +79,10 @@ void main() {
         final version = int.parse(request.url.queryParameters['token']!);
         requests.add('$name:$version');
         if (name != 'index.m3u8') return respond(name, version);
-        if (offlineManifest) return http.Response('expired', 403);
+        if (offlineManifest) return http.Response('unavailable', 503);
+        if (htmlManifest && version == 0) {
+          return http.Response('<html>expired</html>', 200);
+        }
         final key = encrypted
             ? '#EXT-X-KEY:METHOD=AES-128,URI="enc.key?token=$version",IV=0x00000000000000000000000000000000\n'
             : '';
@@ -93,6 +111,7 @@ void main() {
     encrypted = false;
     offlineManifest = false;
     keepUrl = false;
+    htmlManifest = false;
     await open();
   });
   tearDown(() async {
@@ -110,6 +129,85 @@ void main() {
         .firstWhere(done)
         .timeout(const Duration(seconds: 5));
   }
+
+  test(
+    'HTTP 200 error pages refresh the manifest instead of reporting live',
+    () async {
+      htmlManifest = true;
+      respond = (_, _) => http.Response('Gsegment', 200);
+      await manager.enqueue(_selection(0));
+      expect((await finish()).status, DownloadTaskStatus.completed);
+      expect(refreshes, 1);
+      expect(requests.take(2), ['index.m3u8:0', 'index.m3u8:1']);
+    },
+  );
+
+  test(
+    'a transient manifest failure can still fill gaps from a verified copy',
+    () async {
+      respond = (name, _) {
+        if (name == 'b.ts' && !offlineManifest) {
+          offlineManifest = true;
+          return http.Response('unavailable', 503);
+        }
+        return http.Response('Gsegment', 200);
+      };
+      await manager.enqueue(_selection(0));
+      expect((await finish()).status, DownloadTaskStatus.completed);
+      expect(refreshes, 1);
+      expect(requests.where((r) => r == 'a.ts:0'), hasLength(1));
+      expect(requests.where((r) => r == 'b.ts:0'), hasLength(2));
+    },
+  );
+
+  test(
+    'blocking cellular during manifest I/O prevents a new detail request',
+    () async {
+      await close();
+      final gate = _DelayedStore(directory);
+      store = gate;
+      await open();
+      respond = (_, _) => http.Response('expired', 403);
+      final task = await manager.enqueue(_selection(0));
+      try {
+        await gate.reading.future.timeout(const Duration(seconds: 5));
+        await manager.setNetworkAccess(DownloadNetworkAccess.cellularBlocked);
+      } finally {
+        gate.release.complete();
+      }
+      await manager.pause(
+        task.taskId,
+        reason: DownloadPauseReason.network,
+        waitUntilPaused: true,
+      );
+      expect(refreshes, 0);
+      expect(manager.tasks.single.pauseReason, DownloadPauseReason.network);
+    },
+  );
+
+  test(
+    'manifest outage cannot mix encrypted segments after a key rotation',
+    () async {
+      encrypted = true;
+      respond = (name, _) {
+        if (name == 'b.ts' && !offlineManifest) {
+          offlineManifest = true;
+          return http.Response('unavailable', 503);
+        }
+        return http.Response.bytes(
+          List.filled(16, offlineManifest ? 9 : 2),
+          200,
+        );
+      };
+      await manager.enqueue(_selection(0));
+      expect(
+        (await finish()).error,
+        DownloadFailureReason.invalidEncryptionKey,
+      );
+      expect(requests.where((r) => r == 'b.ts:0'), hasLength(1));
+      expect(requests.where((r) => r == 'enc.key:0'), hasLength(2));
+    },
+  );
 
   test(
     'one refresh per interruption when committed progress advances',

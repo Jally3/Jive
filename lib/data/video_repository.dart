@@ -5,6 +5,7 @@ import 'dart:convert';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:http/http.dart' as http;
 import 'network/diagnostic_http_client.dart';
+import '../domain/search_identity.dart';
 import '../domain/video.dart';
 import '../domain/video_feed.dart';
 import '../domain/vod_source.dart';
@@ -92,6 +93,110 @@ abstract interface class VideoRepository {
     bool forceRefresh = false,
   });
 }
+
+extension VideoIdentityChecks on VideoRepository {
+  /// Callers hold the original title; a shared request only has the source ID.
+  /// Verify before publishing a detail, playback selection or history snapshot.
+  Video checkedVideo(
+    VodSource source,
+    Video original,
+    Video response, {
+    bool fromListing = false,
+  }) {
+    if (source.id == original.sourceId && response.ref == original.ref) {
+      var video = response;
+      if (source.adapterType == SyncnextPluginAdapter.adapterTypeName &&
+          SyncnextPluginAdapter.hasFallbackTitle(response)) {
+        video = response.copyWith(
+          title: original.title,
+          year: response.year.isEmpty ? original.year : null,
+          category: response.category.isEmpty ? original.category : null,
+          remarks: response.remarks.isEmpty ? original.remarks : null,
+        );
+      }
+      // List cards can omit edition details present on the full page.
+      if (sameRecoveryVideo(original, video, fromListing: fromListing) ||
+          (matchesSavedVideoTitle(original.title, video.title) &&
+              original.year == video.year &&
+              original.category == video.category &&
+              original.remarks == video.remarks)) {
+        return video;
+      }
+    }
+    discardConflictingDetail(source, original.ref, response);
+    throw const VideoDataException('无法确认刷新后仍是同一影片');
+  }
+
+  void discardConflictingDetail(
+    VodSource source,
+    VideoRef ref,
+    Video rejected,
+  ) {
+    final repository = this;
+    if (repository is! VideoRepositoryImpl) return;
+    final key = videoDetailCacheKey(source, ref);
+    final cached = repository._detailCache.get(key);
+    // MacCMS projections share the original playback list. A later refresh
+    // can have replaced it already and must not be evicted by a stale caller.
+    if (identical(cached, rejected) ||
+        (cached != null &&
+            cached.playbackLines.isNotEmpty &&
+            identical(cached.playbackLines, rejected.playbackLines))) {
+      repository._detailCache.remove(key);
+    }
+  }
+}
+
+/// Cancels this caller's wait without closing the shared source client.
+/// Legacy repositories keep their original API and can only discard a result.
+Future<Video> resolvePlaybackCancellable(
+  VideoRepository repository,
+  VodSource source,
+  VideoRef ref, {
+  required Future<void> abortTrigger,
+  bool automatic = false,
+  bool forceRefresh = false,
+}) async {
+  // A download may have been paused during an earlier asynchronous lookup.
+  // Let an already completed signal run before dispatching any network work.
+  var cancelled = false;
+  unawaited(
+    abortTrigger.then((_) {
+      cancelled = true;
+    }),
+  );
+  await Future<void>.value();
+  if (cancelled) throw http.RequestAbortedException();
+  if (repository is VideoRepositoryImpl) {
+    return repository._requestVideo(
+      source,
+      ref,
+      playback: true,
+      forceRefresh: forceRefresh,
+      abortTrigger: abortTrigger,
+      automatic: automatic,
+    );
+  }
+  return _untilAborted(
+    repository.resolvePlayback(source, ref, forceRefresh: forceRefresh),
+    abortTrigger,
+  );
+}
+
+Future<Video> _untilAborted(
+  Future<Video> result,
+  Future<void> abortTrigger, {
+  void Function()? onAbort,
+}) =>
+    Future.any<Video>([
+      result,
+      abortTrigger.then<Video>((_) {
+        onAbort?.call();
+        throw http.RequestAbortedException();
+      }),
+    ]).whenComplete(() {
+      onAbort = null;
+    });
 
 abstract interface class HealthAwareVideoRepository {
   Future<VideoPage> fetchPageWithHealth(
@@ -185,6 +290,7 @@ class VideoRepositoryImpl
     SourceCapability capability,
     Future<T> Function() request, {
     bool automatic = false,
+    bool Function()? automaticAtCompletion,
     Future<void>? abortTrigger,
     Duration? timeout,
   }) => (healthService ?? _ownedHealth!).observe(
@@ -192,10 +298,12 @@ class VideoRepositoryImpl
     capability,
     request,
     automatic: automatic,
+    automaticAtCompletion: automaticAtCompletion,
     abortTrigger: abortTrigger,
     timeout: timeout,
   );
-  final Map<VideoDetailCacheKey, _DetailRequest> _detailRequests = {};
+  final Map<VideoDetailCacheKey, _VideoRequest> _detailRequests = {};
+  final Map<VideoDetailCacheKey, _VideoRequest> _playbackRequests = {};
   bool _disposed = false;
   final Map<String, _PageRequest> _pageRequests = {};
 
@@ -273,7 +381,7 @@ class VideoRepositoryImpl
     ]);
     var pending = _pageRequests[key];
     if (pending == null) {
-      pending = _PageRequest();
+      pending = _PageRequest(automatic);
       _pageRequests[key] = pending;
       final request = pending;
       Future<void> load() async {
@@ -285,8 +393,7 @@ class VideoRepositoryImpl
             keyword: keyword,
             pageSize: pageSize,
             timeout: timeout,
-            abortTrigger: request.abort.future,
-            automatic: automatic,
+            request: request,
           );
           request.result.complete(result);
         } catch (error, stack) {
@@ -304,6 +411,7 @@ class VideoRepositoryImpl
     }
     final request = pending;
     request.subscribers++;
+    if (!automatic) request.manual++;
     Future<VideoPage> subscribe() async {
       try {
         return await (abortTrigger == null
@@ -316,6 +424,7 @@ class VideoRepositoryImpl
               ]));
       } finally {
         request.subscribers--;
+        if (!automatic) request.manual--;
         if (request.subscribers == 0 && !request.result.isCompleted) {
           if (identical(_pageRequests[key], request)) _pageRequests.remove(key);
           if (!request.abort.isCompleted) request.abort.complete();
@@ -333,16 +442,20 @@ class VideoRepositoryImpl
     String? keyword,
     int? pageSize,
     Duration? timeout,
-    Future<void>? abortTrigger,
-    bool automatic = false,
+    required _PageRequest request,
   }) async {
     final adapter = _adapterFor(source);
+    final abort = request.abort;
+    final abortTrigger = abort.future;
     final result = await _observe(
       source,
       keyword?.trim().isNotEmpty == true
           ? SourceCapability.search
           : SourceCapability.list,
       () {
+        if (abort.isCompleted || _disposed) {
+          throw http.RequestAbortedException();
+        }
         if (pageSize != null && adapter is MacCmsV10Adapter) {
           return adapter.fetchPageCancellable(
             source,
@@ -353,7 +466,7 @@ class VideoRepositoryImpl
             abortTrigger: abortTrigger,
           );
         }
-        if (abortTrigger != null && adapter is CancellableVodSourceAdapter) {
+        if (adapter is CancellableVodSourceAdapter) {
           return (adapter as CancellableVodSourceAdapter).fetchPageCancellable(
             source,
             page: page,
@@ -369,7 +482,8 @@ class VideoRepositoryImpl
           keyword: keyword,
         );
       },
-      automatic: automatic,
+      automatic: request.startedAutomatically,
+      automaticAtCompletion: request.isAutomatic,
       abortTrigger: abortTrigger,
       timeout: timeout,
     );
@@ -451,75 +565,123 @@ class VideoRepositoryImpl
     VodSource source,
     VideoRef ref, {
     bool forceRefresh = false,
-  }) {
-    final adapter = _adapterFor(source);
-    final cacheKey = videoDetailCacheKey(source, ref);
-    final pending = _detailRequests[cacheKey];
-    if (pending != null && (!forceRefresh || pending.forced)) {
-      return pending.completer.future;
-    }
-    if (!forceRefresh) {
-      final cached = _detailCache.get(cacheKey);
-      if (cached != null) return Future.value(cached);
-    } else {
-      // Never serve a known stale address after an unsuccessful refresh.
-      _detailCache.remove(cacheKey);
-    }
-    final request = _DetailRequest(forceRefresh);
-    _detailRequests[cacheKey] = request;
-    Future<void> load() async {
-      try {
-        final video = await _observe(
-          source,
-          SourceCapability.detail,
-          () => adapter.fetchDetail(source, ref),
-        );
-        if (!_disposed && identical(_detailRequests[cacheKey], request)) {
-          _detailCache.put(cacheKey, video);
-        }
-        request.completer.complete(video);
-      } catch (error, stack) {
-        request.completer.completeError(error, stack);
-      } finally {
-        if (identical(_detailRequests[cacheKey], request)) {
-          _detailRequests.remove(cacheKey);
-        }
-      }
-    }
-
-    unawaited(load());
-    return request.completer.future;
-  }
+  }) => _requestVideo(source, ref, playback: false, forceRefresh: forceRefresh);
 
   @override
   Future<Video> resolvePlayback(
     VodSource source,
     VideoRef ref, {
     bool forceRefresh = false,
+  }) => _requestVideo(source, ref, playback: true, forceRefresh: forceRefresh);
+
+  Future<Video> _requestVideo(
+    VodSource source,
+    VideoRef ref, {
+    required bool playback,
+    required bool forceRefresh,
+    bool automatic = false,
+    Future<void>? abortTrigger,
   }) {
     final adapter = _adapterFor(source);
-    if (adapter is ReusablePlaybackDetailAdapter) {
-      final detail = fetchDetail(source, ref, forceRefresh: forceRefresh);
-      final request = _detailRequests[videoDetailCacheKey(source, ref)];
-      final project =
-          (adapter as ReusablePlaybackDetailAdapter).playbackFromDetail;
-      if (request == null) {
-        // A cached detail projection performs no upstream work.
-        return detail.then(project);
+    final project = playback && adapter is ReusablePlaybackDetailAdapter
+        ? (adapter as ReusablePlaybackDetailAdapter).playbackFromDetail
+        : null;
+    final detail = !playback || project != null;
+    final requests = detail ? _detailRequests : _playbackRequests;
+    final key = videoDetailCacheKey(source, ref);
+    var pending = requests[key];
+    if (pending == null ||
+        pending.abort.isCompleted ||
+        (forceRefresh && !pending.forced)) {
+      if (detail) {
+        if (forceRefresh) {
+          // An unsuccessful refresh must not resurrect a known stale address.
+          _detailCache.remove(key);
+        } else {
+          final cached = _detailCache.get(key);
+          if (cached != null) {
+            // A cached projection performs no upstream work.
+            return Future<Video>.sync(() => project?.call(cached) ?? cached);
+          }
+        }
       }
-      // Consumers of the same physical detail request share its one network
-      // resolution observation as well as the detail observation.
-      return request.playback ??= _observe(
-        source,
-        SourceCapability.resolve,
-        () => detail.then(project),
+      final request = _VideoRequest(forceRefresh, automatic);
+      requests[key] = pending = request;
+      final abort = request.abort;
+      request.result =
+          _observe(
+                source,
+                detail ? SourceCapability.detail : SourceCapability.resolve,
+                () {
+                  // Source health may have awaited preferences before dispatch.
+                  if (abort.isCompleted || _disposed) {
+                    throw http.RequestAbortedException();
+                  }
+                  if (adapter is CancellablePlaybackAdapter) {
+                    return detail
+                        ? adapter.fetchDetail(
+                            source,
+                            ref,
+                            abortTrigger: abort.future,
+                          )
+                        : adapter.resolvePlayback(
+                            source,
+                            ref,
+                            abortTrigger: abort.future,
+                          );
+                  }
+                  return detail
+                      ? adapter.fetchDetail(source, ref)
+                      : adapter.resolvePlayback(source, ref);
+                },
+                automatic: automatic,
+                automaticAtCompletion: request.isAutomatic,
+                abortTrigger: abort.future,
+              )
+              .then((video) {
+                if (detail &&
+                    !_disposed &&
+                    !abort.isCompleted &&
+                    identical(requests[key], request)) {
+                  _detailCache.put(key, video);
+                }
+                return video;
+              })
+              .whenComplete(() {
+                if (identical(requests[key], request)) requests.remove(key);
+              });
+    }
+
+    final request = pending;
+    if (project == null) {
+      return request.subscribe(
+        automatic: automatic,
+        abortTrigger: abortTrigger,
       );
     }
-    // Other sources still perform their normal playback/address resolution.
-    return _observe(
-      source,
-      SourceCapability.resolve,
-      () => adapter.resolvePlayback(source, ref),
+    // MacCMS has one physical detail request, but its playback observation
+    // should end when the last resolver leaves, even if a detail page remains.
+    var projection = request.projection;
+    if (projection == null || projection.abort.isCompleted) {
+      final resolving = _VideoRequest(request.forced, automatic);
+      request.projection = projection = resolving;
+      // Attach immediately: the detail can fail while the resolve observation
+      // is still awaiting health history. Buffer either the video or the
+      // original error and stack until that observation is ready to read it.
+      final detailResult = request.result.asStream();
+      resolving.result = _observe(
+        source,
+        SourceCapability.resolve,
+        () => detailResult.single.then(project),
+        automatic: automatic,
+        automaticAtCompletion: resolving.isAutomatic,
+        abortTrigger: resolving.abort.future,
+      );
+    }
+    return projection.subscribe(
+      automatic: automatic,
+      abortTrigger: abortTrigger,
+      detail: request,
     );
   }
 
@@ -528,7 +690,14 @@ class VideoRepositoryImpl
     _disposed = true;
     _ownedHealth?.dispose();
     _detailCache.dispose();
+    for (final request in [
+      ..._detailRequests.values,
+      ..._playbackRequests.values,
+    ]) {
+      request.cancel();
+    }
     _detailRequests.clear();
+    _playbackRequests.clear();
     for (final request in _pageRequests.values) {
       if (!request.abort.isCompleted) request.abort.complete();
     }
@@ -537,17 +706,64 @@ class VideoRepositoryImpl
 }
 
 class _PageRequest {
+  _PageRequest(this.startedAutomatically);
+
+  final bool startedAutomatically;
   final result = Completer<VideoPage>();
   final abort = Completer<void>();
   int subscribers = 0;
+  int manual = 0;
+
+  bool isAutomatic() => subscribers == 0 ? startedAutomatically : manual == 0;
 }
 
-class _DetailRequest {
-  _DetailRequest(this.forced);
+class _VideoRequest {
+  _VideoRequest(this.forced, this._startedAutomatically);
 
   final bool forced;
-  final completer = Completer<Video>();
-  Future<Video>? playback;
+  final bool _startedAutomatically;
+  final abort = Completer<void>.sync();
+  late final Future<Video> result;
+  _VideoRequest? projection;
+  int _subscribers = 0;
+  int _manual = 0;
+
+  bool isAutomatic() =>
+      _subscribers == 0 ? _startedAutomatically : _manual == 0;
+
+  void _add(bool automatic) {
+    _subscribers++;
+    if (!automatic) _manual++;
+  }
+
+  void _remove(bool automatic, {_VideoRequest? detail}) {
+    if (!automatic) _manual--;
+    _subscribers--;
+    // A synchronous abort can resume a caller that immediately retries. Release
+    // both subscriptions before signalling, so it cannot join an orphaned load.
+    detail?._remove(automatic);
+    if (_subscribers == 0) cancel();
+  }
+
+  void cancel() {
+    if (!abort.isCompleted) abort.complete();
+    projection?.cancel();
+  }
+
+  Future<Video> subscribe({
+    required bool automatic,
+    required Future<void>? abortTrigger,
+    _VideoRequest? detail,
+  }) {
+    _add(automatic);
+    detail?._add(automatic);
+    if (abortTrigger == null) return result;
+    return _untilAborted(
+      result,
+      abortTrigger,
+      onAbort: () => _remove(automatic, detail: detail),
+    );
+  }
 }
 
 final videoRepositoryProvider = Provider<VideoRepository>((ref) {

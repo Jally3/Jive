@@ -54,10 +54,13 @@ final deviceClockProvider = StreamProvider.autoDispose.family<DateTime, bool>((
   final output = StreamController<DateTime>();
   Timer? timer;
   var observed = true;
+  // Route transitions may reattach the status bar before auto-dispose.
+  // Riverpod forbids ref.read inside onResume.
+  var foreground = ref.read(deviceForegroundProvider);
   void tick() {
     final time = now();
     output.add(time);
-    if (!observed || !ref.read(deviceForegroundProvider)) return;
+    if (!observed || !foreground) return;
     timer = Timer(
       Duration(
         microseconds:
@@ -76,7 +79,8 @@ final deviceClockProvider = StreamProvider.autoDispose.family<DateTime, bool>((
     timer = null;
   }
 
-  ref.listen(deviceForegroundProvider, (_, foreground) {
+  ref.listen(deviceForegroundProvider, (_, next) {
+    foreground = next;
     stop();
     if (foreground && observed) tick();
   });
@@ -156,6 +160,7 @@ final deviceBatteryProvider = StreamProvider.autoDispose
       var disposed = false;
       var running = false;
       var observed = true;
+      var foreground = ref.read(deviceForegroundProvider);
       var refreshing = false;
       var refreshQueued = false;
       StreamSubscription<void>? subscription;
@@ -193,7 +198,7 @@ final deviceBatteryProvider = StreamProvider.autoDispose
       output.add(source.cached);
       Timer? timer;
       void start() {
-        if (running || !observed || !ref.read(deviceForegroundProvider)) return;
+        if (running || !observed || !foreground) return;
         running = true;
         unawaited(refresh());
         timer = Timer.periodic(
@@ -211,7 +216,8 @@ final deviceBatteryProvider = StreamProvider.autoDispose
       }
 
       start();
-      ref.listen(deviceForegroundProvider, (_, foreground) {
+      ref.listen(deviceForegroundProvider, (_, next) {
+        foreground = next;
         if (foreground) {
           start();
         } else {

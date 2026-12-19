@@ -43,7 +43,9 @@ mixin PlayerPlaybackCommands on PlayerStateBase {
       await current.pause();
       return;
     }
-    if (!current.value.isPlaying) {
+    // 系统画中画的按钮反映播放意愿，缓冲时原生的 isPlaying 可能短暂为 false。
+    final playing = _systemPip ? _pipPlaying : current.value.isPlaying;
+    if (!playing) {
       await _resumePlayback(current);
       return;
     }
@@ -80,14 +82,21 @@ mixin PlayerPlaybackCommands on PlayerStateBase {
     _playbackDesired = true;
     if (!_isAppForeground || playbackToggleInFlight) return;
     playbackToggleInFlight = true;
+    final playLifecycle = _lifecycleGeneration;
     try {
       if (current.value.isCompleted) {
         await current.seekTo(Duration.zero);
         if (!mounted || !identical(controller, current)) return;
         _completionHandled = false;
+        if (!_isAppForeground || !_playbackDesired) return;
       }
       await current.play();
       if (!mounted || !identical(controller, current)) return;
+      if (!_isAppForeground || !_playbackDesired) {
+        // play 返回时 video_player 会重新启动进度轮询，覆盖期间应一并停掉。
+        unawaited(current.pause().catchError((_) {}));
+        return;
+      }
       _activeSession?.prefetcher?.resume();
       unawaited(
         _activeSession?.prefetcher?.updatePosition(current.value.position),
@@ -100,6 +109,7 @@ mixin PlayerPlaybackCommands on PlayerStateBase {
       if (mounted) showAppToast(context, '继续播放失败，请稍后重试');
     } finally {
       playbackToggleInFlight = false;
+      _resumeInterruptedPlay(current, playLifecycle);
     }
   }
 

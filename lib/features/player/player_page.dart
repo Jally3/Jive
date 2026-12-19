@@ -42,6 +42,7 @@ import '../../domain/playback_progress.dart';
 import '../../domain/playback_selection.dart';
 import '../../domain/playback_source.dart';
 import '../../domain/playback_status.dart';
+import '../../domain/search_identity.dart';
 import '../../domain/video.dart';
 import '../../domain/vod_source.dart';
 import '../../domain/vod_source_customization.dart';
@@ -118,7 +119,7 @@ class PlayerPage extends ConsumerStatefulWidget {
       return Future.value();
     }
     final navigator = Navigator.of(context);
-    _floatingPlayers[navigator]?._closeMini();
+    PlayerWindows._prepareForPlayer(navigator);
     return navigator.push(
       _PlayerRoute(KeyedSubtree(key: GlobalKey(), child: this)),
     );
@@ -160,11 +161,11 @@ class _PlayerPageState extends PlayerStateBase
     historyRepository = ref.read(historyRepositoryProvider);
     offlineProgressRepository = ref.read(offlineProgressRepositoryProvider);
     screenAwakeController = ref.read(screenAwakeControllerProvider);
-    _updateDownloadedEpisodeKeys(
+    _updateDownloadedEpisodes(
       ref.read(downloadTasksProvider).value ?? const [],
     );
     ref.listenManual(downloadTasksProvider, (_, next) {
-      _updateDownloadedEpisodeKeys(next.value ?? const []);
+      _updateDownloadedEpisodes(next.value ?? const []);
     });
     final lifecycleState = WidgetsBinding.instance.lifecycleState;
     _isAppForeground =
@@ -402,7 +403,8 @@ class _PlayerPageState extends PlayerStateBase
     try {
       await _save();
     } catch (_) {}
-    if (!mounted) {
+    // 保存期间通知可能已把下载页推到栈顶，不能替它执行返回。
+    if (!mounted || ModalRoute.of(context)?.isCurrent != true) {
       _savedBeforePop = false;
       return;
     }
@@ -556,9 +558,7 @@ class _PlayerPageState extends PlayerStateBase
                                 (task) =>
                                     task.status ==
                                         DownloadTaskStatus.completed &&
-                                    task.sourceId == _video.sourceId &&
-                                    task.sourceVideoId ==
-                                        _video.sourceVideoId &&
+                                    task.matchesVideo(_video) &&
                                     task.playbackLineIdentity ==
                                         _selection?.playbackLineIdentity &&
                                     task.episodeIdentity ==
@@ -594,12 +594,7 @@ class _PlayerPageState extends PlayerStateBase
     final downloadTasks = ref.watch(downloadTasksProvider).value ?? const [];
     final currentDownload = downloadTasks
         .where(
-          (task) =>
-              _selection != null &&
-              task.sourceId == _selection!.sourceId &&
-              task.sourceVideoId == _video.sourceVideoId &&
-              task.playbackLineIdentity == _selection!.playbackLineIdentity &&
-              task.episodeIdentity == _selection!.episodeIdentity,
+          (task) => _selection != null && task.matchesSelection(_selection!),
         )
         .firstOrNull;
     final aspectRatio = current.value.aspectRatio == 0

@@ -235,33 +235,16 @@ DownloadTask? taskForEpisode(
   Episode episode,
 ) {
   final matches = tasks
-      .where(
-        (task) =>
-            task.sourceId == video.sourceId &&
-            task.sourceVideoId == video.sourceVideoId &&
-            sameDownloadEpisode(task, episode),
-      )
+      .where((task) => task.matchesVideo(video) && task.matchesEpisode(episode))
       .toList();
+  if (matches.isEmpty ||
+      video.episodes.where(matches.first.matchesEpisode).skip(1).isNotEmpty) {
+    return null;
+  }
   return matches
           .where((task) => task.status != DownloadTaskStatus.cancelled)
           .firstOrNull ??
       matches.firstOrNull;
-}
-
-bool sameDownloadEpisode(DownloadTask task, Episode episode) {
-  if (task.episodeIdentity.isNotEmpty &&
-      episode.identity.isNotEmpty &&
-      task.episodeIdentity == episode.identity) {
-    return true;
-  }
-  if (task.episodeId.isNotEmpty &&
-      episode.id.isNotEmpty &&
-      task.episodeId == episode.id) {
-    return true;
-  }
-  return task.episodeName.trim().isNotEmpty &&
-      task.episodeName.trim().toLowerCase() ==
-          episode.name.trim().toLowerCase();
 }
 
 String downloadTaskSummary(DownloadTask task) {

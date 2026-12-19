@@ -1,4 +1,8 @@
 import '../../domain/playback_selection.dart';
+import '../../domain/playback_source.dart';
+import '../../domain/search_identity.dart';
+import '../../domain/video.dart';
+import '../../domain/watch_record.dart';
 
 const String downloadTaskFileName = 'download_tasks.json';
 const int downloadFilterVersion = 1;
@@ -61,6 +65,12 @@ enum DownloadResumeResult { started, blockedByCellular, unavailable }
 typedef DownloadSelectionResolver =
     Future<PlaybackSelection?> Function(DownloadTask task);
 
+/// The source responded, but its current catalog cannot confirm this task.
+/// Unlike a transient lookup failure, this must not retry an old URL.
+class DownloadSelectionMismatch implements Exception {
+  const DownloadSelectionMismatch();
+}
+
 class DownloadTask {
   const DownloadTask({
     required this.taskId,
@@ -85,6 +95,7 @@ class DownloadTask {
     this.filterVersion = downloadFilterVersion,
     this.filterConfidence,
     this.error,
+    this.requiresSelection = false,
     this.pauseReason,
     this.createdAtMs = 0,
     this.updatedAtMs = 0,
@@ -112,9 +123,76 @@ class DownloadTask {
   final int filterVersion;
   final double? filterConfidence;
   final DownloadFailureReason? error;
+
+  /// A confirmed identity conflict invalidates all saved URLs, even after
+  /// clearing the visible error or restarting in the middle of a retry.
+  final bool requiresSelection;
   final DownloadPauseReason? pauseReason;
   final int createdAtMs;
   final int updatedAtMs;
+
+  // A policy or lifecycle wait can still resume automatically. On iOS the
+  // system may also be transferring until its job has been reconciled.
+  bool get waitingForAutomaticResume =>
+      status == DownloadTaskStatus.paused &&
+      (pauseReason == DownloadPauseReason.network ||
+          pauseReason == DownloadPauseReason.lifecycle);
+
+  bool get canPause =>
+      status == DownloadTaskStatus.queued ||
+      status == DownloadTaskStatus.downloading ||
+      waitingForAutomaticResume;
+
+  bool matchesVideo(Video video) =>
+      sourceId == video.sourceId &&
+      sourceVideoId == video.sourceVideoId &&
+      matchesSavedVideoTitle(title, video.title);
+
+  bool matchesWatchRecord(WatchRecord record) =>
+      matchesVideo(record.video) &&
+      playbackLineIdentity == record.playbackLineIdentity &&
+      episodeIdentity == record.episodeIdentity &&
+      (episodeName.trim().isEmpty ||
+          record.episodeName.trim().isEmpty ||
+          normalizeEpisodeLabel(episodeName) ==
+              normalizeEpisodeLabel(record.episodeName));
+
+  bool matchesSelection(PlaybackSelection selection) =>
+      sourceId == selection.sourceId &&
+      sourceVideoId == selection.sourceVideoId &&
+      playbackLineIdentity == selection.playbackLineIdentity &&
+      episodeIdentity == selection.episodeIdentity &&
+      matchesSavedVideoTitle(title, selection.title) &&
+      matchesEpisode(selection.episode);
+
+  /// Episode numbers and positional IDs may be shared by several segments
+  /// or reassigned after the source inserts a trailer.
+  bool matchesEpisode(Episode episode) {
+    if (episodeName.trim().isNotEmpty) {
+      return normalizeEpisodeLabel(episodeName) ==
+          normalizeEpisodeLabel(episode.name);
+    }
+    return episodeIdentity.isNotEmpty && episodeIdentity == episode.identity;
+  }
+
+  /// Refreshing the URL does not change the identity used for offline lookup.
+  PlaybackSelection selectionWithUrl(Uri url) => PlaybackSelection(
+    sourceId: sourceId,
+    sourceVideoId: sourceVideoId,
+    title: title,
+    playbackLineIdentity: playbackLineIdentity,
+    episodeIdentity: episodeIdentity,
+    episode: Episode(
+      id: episodeId,
+      name: episodeName,
+      url: url.toString(),
+      identity: episodeIdentity,
+    ),
+    playbackSource: PlaybackSource(
+      url: url,
+      format: inferPlaybackFormat(url.toString()),
+    ),
+  );
 
   double get progress => expectedResourceCount <= 0
       ? 0
@@ -133,6 +211,7 @@ class DownloadTask {
     int? filterVersion,
     double? filterConfidence,
     DownloadFailureReason? error,
+    bool? requiresSelection,
     DownloadPauseReason? pauseReason,
     bool clearError = false,
     bool clearPauseReason = false,
@@ -164,6 +243,7 @@ class DownloadTask {
     filterVersion: filterVersion ?? this.filterVersion,
     filterConfidence: filterConfidence ?? this.filterConfidence,
     error: clearError ? null : (error ?? this.error),
+    requiresSelection: requiresSelection ?? this.requiresSelection,
     pauseReason: clearPauseReason ? null : (pauseReason ?? this.pauseReason),
     createdAtMs: createdAtMs ?? this.createdAtMs,
     updatedAtMs: updatedAtMs ?? this.updatedAtMs,
@@ -192,6 +272,7 @@ class DownloadTask {
     'filterVersion': filterVersion,
     'filterConfidence': filterConfidence,
     'error': error?.name,
+    if (requiresSelection) 'requiresSelection': true,
     'pauseReason': pauseReason?.name,
     'createdAtMs': createdAtMs,
     'updatedAtMs': updatedAtMs,
@@ -223,6 +304,9 @@ class DownloadTask {
       filterVersion: _nonNegative(json['filterVersion']),
       filterConfidence: (json['filterConfidence'] as num?)?.toDouble(),
       error: _failure(json['error']),
+      requiresSelection:
+          json['requiresSelection'] == true ||
+          json['error'] == DownloadFailureReason.invalidSelection.name,
       pauseReason: _pauseReason(json['pauseReason']),
       createdAtMs: _nonNegative(json['createdAtMs']),
       updatedAtMs: _nonNegative(json['updatedAtMs']),

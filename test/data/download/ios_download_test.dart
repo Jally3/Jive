@@ -6,6 +6,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:jive/data/cache/cache_index.dart';
+import 'package:jive/data/cache/cache_io.dart';
 import 'package:jive/data/cache/cache_manager.dart';
 import 'package:jive/data/download/download_network_policy.dart';
 import 'package:jive/data/download/download_task_manager.dart';
@@ -15,8 +16,9 @@ import 'package:jive/domain/playback_source.dart';
 import 'package:jive/domain/video.dart';
 
 class _Disk implements DiskSpaceProvider {
+  int free = 20 << 30;
   @override
-  Future<int> availableBytes() async => 20 << 30;
+  Future<int> availableBytes() async => free;
   @override
   Future<int> totalCapacityBytes() async => 64 << 30;
   @override
@@ -62,6 +64,12 @@ void main() {
   late bool decline;
   late bool corrupt;
   late bool wifi;
+  late bool restoreFails;
+  late bool cancelTaskFails;
+  Completer<void>? restoring;
+  Completer<void>? releaseRestore;
+  late List<String> held;
+  late _Disk disk;
   Completer<void>? handoff;
   late bool encrypted;
 
@@ -94,9 +102,24 @@ void main() {
     }),
   );
 
+  Future<void> restartWithFailedRestore() async {
+    final file = File('${root.path}/$downloadTaskFileName');
+    final snapshot = await file.readAsBytes();
+    final inFlight = Map.of(jobs);
+    await manager.dispose();
+    await file.writeAsBytes(snapshot);
+    jobs = inFlight;
+    cancelled.clear();
+    network.clear();
+    restoreFails = true;
+    manager = create();
+    await manager.initialize();
+  }
+
   setUp(() async {
     root = await Directory.systemTemp.createTemp('jive-ios-test');
-    cache = CacheManager(store: CacheIndexStore(root), diskSpace: _Disk());
+    disk = _Disk();
+    cache = CacheManager(store: CacheIndexStore(root), diskSpace: disk);
     await cache.initialize();
     jobs = {};
     cancelled = [];
@@ -104,18 +127,30 @@ void main() {
     deliver = false;
     corrupt = false;
     decline = false;
+    restoreFails = false;
+    cancelTaskFails = false;
+    restoring = null;
+    releaseRestore = null;
+    held = [];
     wifi = true;
     handoff = null;
     encrypted = false;
     messenger.setMockMethodCallHandler(ios.channel, (call) async {
       switch (call.method) {
         case 'restore':
+          if (restoreFails) throw PlatformException(code: 'storage');
           final revisions = call.arguments as Map;
-          return {
-            for (final job in jobs.entries)
-              if (revisions[job.value['task']] == job.value['revision'])
-                job.value['task']: job.key,
+          jobs.removeWhere((token, job) {
+            if (revisions[job['task']] == job['revision']) return false;
+            cancelled.add(token);
+            return true;
+          });
+          final restored = {
+            for (final job in jobs.entries) job.value['task']: job.key,
           };
+          restoring?.complete();
+          await releaseRestore?.future;
+          return restored;
         case 'submit':
           final args = call.arguments as Map;
           final token = 'job-${jobs.length}-${cancelled.length}';
@@ -145,6 +180,21 @@ void main() {
             }
           }
           return {'done': deliver, 'bytes': files.length * 6, 'files': files};
+        case 'hold':
+          held.add(call.arguments as String);
+          return null;
+        case 'cancelTask':
+          if (cancelTaskFails) throw PlatformException(code: 'storage');
+          final args = call.arguments as Map;
+          jobs.removeWhere((token, job) {
+            if (args['task'] != job['task'] ||
+                args['revision'] != job['revision']) {
+              return false;
+            }
+            cancelled.add(token);
+            return true;
+          });
+          return null;
         case 'cancel':
           final token = call.arguments as String;
           cancelled.add(token);
@@ -219,6 +269,251 @@ void main() {
     },
   );
 
+  test(
+    'restore failure leaves local results accessible, then retries the same job on foreground',
+    () async {
+      deliver = true;
+      await manager.enqueueBatch([_selection(1)]);
+      await _until(
+        () =>
+            manager.tasks.single.status == DownloadTaskStatus.completed &&
+            jobs.isEmpty,
+      );
+      deliver = false;
+      await manager.enqueueBatch([_selection(2)]);
+      await _until(() => jobs.isNotEmpty);
+      final file = File('${root.path}/$downloadTaskFileName');
+      final snapshot = await file.readAsBytes();
+      final inFlight = Map.of(jobs);
+      await manager.dispose();
+      await file.writeAsBytes(snapshot);
+      jobs = inFlight;
+      network.clear();
+      restoreFails = true;
+      manager = create();
+      await manager.initialize();
+      expect(
+        manager.tasks.singleWhere((t) => t.episodeId == '1').status,
+        DownloadTaskStatus.completed,
+      );
+      await manager.setNetworkAccess(DownloadNetworkAccess.allowed);
+      await manager.pauseForBackground();
+      expect(network, isEmpty);
+      restoreFails = false;
+      deliver = true;
+      await manager.resumeFromForeground();
+      await _until(
+        () => manager.tasks.every(
+          (t) => t.status == DownloadTaskStatus.completed,
+        ),
+      );
+      expect(network, isEmpty);
+    },
+  );
+
+  for (final action in ['pause', 'cancel', 'remove']) {
+    test(
+      '$action after failed restore stops only the selected iOS job',
+      () async {
+        final tasks = await manager.enqueueBatch([
+          _selection(1),
+          _selection(2),
+        ]);
+        await _until(
+          () => manager.tasks.every((t) => t.phase == DownloadPhase.waiting),
+        );
+        final id = tasks.first.taskId;
+        final target = jobs.keys.singleWhere((key) => jobs[key]!['task'] == id);
+        final other = jobs.keys.singleWhere((key) => key != target);
+        await restartWithFailedRestore();
+        expect(
+          manager.tasks.map((task) => task.pauseReason),
+          everyElement(DownloadPauseReason.lifecycle),
+        );
+        final generation = manager.resumeGeneration(id);
+        final otherId = tasks.last.taskId;
+        final otherGeneration = manager.resumeGeneration(otherId);
+        expect(generation, isNotNull);
+        expect(otherGeneration, isNotNull);
+
+        switch (action) {
+          case 'pause':
+            await manager.pause(id, waitUntilPaused: true);
+          case 'cancel':
+            await manager.cancel(id);
+          case 'remove':
+            await manager.removeTask(id);
+        }
+        expect(manager.resumeGeneration(id), isNot(generation));
+        expect(manager.resumeGeneration(otherId), otherGeneration);
+        expect(cancelled, [target]);
+        expect(jobs.keys, [other]);
+        expect(network, isEmpty);
+
+        restoreFails = false;
+        await manager.resumeFromForeground();
+        await _until(
+          () =>
+              manager.tasks.singleWhere((t) => t.taskId != id).phase ==
+              DownloadPhase.waiting,
+        );
+        expect(jobs.keys, [other]);
+        expect(network, isEmpty);
+        if (action == 'remove') {
+          expect(manager.tasks, hasLength(1));
+        } else if (action == 'cancel') {
+          expect(
+            manager.tasks.singleWhere((t) => t.taskId == id).status,
+            DownloadTaskStatus.cancelled,
+          );
+        } else {
+          expect(
+            manager.tasks.singleWhere((t) => t.taskId == id).pauseReason,
+            DownloadPauseReason.user,
+          );
+          expect(await manager.resume(id), DownloadResumeResult.started);
+          await _until(() => jobs.length == 2);
+          expect(jobs.keys, contains(other));
+          expect(jobs.keys, isNot(contains(target)));
+        }
+      },
+    );
+  }
+
+  test('deleting a held job after failed restore cancels its plan', () async {
+    await manager.enqueueBatch([_selection(1)]);
+    await _until(() => manager.tasks.single.phase == DownloadPhase.waiting);
+    disk.free = 0;
+    await cache.refreshQuota();
+    final failed = manager.changes.firstWhere(
+      (tasks) => tasks.single.status == DownloadTaskStatus.failed,
+    );
+    deliver = true;
+    await failed.timeout(const Duration(seconds: 5));
+    final token = held.single;
+    await restartWithFailedRestore();
+    expect(manager.tasks.single.error, DownloadFailureReason.quotaExceeded);
+    await manager.removeTask(manager.tasks.single.taskId);
+    expect(cancelled, [token]);
+    expect(jobs, isEmpty);
+    expect(manager.tasks, isEmpty);
+  });
+
+  test(
+    'unconfirmed cancellation prevents a duplicate after failed restore',
+    () async {
+      await manager.enqueueBatch([_selection(1)]);
+      await _until(() => manager.tasks.single.phase == DownloadPhase.waiting);
+      await restartWithFailedRestore();
+      final id = manager.tasks.single.taskId;
+      cancelTaskFails = true;
+      await manager.pause(id);
+      expect(await manager.resume(id), DownloadResumeResult.unavailable);
+      expect(network, isEmpty);
+      expect(jobs, hasLength(1));
+
+      restoreFails = false;
+      cancelTaskFails = false;
+      await manager.resumeFromForeground();
+      expect(manager.tasks.single.pauseReason, DownloadPauseReason.user);
+      expect(jobs, isEmpty);
+      expect(network, isEmpty);
+    },
+  );
+
+  test(
+    'a later pause all overrides resume waiting for protected storage',
+    () async {
+      await manager.enqueueBatch([_selection(1)]);
+      await _until(() => manager.tasks.single.phase == DownloadPhase.waiting);
+      await restartWithFailedRestore();
+      restoreFails = false;
+      restoring = Completer<void>();
+      releaseRestore = Completer<void>();
+      final resume = manager.resume(manager.tasks.single.taskId);
+      late bool stoppedBeforeReply;
+      try {
+        await restoring!.future.timeout(const Duration(seconds: 3));
+        await manager.pauseAll();
+        stoppedBeforeReply = jobs.isEmpty;
+      } finally {
+        releaseRestore!.complete();
+      }
+      await resume;
+      expect(stoppedBeforeReply, isTrue);
+      expect(manager.tasks.single.pauseReason, DownloadPauseReason.user);
+      expect(manager.tasks.single.status, DownloadTaskStatus.paused);
+      expect(jobs, isEmpty);
+    },
+  );
+
+  test(
+    'a temporary import quota failure preserves staged media for an offline retry',
+    () async {
+      await manager.enqueueBatch([_selection(1)]);
+      await _until(() => manager.tasks.single.phase == DownloadPhase.waiting);
+      final token = jobs.keys.single;
+      disk.free = 0;
+      await cache.refreshQuota();
+      deliver = true;
+      await _until(
+        () => manager.tasks.single.status == DownloadTaskStatus.failed,
+      );
+      final task = manager.tasks.single;
+      expect(task.error, DownloadFailureReason.quotaExceeded);
+      expect(jobs.keys, [token]);
+      expect(held, [token]);
+      await manager.dispose();
+      manager = create(access: DownloadNetworkAccess.unavailable);
+      await manager.initialize();
+      expect(manager.tasks.single.error, DownloadFailureReason.quotaExceeded);
+      expect(jobs.keys, [token]);
+      disk.free = 20 << 30;
+      network.clear();
+      expect(await manager.retry(task.taskId), DownloadResumeResult.started);
+      await _until(
+        () => manager.tasks.single.status == DownloadTaskStatus.completed,
+      );
+      expect(network, isEmpty);
+      expect(cancelled, [token]);
+    },
+  );
+
+  test(
+    'playback filling the shared cache finishes an otherwise waiting native job',
+    () async {
+      await manager.enqueueBatch([_selection(1)]);
+      await _until(() => manager.tasks.single.phase == DownloadPhase.waiting);
+      final task = manager.tasks.single;
+      final entryKey = '${task.contentKeyHash}|${task.revisionKeyHash}';
+      final fetcher = ResourceFetcher(
+        client: manager.client,
+        sessionHeaders: {},
+        manager: cache,
+        store: cache.store,
+        entryKey: entryKey,
+        contentKeyHash: task.contentKeyHash,
+        revisionKeyHash: task.revisionKeyHash,
+      );
+      for (final item in jobs.values.single['resources'] as List) {
+        final result = await fetcher.fetch(
+          origin: Uri.parse(item['url']),
+          resourceId: item['id'],
+          ext: 'ts',
+        );
+        await result.body.drain<void>();
+      }
+      await manager.setNetworkAccess(DownloadNetworkAccess.unavailable);
+      await _until(
+        () =>
+            manager.tasks.single.status == DownloadTaskStatus.completed &&
+            jobs.isEmpty,
+      );
+      expect(manager.tasks.single.completedResourceCount, 2);
+      expect(await cache.findOffline(task.contentKeyHash!, ''), isNotNull);
+    },
+  );
+
   test('a stale native revision cannot complete an offline task', () async {
     await manager.enqueueBatch([_selection(1)]);
     await _until(() => manager.tasks.single.phase == DownloadPhase.waiting);
@@ -253,6 +548,29 @@ void main() {
       expect(cancelled.toSet(), hasLength(2));
       expect(manager.tasks, isEmpty);
       expect(jobs, isEmpty);
+    },
+  );
+
+  test(
+    'resuming during a rejected handoff waits for the pending lifecycle pause',
+    () async {
+      handoff = Completer<void>();
+      decline = true;
+      await manager.enqueueBatch([_selection(1)]);
+      await _until(() => jobs.isNotEmpty);
+      await manager.pauseForBackground();
+      final pausing = manager.changes.firstWhere(
+        (tasks) =>
+            tasks.single.pauseReason == DownloadPauseReason.lifecycle &&
+            tasks.single.status == DownloadTaskStatus.downloading,
+      );
+      handoff!.complete();
+      await pausing.timeout(const Duration(seconds: 3));
+      await manager.resumeFromForeground();
+      await _until(
+        () => manager.tasks.single.status == DownloadTaskStatus.completed,
+      );
+      expect(network.where((u) => u.path.endsWith('.ts')), hasLength(2));
     },
   );
 

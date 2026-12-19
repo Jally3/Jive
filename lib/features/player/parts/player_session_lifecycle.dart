@@ -489,10 +489,33 @@ mixin PlayerSessionLifecycle on PlayerStateBase {
     final previousSelection = _selection;
     final previousEpisode = episode;
     _setLoadingPhase(PlaybackLoadingPhase.expiredAddress, generation);
-    final fresh = await ref
-        .read(videoRepositoryProvider)
-        .resolvePlayback(source, _video.ref, forceRefresh: true);
+    final repository = ref.read(videoRepositoryProvider);
+    final candidate = _video;
+    final automatic = _recovery != null;
+    // Each source attempt has its own deadline within the recovery round.
+    // Cancelling it must also release a pending forced detail request.
+    final attempt = _sourceStart;
+    final fresh = attempt == null
+        ? await repository.resolvePlayback(
+            source,
+            candidate.ref,
+            forceRefresh: true,
+          )
+        : await resolvePlaybackCancellable(
+            repository,
+            source,
+            candidate.ref,
+            forceRefresh: true,
+            automatic: automatic,
+            abortTrigger: attempt.future.then((_) {}),
+          );
     if (!mounted || generation != setupGeneration) return true;
+    if (fresh.ref != candidate.ref ||
+        !sameRecoveryVideo(candidate, fresh) ||
+        (automatic && !sameRecoveryVideo(_activeVideo, fresh))) {
+      repository.discardConflictingDetail(source, candidate.ref, fresh);
+      throw const VideoDataException('无法确认刷新后仍是同一影片');
+    }
     final refreshed = refreshSelectionFor(
       freshVideo: fresh,
       priorEpisode: previousEpisode,
@@ -605,8 +628,14 @@ mixin PlayerSessionLifecycle on PlayerStateBase {
     }
     startupTrace?.finishStage(configure);
     final play = startupTrace?.startStage(PlaybackTraceStage.controllerPlay);
+    final playLifecycle = _lifecycleGeneration;
     if (_isAppForeground && _playbackDesired) {
-      await next.play();
+      _startingController = next;
+      try {
+        await next.play();
+      } finally {
+        if (identical(_startingController, next)) _startingController = null;
+      }
       startupTrace?.finishStage(play);
       if (!mounted || generation != setupGeneration) {
         await next.dispose();
@@ -618,9 +647,11 @@ mixin PlayerSessionLifecycle on PlayerStateBase {
     }
     _activeSession = session;
     controller = next;
-    // play 等待平台返回时可能已退到后台，生命周期回调当时还拿不到 next。
-    if (!_isAppForeground) {
+    // 平台回执会重新启动进度轮询。按回执时的可见性收尾，包括期间已离开又返回的情况。
+    if (!_isAppForeground || !_playbackDesired) {
       unawaited(next.pause().catchError((_) {}));
+    } else {
+      _resumeInterruptedPlay(next, playLifecycle);
     }
     _lastBuffering = next.value.isBuffering;
     _notePlaybackDuration(next.value.duration);
@@ -753,6 +784,9 @@ mixin PlayerSessionLifecycle on PlayerStateBase {
   _detachPlayback() {
     _finishPlaybackHealth();
     _invalidateSkipActions();
+    // 安装流程会按 setupGeneration 释放它，此处先停止已经发出的播放请求。
+    unawaited(_startingController?.pause().catchError((_) {}));
+    _startingController = null;
     saveTimer?.cancel();
     saveTimer = null;
     final current = controller;
@@ -797,6 +831,12 @@ mixin PlayerSessionLifecycle on PlayerStateBase {
     final current = controller;
     if (current == null || !mounted) return;
     final value = current.value;
+    if (!_isAppForeground && value.isPlaying) {
+      // AVKit 直接控制 AVPlayer，播放事件还可能晚于 exit。按当前播放资格
+      // 拦截，避免已经让出播放的会话重新出声。
+      unawaited(current.pause().catchError((_) {}));
+      return;
+    }
     if (_pendingVideo != null) {
       if (value.hasError) {
         if (!failed) {
@@ -967,18 +1007,19 @@ mixin PlayerSessionLifecycle on PlayerStateBase {
         await _setup(oldPosition);
         return;
       }
-      final source = ref
-          .read(vodSourceRegistryProvider)
-          .maybeWhen(
-            data: (r) => r.findById(_video.sourceId),
-            orElse: () => null,
-          );
+      final registry = ref.read(vodSourceRegistryProvider).value;
+      final source = registry?.findById(_video.sourceId);
       if (source == null) throw const VideoDataException('未知来源');
       if (!source.enabled) throw const VideoDataException('来源已关闭，请在来源管理中开启');
-      final fresh = await ref
-          .read(videoRepositoryProvider)
-          .resolvePlayback(source, _video.ref, forceRefresh: true);
+      final repository = ref.read(videoRepositoryProvider);
+      final original = _video;
+      final response = await repository.resolvePlayback(
+        source,
+        original.ref,
+        forceRefresh: true,
+      );
       if (!mounted || generation != setupGeneration) return;
+      final fresh = repository.checkedVideo(source, original, response);
       final refreshed = refreshSelectionFor(
         freshVideo: fresh,
         priorEpisode: previousEpisode,

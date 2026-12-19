@@ -2,6 +2,7 @@ import '../../data/playback/playback_compatibility.dart';
 import '../../data/download/download_task_manager.dart';
 import '../../domain/playback_selection.dart';
 import '../../domain/playback_source.dart';
+import '../../domain/search_identity.dart';
 import '../../domain/video.dart';
 
 /// Never resume a different source, line or episode by list position.
@@ -10,7 +11,8 @@ PlaybackSelection? selectionForCompatibilityResume(
   Video fresh,
 ) {
   if (fresh.sourceId != saved.sourceId ||
-      fresh.sourceVideoId != saved.sourceVideoId) {
+      fresh.sourceVideoId != saved.sourceVideoId ||
+      !matchesSavedVideoTitle(saved.title, fresh.title)) {
     return null;
   }
   final lineMatches = fresh.playbackLines
@@ -35,19 +37,25 @@ PlaybackSelection? selectionForCompatibilityResume(
       ? lineMatches.single
       : preferredPlaybackLine(fresh);
   final episodes = line?.episodes ?? fresh.episodes;
-  final matches = saved.stableEpisodeIdentity.isNotEmpty
-      ? episodes
-            .where((e) => e.identity == saved.stableEpisodeIdentity)
-            .toList()
-      : episodes
-            .where(
-              (e) => saved.episodeName.isNotEmpty
-                  ? e.name == saved.episodeName
-                  : e.id == saved.stableEpisodeId,
-            )
-            .toList();
-  if (matches.length != 1 || matches.single.url.isEmpty) return null;
-  final episode = matches.single;
+  final label = normalizeEpisodeLabel(saved.episodeName);
+  final identity = saved.stableEpisodeIdentity;
+  final episode = episodes.where((item) {
+    if (label.isNotEmpty) return normalizeEpisodeLabel(item.name) == label;
+    return identity.isNotEmpty
+        ? item.identity == identity
+        : item.id == saved.stableEpisodeId;
+  }).singleOrNull;
+  if (episode == null || episode.url.isEmpty) return null;
+  // Rebuild the part-specific identity used for cache and history lookup.
+  final selected = line == null
+      ? null
+      : selectionFor(fresh, episode, line: line);
+  if (identity.isNotEmpty &&
+      episode.identity != identity &&
+      selected?.episodeIdentity != identity) {
+    return null;
+  }
+  if (selected != null) return selected;
   return PlaybackSelection(
     sourceId: fresh.sourceId,
     sourceVideoId: fresh.sourceVideoId,
@@ -74,11 +82,15 @@ DownloadTask? downloadForCompatibilityResume(
             task.status == DownloadTaskStatus.completed &&
             task.sourceId == saved.sourceId &&
             task.sourceVideoId == saved.sourceVideoId &&
+            matchesSavedVideoTitle(saved.title, task.title) &&
+            (saved.episodeName.isEmpty ||
+                normalizeEpisodeLabel(task.episodeName) ==
+                    normalizeEpisodeLabel(saved.episodeName)) &&
             (saved.stableLineIdentity.isEmpty ||
                 task.playbackLineIdentity == saved.stableLineIdentity) &&
-            (saved.stableEpisodeIdentity.isNotEmpty
-                ? task.episodeIdentity == saved.stableEpisodeIdentity
-                : task.episodeName == saved.episodeName),
+            (saved.stableEpisodeIdentity.isEmpty
+                ? saved.episodeName.isNotEmpty
+                : task.episodeIdentity == saved.stableEpisodeIdentity),
       )
       .toList();
   return matches.length == 1 ? matches.single : null;

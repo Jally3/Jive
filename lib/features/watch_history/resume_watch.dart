@@ -97,10 +97,10 @@ Future<void> resumeWatchRecord({
         );
     if (source == null) throw const VideoDataException('未知来源');
     if (!source.enabled) throw const VideoDataException('来源已关闭，请在来源管理中开启');
-    final detail = await ref
-        .read(videoRepositoryProvider)
-        .resolvePlayback(source, record.video.ref);
+    final repository = ref.read(videoRepositoryProvider);
+    final response = await repository.resolvePlayback(source, record.video.ref);
     if (!context.mounted || !loader.isCurrent) return;
+    final detail = repository.checkedVideo(source, record.video, response);
     final line = record.playbackLineIdentity.isEmpty
         ? preferredPlaybackLine(detail)
         : detail.playbackLines
@@ -161,8 +161,7 @@ DownloadTask? _downloadForRecord(List<DownloadTask> tasks, WatchRecord record) {
       .where(
         (task) =>
             task.status == DownloadTaskStatus.completed &&
-            task.sourceId == record.video.sourceId &&
-            task.sourceVideoId == record.video.sourceVideoId &&
+            task.matchesVideo(record.video) &&
             (record.playbackLineIdentity.isEmpty ||
                 task.playbackLineIdentity == record.playbackLineIdentity),
       )

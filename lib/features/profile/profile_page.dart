@@ -146,9 +146,7 @@ class _QuickActions extends ConsumerWidget {
         leading: _DownloadStatusIcon(tasks: tasks.value ?? const []),
         title: '离线下载',
         subtitle: tasks.maybeWhen(data: _downloadSubtitle, orElse: () => '加载中'),
-        onTap: () => Navigator.of(
-          context,
-        ).push(MaterialPageRoute(builder: (_) => DownloadManagementPage())),
+        onTap: () => Navigator.of(context).push(DownloadManagementPage.route()),
       ),
       _QuickActionCard(
         icon: Icons.source_outlined,

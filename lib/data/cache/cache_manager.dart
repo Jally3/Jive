@@ -3,6 +3,10 @@ import 'dart:io';
 import 'cache_index.dart';
 import 'single_flight.dart';
 
+class CacheIdentityConflict implements Exception {
+  const CacheIdentityConflict();
+}
+
 abstract interface class DiskSpaceProvider {
   Future<int?> totalCapacityBytes();
 
@@ -216,29 +220,35 @@ class CacheManager {
         records.remove(id);
         continue;
       }
-      final file = record.complete
-          ? store.resourceFile(
+      // 续传记录可能没有扩展名。旧版对账将损坏的正式文件降为 partial
+      // 时保留了正式扩展名，不能把它当成续传文件。
+      final isPart = _isResumablePart(record);
+      final file = isPart
+          ? store.partialFile(entry.contentKeyHash, entry.revisionKeyHash, id)
+          : store.resourceFile(
               entry.contentKeyHash,
               entry.revisionKeyHash,
               id,
               record.ext,
-            )
-          : store.partialFile(entry.contentKeyHash, entry.revisionKeyHash, id);
+            );
       if (!await file.exists()) {
         records.remove(id);
         continue;
       }
       final length = await file.length();
-      if (record.complete) {
-        if (record.ext == 'key' && length != 16) {
+      if (isPart) {
+        partialBytes += length;
+      } else if (record.complete &&
+          length == record.size &&
+          (record.ext != 'key' || length == 16)) {
+        completeBytes += length;
+        committed++;
+      } else {
+        try {
+          await file.delete();
           records.remove(id);
-          try {
-            await file.delete();
-          } catch (_) {}
-        } else if (length == record.size) {
-          completeBytes += length;
-          committed++;
-        } else {
+        } on FileSystemException {
+          // 保留损坏标记和实际占用，下次对账重试删除，避免反向清扫补回。
           records[id] = CacheResourceRecord(
             resourceType: record.resourceType,
             status: CacheResourceStatus.partial,
@@ -247,8 +257,6 @@ class CacheManager {
           );
           partialBytes += length;
         }
-      } else {
-        partialBytes += length;
       }
     }
     final expected = entry.expectedResourceCount;
@@ -277,11 +285,16 @@ class CacheManager {
       offlinePlayable: offline,
       status: offline
           ? CacheEntryStatus.complete
-          : (committed > 0 ? CacheEntryStatus.partial : entry.status),
+          : (committed > 0 || entry.status == CacheEntryStatus.complete
+                ? CacheEntryStatus.partial
+                : entry.status),
       updatedAtMs: _now(),
     );
     await _persistState(entryKey);
   }
+
+  bool _isResumablePart(CacheResourceRecord? record) =>
+      record != null && !record.complete && !isValidResourceExt(record.ext);
 
   void _recomputeUsed() {
     var used = 0;
@@ -345,8 +358,8 @@ class CacheManager {
           continue;
         }
         final record = records[resourceId];
-        if (record != null && record.complete) {
-          // 记录完好的正式文件保留；同 ID 不同扩展名的是残留，删除。
+        if (record != null) {
+          // 仅无记录的正式文件可补建。已知损坏的文件和合法续传均不能升级。
           if (record.ext == ext) continue;
           try {
             await entity.delete();
@@ -385,8 +398,7 @@ class CacheManager {
         if (!name.endsWith('.part')) continue;
         final resourceId = name.substring(0, name.length - '.part'.length);
         final record = records[resourceId];
-        // 无记录（写入中途杀进程）或已有 complete 记录的 .part 均为残留。
-        if (record == null || record.complete) {
+        if (!_isResumablePart(record)) {
           try {
             await entity.delete();
           } catch (_) {}
@@ -435,6 +447,10 @@ class CacheManager {
   ) => _lock.synchronize(() async {
     final nowMs = _now();
     final existing = _entries[candidate.key];
+    if (existing != null &&
+        !existing.matchesLabels(candidate.title, candidate.episodeName)) {
+      throw const CacheIdentityConflict();
+    }
     final base =
         existing ??
         candidate.copyWith(
@@ -720,12 +736,15 @@ class CacheManager {
 
   Future<CacheEntry?> findOffline(
     String contentKeyHash,
-    String manifestBaseUrl,
-  ) => _lock.synchronize(() async {
+    String manifestBaseUrl, {
+    String title = '',
+    String episodeName = '',
+  }) => _lock.synchronize(() async {
     CacheEntry? best;
     for (final entry in _entries.values) {
       if (entry.contentKeyHash != contentKeyHash) continue;
       if (!entry.offlinePlayable) continue;
+      if (!entry.matchesLabels(title, episodeName)) continue;
       if (manifestBaseUrl.isNotEmpty &&
           entry.manifestBaseUrl != manifestBaseUrl) {
         continue;
@@ -783,23 +802,28 @@ class CacheManager {
   Future<DeleteResult> retireDownloadRevisions(
     String contentKeyHash, {
     required Set<String> retainedEntryKeys,
+    String title = '',
+    String episodeName = '',
     String? deletingEntryKey,
   }) => _lock.synchronize(() async {
-    if (deletingEntryKey != null &&
-        !retainedEntryKeys.contains(deletingEntryKey) &&
-        (_refs[deletingEntryKey] ?? 0) > 0) {
-      return DeleteResult.blocked;
-    }
+    // A stale task can point at another season's exact revision. Its reader
+    // must neither block removal of the stale task nor lose the file later.
     final obsolete = _entries.values
         .where(
           (entry) =>
               entry.contentKeyHash == contentKeyHash &&
               !retainedEntryKeys.contains(entry.key) &&
+              entry.matchesLabels(title, episodeName) &&
               (_isDownloadProtected(entry) ||
                   _retiredDownloadKeys.contains(entry.key) ||
                   entry.key == deletingEntryKey),
         )
         .toList();
+    if (deletingEntryKey != null &&
+        (_refs[deletingEntryKey] ?? 0) > 0 &&
+        obsolete.any((entry) => entry.key == deletingEntryKey)) {
+      return DeleteResult.blocked;
+    }
     for (final entry in obsolete) {
       if ((_refs[entry.key] ?? 0) > 0) {
         final retired = entry.copyWith(

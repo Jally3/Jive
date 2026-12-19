@@ -34,6 +34,9 @@ import 'theme.dart';
 import 'widgets/floating_nav_bar.dart';
 
 final _navigatorKeyProvider = Provider((_) => GlobalKey<NavigatorState>());
+final iosDownloadPresentationEnabledProvider = Provider(
+  (_) => IosDownload.enabled,
+);
 
 class JiveApp extends ConsumerWidget {
   const JiveApp({super.key});
@@ -60,8 +63,9 @@ class JiveApp extends ConsumerWidget {
         ),
         home: const _StartupGate(),
         routes: {
-          if (IosDownload.enabled)
-            '/downloads': (_) => const DownloadManagementPage(),
+          if (ref.watch(iosDownloadPresentationEnabledProvider))
+            DownloadManagementPage.routeName: (_) =>
+                const DownloadManagementPage(),
         },
       ),
     );
@@ -120,11 +124,8 @@ class _StartupGateState extends ConsumerState<_StartupGate> {
             ref.invalidate(vodSourceRegistryProvider);
           },
           secondaryLabel: '查看离线下载',
-          secondaryAction: () => Navigator.of(context).push(
-            MaterialPageRoute<void>(
-              builder: (_) => const DownloadManagementPage(),
-            ),
-          ),
+          secondaryAction: () =>
+              Navigator.of(context).push(DownloadManagementPage.route()),
         ),
       ),
       data: (_) => (skipHold || _holdElapsed)
@@ -146,10 +147,9 @@ class _DownloadLifecycleState extends ConsumerState<_DownloadLifecycle>
     with WidgetsBindingObserver {
   AndroidDownload? _android;
   IosDownloadPresentation? _ios;
-  bool _openingDownloads = false;
 
   void _openDownloads() {
-    if (!mounted || _openingDownloads) return;
+    if (!mounted) return;
     final navigator = ref.read(_navigatorKeyProvider).currentState;
     if (navigator == null) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -159,14 +159,15 @@ class _DownloadLifecycleState extends ConsumerState<_DownloadLifecycle>
       });
       return;
     }
-    _openingDownloads = true;
-    navigator
-        .push(
-          MaterialPageRoute<void>(
-            builder: (_) => const DownloadManagementPage(),
-          ),
-        )
-        .whenComplete(() => _openingDownloads = false);
+    // didPush 同步更新栈顶，连续通知不会重复入栈。原下载页被播放器覆盖时，
+    // 保留播放页及其画中画会话，返回时仍能继续观看。
+    final observer = ref.read(screenAwakeRouteObserverProvider);
+    if (observer is AppPageObserver &&
+        observer.currentPage?.settings.name ==
+            DownloadManagementPage.routeName) {
+      return;
+    }
+    navigator.push(DownloadManagementPage.route());
   }
 
   @override
@@ -188,7 +189,7 @@ class _DownloadLifecycleState extends ConsumerState<_DownloadLifecycle>
         final manager = next.value;
         if (manager != null) _android!.attach(manager);
       }, fireImmediately: true);
-    } else if (IosDownload.enabled) {
+    } else if (ref.read(iosDownloadPresentationEnabledProvider)) {
       _ios = IosDownloadPresentation(onOpen: _openDownloads);
       ref.listenManual(downloadManagerProvider, (_, next) {
         final manager = next.value;

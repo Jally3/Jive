@@ -8,6 +8,10 @@ class _PlayerRoute extends MaterialPageRoute<PlayerExitResult> {
   final released = ValueNotifier(false);
 
   @override
+  Duration get reverseTransitionDuration =>
+      released.value ? Duration.zero : super.reverseTransitionDuration;
+
+  @override
   Widget buildContent(BuildContext context) => ValueListenableBuilder(
     valueListenable: released,
     builder: (_, detached, _) => detached ? const SizedBox.shrink() : player,
@@ -26,6 +30,23 @@ enum _WindowMode { mini, system }
 
 mixin PlayerWindows on PlayerControlsState, PlayerScreenGestures {
   static const _pipChannel = MethodChannel('jive/picture_in_picture');
+  static PlayerWindows? _pipOwner;
+  static bool _enteringPip = false;
+
+  // 新点播和返回已有播放页都要先交接。系统画中画仍由原会话处理 exit，
+  // 不能在此 stop 或移除通道回调。
+  static void _prepareForPlayer(NavigatorState navigator) {
+    _floatingPlayers[navigator]?._closeMini();
+    final pip = _pipOwner;
+    if (pip == null || pip._pipSuspended) return;
+    pip._pipSuspended = true;
+    pip._applyPlaybackLifecycle(AppLifecycleState.paused);
+    pip._syncPipAction();
+  }
+
+  @override
+  bool get _systemPip => identical(_pipOwner, this);
+
   final _surfaceKey = GlobalKey();
   OverlayEntry? _miniEntry;
   NavigatorState? _miniNavigator;
@@ -92,6 +113,7 @@ mixin PlayerWindows on PlayerControlsState, PlayerScreenGestures {
       return;
     }
     final navigator = Navigator.of(context);
+    _floatingPlayers[navigator]?._closeMini();
     unawaited(_save().catchError((_) {}));
     unawaited(_resetScreenBrightness());
     final content = route.player;
@@ -103,8 +125,8 @@ mixin PlayerWindows on PlayerControlsState, PlayerScreenGestures {
     // 弹出菜单的退场动画可能让旧路由多保留几帧，先明确移走它的子树。
     route.released.value = true;
     navigator.overlay!.insert(entry);
-    navigator.removeRoute(
-      route,
+    // pop 保留底页的 didPopNext 通知，已交接的路由无需退场动画。
+    navigator.pop<PlayerExitResult>(
       PlayerExitResult(video: _activeVideo, episode: episode),
     );
     _showControls();
@@ -126,7 +148,8 @@ mixin PlayerWindows on PlayerControlsState, PlayerScreenGestures {
   void _closeMini() {
     if (_miniEntry == null) return;
     _playbackDesired = false;
-    unawaited(controller?.pause().catchError((_) {}));
+    final current = controller ?? _startingController;
+    unawaited(current?.pause().catchError((_) {}));
     _removeMini(); // 本帧结束后由 PlayerPage.dispose 保存进度并释放资源。
   }
 
@@ -212,16 +235,38 @@ mixin PlayerWindows on PlayerControlsState, PlayerScreenGestures {
     ),
   );
 
+  void _claimPip() {
+    assert(_pipOwner == null);
+    setState(() => _pipOwner = this);
+    _pipChannel.setMethodCallHandler(_onPipEvent);
+    controlsTimer?.cancel();
+    unawaited(_save().catchError((_) {}));
+  }
+
+  void _releasePip() {
+    if (!_systemPip) return;
+    _pipChannel.setMethodCallHandler(null);
+    _pipOwner = null;
+    _pipSuspended = false;
+  }
+
   Future<void> _startPip() async {
     final current = controller!;
     final box = _surfaceKey.currentContext?.findRenderObject() as RenderBox?;
     if (box == null || !box.hasSize) return;
     final origin = box.localToGlobal(Offset.zero);
     final rect = origin & box.size;
-    _pipChannel.setMethodCallHandler(_onPipEvent);
-    setState(() => _systemPip = true);
-    controlsTimer?.cancel();
-    unawaited(_save().catchError((_) {}));
+    final occupied = _pipOwner != null;
+    if (_enteringPip ||
+        (occupied && defaultTargetPlatform != TargetPlatform.iOS)) {
+      _showControls();
+      showAppToast(context, '已有播放器正在使用系统画中画');
+      return;
+    }
+    // iOS 由 AVKit 桥接层裁决重复申请。已有会话时不改动它的回调、界面或播放权限。
+    // 通道空闲时先接管，避免 enter 返回前收到失焦或退出事件。
+    if (!occupied) _claimPip();
+    _enteringPip = true;
     bool entered = false;
     var message = '暂时无法开启系统画中画，请检查设备支持和系统权限';
     try {
@@ -229,7 +274,7 @@ mixin PlayerWindows on PlayerControlsState, PlayerScreenGestures {
           await _pipChannel
               .invokeMethod<bool>('enter', {
                 'ratio': current.value.aspectRatio,
-                'playing': current.value.isPlaying,
+                'playing': _pipPlaying,
                 'x': rect.left,
                 'y': rect.top,
                 'width': rect.width,
@@ -243,8 +288,20 @@ mixin PlayerWindows on PlayerControlsState, PlayerScreenGestures {
       message = '设备不支持系统画中画，可选择应用内小窗';
     } on TimeoutException {
       unawaited(_stopPip());
+    } finally {
+      _enteringPip = false;
     }
-    if (!mounted || !_systemPip || entered) return;
+    if (!mounted) return;
+    if (occupied) {
+      if (entered && _pipOwner == null) {
+        _claimPip();
+      } else {
+        _showControls();
+        showAppToast(context, '已有播放器正在使用系统画中画');
+      }
+      return;
+    }
+    if (!_systemPip || entered) return;
     _finishPip();
     showAppToast(context, message);
   }
@@ -260,7 +317,7 @@ mixin PlayerWindows on PlayerControlsState, PlayerScreenGestures {
         if (call.arguments is bool) _playbackDesired = call.arguments as bool;
         _finishPip();
       case 'toggle':
-        if (failed || initializing) return;
+        if (_pipSuspended || failed || initializing) return;
         await _togglePlayback();
         if (mounted) _syncPipAction();
     }
@@ -297,22 +354,21 @@ mixin PlayerWindows on PlayerControlsState, PlayerScreenGestures {
   void _syncPipAction() {
     if (!_systemPip || defaultTargetPlatform != TargetPlatform.android) return;
     unawaited(
-      _pipChannel
-          .invokeMethod<void>(
-            'playing',
-            _playbackDesired &&
-                !failed &&
-                controller?.value.isCompleted != true,
-          )
-          .catchError((_) {}),
+      _pipChannel.invokeMethod<void>('playing', _pipPlaying).catchError((_) {}),
     );
   }
 
   void _finishPip() {
-    _pipChannel.setMethodCallHandler(null);
-    setState(() => _systemPip = false);
-    final lifecycle = _appLifecycle ?? WidgetsBinding.instance.lifecycleState;
-    if (lifecycle != null && lifecycle != AppLifecycleState.resumed) {
+    if (!_systemPip) return;
+    setState(_releasePip);
+    if (_pageVisible) _prepareForPlayer(Navigator.of(context));
+    final lifecycle =
+        _appLifecycle ??
+        WidgetsBinding.instance.lifecycleState ??
+        AppLifecycleState.resumed;
+    if (!_pageVisible ||
+        !_isAppForeground ||
+        lifecycle != AppLifecycleState.resumed) {
       _applyPlaybackLifecycle(lifecycle);
     } else if (_playbackDesired &&
         defaultTargetPlatform == TargetPlatform.iOS) {
@@ -330,6 +386,7 @@ mixin PlayerWindows on PlayerControlsState, PlayerScreenGestures {
   }
 
   Future<void> _stopPip() async {
+    if (!_systemPip) return;
     try {
       await _pipChannel.invokeMethod<void>('stop');
     } catch (_) {}
@@ -337,8 +394,8 @@ mixin PlayerWindows on PlayerControlsState, PlayerScreenGestures {
 
   void _disposeWindows() {
     if (_systemPip) {
-      _pipChannel.setMethodCallHandler(null);
       unawaited(_stopPip());
+      _releasePip();
     }
     final navigator = _miniNavigator;
     if (navigator != null && _floatingPlayers[navigator] == this) {

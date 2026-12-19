@@ -14,6 +14,7 @@ import '../../data/offline_progress_repository.dart';
 import '../../data/history_repository.dart';
 import '../../domain/video.dart';
 import '../../domain/playback_selection.dart';
+import '../../domain/search_identity.dart';
 import '../../shared/app_toast.dart';
 import '../../shared/format_utils.dart';
 import '../../shared/screen_awake_controller.dart';
@@ -24,8 +25,21 @@ import 'widgets/download_task_card.dart';
 
 enum _DownloadFilter { all, active, completed, failed }
 
+typedef _DownloadGroupKey = ({
+  String sourceId,
+  String sourceVideoId,
+  String seasonTitle,
+});
+
 class DownloadManagementPage extends ConsumerStatefulWidget {
   const DownloadManagementPage({super.key});
+
+  static const routeName = '/downloads';
+
+  static MaterialPageRoute<void> route() => MaterialPageRoute<void>(
+    settings: const RouteSettings(name: routeName),
+    builder: (_) => const DownloadManagementPage(),
+  );
 
   @override
   ConsumerState<DownloadManagementPage> createState() =>
@@ -43,8 +57,8 @@ class _DownloadManagementPageState extends ConsumerState<DownloadManagementPage>
   bool _initialFilterScheduled = false;
   final Set<String> busyTaskIds = {};
   final Set<String> selectedTaskIds = {};
-  final Set<VideoRef> expandedGroups = {};
-  final Set<VideoRef> manuallyCollapsedGroups = {};
+  final Set<_DownloadGroupKey> expandedGroups = {};
+  final Set<_DownloadGroupKey> manuallyCollapsedGroups = {};
   bool batchBusy = false;
   bool editing = false;
 
@@ -252,11 +266,7 @@ class _DownloadManagementPageState extends ConsumerState<DownloadManagementPage>
     final tasks = _selectedTasks();
     if (tasks.isEmpty) return false;
     return switch (action) {
-      'pause' => tasks.any(
-        (task) =>
-            task.status == DownloadTaskStatus.downloading ||
-            task.status == DownloadTaskStatus.queued,
-      ),
+      'pause' => tasks.any((task) => task.canPause),
       'resume' => tasks.any(
         (task) =>
             task.status == DownloadTaskStatus.paused ||
@@ -300,13 +310,21 @@ class _DownloadManagementPageState extends ConsumerState<DownloadManagementPage>
     );
   }
 
-  Map<VideoRef, List<DownloadTask>> _groupTasks(List<DownloadTask> tasks) {
-    final groups = <VideoRef, List<DownloadTask>>{};
-    final createdAtByGroup = <VideoRef, int>{};
+  Map<_DownloadGroupKey, List<DownloadTask>> _groupTasks(
+    List<DownloadTask> tasks,
+  ) {
+    final groups = <_DownloadGroupKey, List<DownloadTask>>{};
+    final createdAtByGroup = <_DownloadGroupKey, int>{};
+    final seasonTitles = <String, String>{};
     for (final task in tasks) {
-      final key = VideoRef(
+      // 普通改名仍按来源和影片 ID 归组。明确标季时，展开和批量删除都只作用于该季。
+      final key = (
         sourceId: task.sourceId,
         sourceVideoId: task.sourceVideoId,
+        seasonTitle: seasonTitles.putIfAbsent(
+          task.title,
+          () => seasonTitleKey(task.title) ?? '',
+        ),
       );
       groups.putIfAbsent(key, () => []).add(task);
       createdAtByGroup.update(
@@ -334,7 +352,9 @@ class _DownloadManagementPageState extends ConsumerState<DownloadManagementPage>
         if (byCreated != 0) return byCreated;
         final bySource = a.sourceId.compareTo(b.sourceId);
         if (bySource != 0) return bySource;
-        return a.sourceVideoId.compareTo(b.sourceVideoId);
+        final byVideo = a.sourceVideoId.compareTo(b.sourceVideoId);
+        if (byVideo != 0) return byVideo;
+        return a.seasonTitle.compareTo(b.seasonTitle);
       });
     return {for (final key in orderedKeys) key: groups[key]!};
   }
@@ -355,7 +375,7 @@ class _DownloadManagementPageState extends ConsumerState<DownloadManagementPage>
 
   Widget _videoGroup(
     BuildContext context,
-    VideoRef groupKey,
+    _DownloadGroupKey groupKey,
     List<DownloadTask> tasks, {
     required String title,
   }) {
@@ -489,39 +509,30 @@ class _DownloadManagementPageState extends ConsumerState<DownloadManagementPage>
     setState(() => batchBusy = true);
     try {
       final manager = await _manager(ref);
-      final tasks = ref
-          .read(downloadTasksProvider)
-          .maybeWhen(
-            data: (value) => value
-                .where((task) => selectedTaskIds.contains(task.taskId))
-                .toList(),
-            orElse: () => <DownloadTask>[],
-          );
-      for (final task in tasks) {
-        switch (action) {
-          case 'pause':
-            if (task.status == DownloadTaskStatus.downloading ||
-                task.status == DownloadTaskStatus.queued) {
-              await manager.pause(task.taskId);
-            }
-          case 'resume':
-            break;
-          case 'delete':
+      final tasks = _selectedTasks();
+      switch (action) {
+        case 'pause':
+          await Future.wait([
+            for (final task in tasks)
+              if (task.canPause)
+                manager.pause(task.taskId, waitUntilPaused: true),
+          ]);
+        case 'delete':
+          for (final task in tasks) {
             await manager.removeTask(task.taskId);
             await ref.read(offlineProgressRepositoryProvider).removeTask(task);
-        }
-      }
-      if (action == 'resume') {
-        await _resumeTasksWithPolicy(
-          manager,
-          tasks
-              .where(
-                (task) =>
-                    task.status == DownloadTaskStatus.paused ||
-                    task.status == DownloadTaskStatus.failed,
-              )
-              .toList(),
-        );
+          }
+        case 'resume':
+          await _resumeTasksWithPolicy(
+            manager,
+            tasks
+                .where(
+                  (task) =>
+                      task.status == DownloadTaskStatus.paused ||
+                      task.status == DownloadTaskStatus.failed,
+                )
+                .toList(),
+          );
       }
       if (mounted) {
         showAppToast(context, '批量操作已完成');
@@ -674,10 +685,24 @@ class _DownloadManagementPageState extends ConsumerState<DownloadManagementPage>
     DownloadTaskManager manager,
     List<DownloadTask> tasks,
   ) async {
+    // An earlier episode can wait for iOS restoration or cellular consent.
+    // Apply a newer pause even to episodes that haven't reached resume yet.
+    final generations = {
+      for (final task in tasks)
+        task.taskId: manager.resumeGeneration(task.taskId),
+    };
+    bool superseded(DownloadTask task) {
+      final generation = generations[task.taskId];
+      return generation == null ||
+          generation != manager.resumeGeneration(task.taskId);
+    }
+
     final blocked = <DownloadTask>[];
     var unavailable = false;
     for (final task in tasks) {
+      if (superseded(task)) continue;
       final result = await manager.resume(task.taskId);
+      if (superseded(task)) continue;
       switch (result) {
         case DownloadResumeResult.started:
           break;
@@ -690,6 +715,7 @@ class _DownloadManagementPageState extends ConsumerState<DownloadManagementPage>
     if (unavailable && mounted) {
       showAppToast(context, '当前无网络，连接后将自动继续');
     }
+    blocked.removeWhere(superseded);
     if (blocked.isEmpty || !mounted) return;
 
     final allowAlways = await _confirmCellularResume(blocked);
@@ -698,6 +724,7 @@ class _DownloadManagementPageState extends ConsumerState<DownloadManagementPage>
       await ref.read(allowCellularDownloadsProvider.notifier).setAllowed(true);
     }
     for (final task in blocked) {
+      if (superseded(task)) continue;
       await manager.resume(task.taskId, allowCellularOnce: true);
     }
   }
@@ -790,6 +817,7 @@ class _DownloadManagementPageState extends ConsumerState<DownloadManagementPage>
                   item.status == DownloadTaskStatus.completed &&
                   item.sourceId == task.sourceId &&
                   item.sourceVideoId == task.sourceVideoId &&
+                  matchesSavedVideoTitle(task.title, item.title) &&
                   item.playbackLineIdentity == task.playbackLineIdentity,
             )
             .toList()
@@ -799,43 +827,22 @@ class _DownloadManagementPageState extends ConsumerState<DownloadManagementPage>
             return a.createdAtMs.compareTo(b.createdAtMs);
           });
     final restored = await Future.wait(tasks.map(manager.selectionForTask));
-    final selectionsByIdentity = <String, PlaybackSelection>{};
-    for (final item in restored.whereType<PlaybackSelection>()) {
-      if (item.hasStableIdentity) {
-        selectionsByIdentity.putIfAbsent(item.episodeIdentity, () => item);
-      }
-    }
-    final selections = selectionsByIdentity.values.toList();
-    final selection = selections
-        .where((item) => item.episodeIdentity == task.episodeIdentity)
-        .firstOrNull;
     if (!context.mounted) return;
-    if (selection == null || !selection.hasStableIdentity) {
-      showAppToast(context, '无法恢复该下载的播放信息，请重新下载');
-      return;
-    }
-    final episode = selection.episode;
-    final episodes = selections.map((item) => item.episode).toList();
     final progress = ref.read(offlineProgressProvider).value ?? const {};
     final latestHistory = ref.read(watchHistoryProvider).value ?? const [];
     final resumePositions = <String, Duration>{};
-    for (final item in selections) {
-      final record =
-          progress[offlineProgressKey(
-            sourceId: item.sourceId,
-            sourceVideoId: item.sourceVideoId,
-            playbackLineIdentity: item.playbackLineIdentity,
-            episodeIdentity: item.episodeIdentity,
-          )];
-      final history = latestHistory
-          .where(
-            (entry) =>
-                entry.video.sourceId == item.sourceId &&
-                entry.video.sourceVideoId == item.sourceVideoId &&
-                entry.playbackLineIdentity == item.playbackLineIdentity &&
-                entry.episodeIdentity == item.episodeIdentity,
-          )
-          .firstOrNull;
+    final selectionsByIdentity = <String, PlaybackSelection>{};
+    for (final (index, item) in tasks.indexed) {
+      final selection = restored[index];
+      if (selection == null ||
+          !selection.hasStableIdentity ||
+          !item.matchesSelection(selection) ||
+          selectionsByIdentity.containsKey(item.episodeIdentity)) {
+        continue;
+      }
+      selectionsByIdentity[item.episodeIdentity] = selection;
+      final record = offlineProgressForTask(progress, item);
+      final history = latestHistory.where(item.matchesWatchRecord).firstOrNull;
       final completed = record?.completed ?? history?.completed ?? false;
       final positionMs = record?.positionMs ?? history?.positionMs;
       if (positionMs != null && !completed) {
@@ -844,6 +851,15 @@ class _DownloadManagementPageState extends ConsumerState<DownloadManagementPage>
         );
       }
     }
+    final selection = selectionsByIdentity[task.episodeIdentity];
+    if (selection == null || !task.matchesSelection(selection)) {
+      showAppToast(context, '无法恢复该下载的播放信息，请重新下载');
+      return;
+    }
+    final episode = selection.episode;
+    final episodes = selectionsByIdentity.values
+        .map((item) => item.episode)
+        .toList();
     final video = Video(
       id: task.sourceVideoId,
       title: task.title,
@@ -865,9 +881,7 @@ class _DownloadManagementPageState extends ConsumerState<DownloadManagementPage>
       selection: selection,
       resumePosition:
           resumePositions[selection.episodeIdentity] ?? Duration.zero,
-      episodeSelections: {
-        for (final item in selections) item.episodeIdentity: item,
-      },
+      episodeSelections: selectionsByIdentity,
       episodeResumePositions: resumePositions,
       offlineOnly: true,
     ).open(context);

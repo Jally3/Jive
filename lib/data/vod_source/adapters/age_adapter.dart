@@ -8,7 +8,7 @@ import '../vod_source_adapter.dart';
 
 class AgeAdapter
     implements
-        VodSourceAdapter,
+        CancellablePlaybackAdapter,
         VideoFeedSourceAdapter,
         CancellableVodSourceAdapter {
   AgeAdapter(this.client);
@@ -119,14 +119,32 @@ class AgeAdapter
   }
 
   @override
-  Future<Video> fetchDetail(VodSource source, VideoRef ref) async {
-    final payload = await _getJson(source, '/v2/detail/${ref.sourceVideoId}');
+  Future<Video> fetchDetail(
+    VodSource source,
+    VideoRef ref, {
+    Future<void>? abortTrigger,
+  }) async {
+    final payload = await _getJson(
+      source,
+      '/v2/detail/${ref.sourceVideoId}',
+      null,
+      abortTrigger,
+    );
     return _videoFromDetail(source, payload, includePlayback: false);
   }
 
   @override
-  Future<Video> resolvePlayback(VodSource source, VideoRef ref) async {
-    final payload = await _getJson(source, '/v2/detail/${ref.sourceVideoId}');
+  Future<Video> resolvePlayback(
+    VodSource source,
+    VideoRef ref, {
+    Future<void>? abortTrigger,
+  }) async {
+    final payload = await _getJson(
+      source,
+      '/v2/detail/${ref.sourceVideoId}',
+      null,
+      abortTrigger,
+    );
     final video = _videoFromDetail(source, payload, includePlayback: true);
     if (video.episodes.isEmpty) {
       throw const VideoDataException('该视频暂时没有可用播放地址');
@@ -408,13 +426,12 @@ class AgeAdapter
         path: path,
         queryParameters: query,
       );
-      final response = abortTrigger == null
-          ? await client.get(uri).timeout(const Duration(seconds: 12))
-          : await http.Response.fromStream(
-              await client.send(
-                http.AbortableRequest('GET', uri, abortTrigger: abortTrigger),
-              ),
-            ).timeout(const Duration(seconds: 12));
+      final response = await getVodResponse(
+        client,
+        uri,
+        timeout: const Duration(seconds: 12),
+        abortTrigger: abortTrigger,
+      );
       if (response.statusCode != 200) {
         throw VideoDataException.http(response);
       }
