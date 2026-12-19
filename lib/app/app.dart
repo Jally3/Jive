@@ -12,6 +12,7 @@ import '../shared/screen_awake_controller.dart';
 import '../data/download/download_providers.dart';
 import '../data/download/android_download.dart';
 import '../data/download/ios_download.dart';
+import '../data/download/ios_download_presentation.dart';
 import '../data/library_repository.dart';
 import '../data/theme_mode_preferences.dart';
 import '../data/update/app_update_service.dart';
@@ -58,6 +59,10 @@ class JiveApp extends ConsumerWidget {
           child: child ?? const SizedBox.shrink(),
         ),
         home: const _StartupGate(),
+        routes: {
+          if (IosDownload.enabled)
+            '/downloads': (_) => const DownloadManagementPage(),
+        },
       ),
     );
   }
@@ -140,12 +145,20 @@ class _DownloadLifecycle extends ConsumerStatefulWidget {
 class _DownloadLifecycleState extends ConsumerState<_DownloadLifecycle>
     with WidgetsBindingObserver {
   AndroidDownload? _android;
+  IosDownloadPresentation? _ios;
   bool _openingDownloads = false;
 
   void _openDownloads() {
     if (!mounted || _openingDownloads) return;
     final navigator = ref.read(_navigatorKeyProvider).currentState;
-    if (navigator == null) return;
+    if (navigator == null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && ref.read(_navigatorKeyProvider).currentState != null) {
+          _openDownloads();
+        }
+      });
+      return;
+    }
     _openingDownloads = true;
     navigator
         .push(
@@ -176,7 +189,10 @@ class _DownloadLifecycleState extends ConsumerState<_DownloadLifecycle>
         if (manager != null) _android!.attach(manager);
       }, fireImmediately: true);
     } else if (IosDownload.enabled) {
+      _ios = IosDownloadPresentation(onOpen: _openDownloads);
       ref.listenManual(downloadManagerProvider, (_, next) {
+        final manager = next.value;
+        if (manager != null) _ios!.attach(manager);
         final state = WidgetsBinding.instance.lifecycleState;
         if (state == AppLifecycleState.paused ||
             state == AppLifecycleState.detached) {
@@ -190,7 +206,20 @@ class _DownloadLifecycleState extends ConsumerState<_DownloadLifecycle>
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _android?.dispose();
+    _ios?.dispose();
     super.dispose();
+  }
+
+  @override
+  Future<bool> didPushRouteInformation(
+    RouteInformation routeInformation,
+  ) async {
+    if (_ios != null &&
+        routeInformation.uri == Uri.parse('jive-downloads://app/downloads')) {
+      _openDownloads();
+      return true;
+    }
+    return false;
   }
 
   @override
@@ -206,6 +235,10 @@ class _DownloadLifecycleState extends ConsumerState<_DownloadLifecycle>
     final visible = state == AppLifecycleState.resumed;
     if (_android != null) {
       _android!.setVisible(visible);
+      return;
+    }
+    if (visible && _ios != null) {
+      unawaited(_ios!.resumeFromForeground());
       return;
     }
     final manager = ref.read(downloadManagerProvider).value;

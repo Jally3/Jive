@@ -7,6 +7,7 @@ import UIKit
     _ application: UIApplication,
     didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?
   ) -> Bool {
+    DownloadPresentation.shared.install()
     return super.application(application, didFinishLaunchingWithOptions: launchOptions)
   }
 
@@ -26,6 +27,7 @@ import UIKit
   func didInitializeImplicitFlutterEngine(_ engineBridge: FlutterImplicitEngineBridge) {
     GeneratedPluginRegistrant.register(with: engineBridge.pluginRegistry)
 
+    DownloadPresentation.shared.register(engineBridge.applicationRegistrar.messenger())
     BackgroundDownloads.shared.register(engineBridge.applicationRegistrar.messenger())
     let transparencyChannel = FlutterEventChannel(
       name: "jive/reduce_transparency",

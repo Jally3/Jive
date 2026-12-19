@@ -28,7 +28,7 @@ doc/flows/
 ├── SOURCE_SEARCH_SKIP_IMPLEMENTATION.md # 来源健康、聚合搜索及跳过体验实施摘要
 ├── CACHE_DOWNLOAD_FLOWS.md   # ④ 缓存体系与下载任务生命周期
 ├── BACKGROUND_DOWNLOAD_REQUIREMENTS.md # 后台下载需求与 Android 验证记录
-├── IOS_BACKGROUND_DOWNLOAD_REQUIREMENTS.md # iOS 后台下载 P0 与真机验收
+├── IOS_BACKGROUND_DOWNLOAD_REQUIREMENTS.md # iOS 后台传输、完成通知、实时活动与真机验收
 └── PROTOTYPES.md             # ⑤ 全部页面 ASCII 原型图（线框 + 区块注解）
 ```
 

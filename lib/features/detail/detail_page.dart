@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../app/theme.dart';
 import '../../data/download/ios_download.dart';
+import '../../data/download/ios_download_presentation.dart';
 import '../../data/download/android_download.dart';
 import '../../shared/app_states.dart';
 import '../../data/download/download_providers.dart';
@@ -451,6 +452,9 @@ class _VideoDetailPageState extends ConsumerState<VideoDetailPage> {
               .length;
         }
         created = added.length - duplicates;
+        if (IosDownload.enabled && created > 0) {
+          IosDownloadPresentation.requestPermission();
+        }
       } else {
         for (final selection in selections) {
           await manager.enqueue(selection);

@@ -374,6 +374,13 @@ test/
 - `lib/data/download/ios_transfer.dart` 是 DownloadTaskManager 的一部分，负责重连、提交缺片、通过已有缓存链路校验、确认与清理。
 - `test/data/download/ios_download_test.dart` 覆盖交接、离线对账、主动暂停与版本隔离等场景。范围与开放条件见 [iOS 后台下载需求](../flows/IOS_BACKGROUND_DOWNLOAD_REQUIREMENTS.md)。
 
+## iOS 后台下载 P1
+
+- `lib/data/download/ios_download_presentation.dart` 从任务队列汇总同一时段的下载，恢复批次、同步进度并接收通知点击。`detail_page.dart` 在新增下载后请求通知权限，`app.dart` 负责生命周期和下载管理路由。
+- `ios/Runner/DownloadPresentation.swift` 保存批次、发送本地汇总通知、更新或结束实时活动。`AppDelegate.swift` 注册通道及通知代理。
+- `ios/DownloadActivity/DownloadAttributes.swift` 定义主应用和 WidgetKit 扩展共用的匿名进度数据。`DownloadWidget.swift` 显示锁屏与灵动岛视图，`Info.plist` 声明扩展类型。
+- `test/data/download/ios_download_presentation_test.dart` 覆盖汇总、校验、暂停、重启、旧缓存失效和平台通道。
+
 ## Android 后台下载
 
 - `android/app/src/main/kotlin/com/jive/app/jive/DownloadHost.kt` 管理系统任务、原有 Flutter 引擎与 `jive/downloads` 通道。`MainActivity.kt` 处理通知入口，使用应用上下文注册磁盘查询。
