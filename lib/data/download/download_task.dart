@@ -35,6 +35,25 @@ enum DownloadFailureReason {
   unexpected,
 }
 
+// Live presentation only. A cold launch reconciles with URLSession first.
+enum DownloadPhase {
+  preparing,
+  waiting,
+  transferring,
+  verifying,
+  foregroundOnly,
+}
+
+extension DownloadPhaseLabel on DownloadPhase {
+  String get label => switch (this) {
+    DownloadPhase.preparing => '准备中',
+    DownloadPhase.waiting => '等待系统调度',
+    DownloadPhase.transferring => '下载中',
+    DownloadPhase.verifying => '校验中',
+    DownloadPhase.foregroundOnly => '需在前台下载',
+  };
+}
+
 enum DownloadPauseReason { user, network, lifecycle }
 
 enum DownloadResumeResult { started, blockedByCellular, unavailable }
@@ -53,6 +72,7 @@ class DownloadTask {
     required this.episodeId,
     required this.episodeName,
     required this.status,
+    this.phase,
     this.playbackUrl = '',
     this.mediaPlaylistUrl = '',
     this.contentKeyHash,
@@ -79,6 +99,7 @@ class DownloadTask {
   final String episodeId;
   final String episodeName;
   final DownloadTaskStatus status;
+  final DownloadPhase? phase;
   final String playbackUrl;
   final String mediaPlaylistUrl;
   final String? contentKeyHash;
@@ -101,6 +122,7 @@ class DownloadTask {
 
   DownloadTask copyWith({
     DownloadTaskStatus? status,
+    DownloadPhase? phase,
     String? contentKeyHash,
     String? revisionKeyHash,
     int? expectedResourceCount,
@@ -128,6 +150,7 @@ class DownloadTask {
     episodeId: episodeId,
     episodeName: episodeName,
     status: status ?? this.status,
+    phase: status == null ? phase ?? this.phase : phase,
     playbackUrl: playbackUrl ?? this.playbackUrl,
     mediaPlaylistUrl: mediaPlaylistUrl ?? this.mediaPlaylistUrl,
     contentKeyHash: contentKeyHash ?? this.contentKeyHash,

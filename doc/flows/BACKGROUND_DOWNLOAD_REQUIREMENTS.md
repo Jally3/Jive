@@ -1,6 +1,6 @@
 # 离线视频后台下载需求分析
 
-2026-12-18 · Android 已实现首版，iOS 保留前台下载。第 1–8 节记录需求和开发前基线。当前行为见[缓存与下载流程](CACHE_DOWNLOAD_FLOWS.md)。
+2026-12-18 · Android 已实现首版，iOS P0 已接入调试版，发布版保留前台下载。第 1–8 节记录需求和开发前基线。当前行为见[缓存与下载流程](CACHE_DOWNLOAD_FLOWS.md)。
 
 ## Android 实施与验证
 
@@ -64,6 +64,8 @@
 - **优先验证执行环境。** 让系统作业在 Activity 销毁后仍能驱动唯一的下载管理器。当前 [磁盘容量通道](../../android/app/src/main/kotlin/com/jive/app/jive/MainActivity.kt) 注册在 Activity，需验证无界面时的磁盘、网络和来源解析能力。若考虑新版系统统一使用 `dataSync` 前台服务，需计入 [Android 15 起的后台时长限制](https://developer.android.com/develop/background-work/services/fgs/timeout)。
 
 ### iOS
+
+分阶段开放条件、用户提示和真机验收见 [iOS 后台下载需求与验证](IOS_BACKGROUND_DOWNLOAD_REQUIREMENTS.md)。首版仅在 Debug、Profile 默认开启。
 
 优先验证 [后台 URLSession](https://developer.apple.com/documentation/foundation/downloading-files-in-the-background) 分批传输经现有清单过滤后的资源。系统可在应用挂起时传输已提交的请求，重新启动时用相同标识关联会话。[用户从多任务界面强退会取消后台传输](https://developer.apple.com/documentation/foundation/urlsessionconfiguration/background%28withidentifier%3A%29)。
 

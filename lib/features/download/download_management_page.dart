@@ -4,6 +4,7 @@ import 'dart:math';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../app/theme.dart';
+import '../../data/download/ios_download.dart';
 import '../../shared/app_states.dart';
 import '../../data/download/download_providers.dart';
 import '../../data/download/download_network_policy.dart';
@@ -724,6 +725,7 @@ class _DownloadManagementPageState extends ConsumerState<DownloadManagementPage>
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Text('$target$estimate，可能产生流量费用。'),
+              if (IosDownload.enabled) Text('蜂窝网络下载仅在前台进行，切到后台后暂停。'),
               SizedBox(height: 12),
               CheckboxListTile(
                 contentPadding: EdgeInsets.zero,

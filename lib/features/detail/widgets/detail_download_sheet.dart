@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../app/theme.dart';
+import '../../../data/download/ios_download.dart';
 import '../../../data/download/android_download.dart';
 import '../../../data/download/download_providers.dart';
 import '../../../data/download/download_task_manager.dart';
@@ -98,6 +99,8 @@ class _DetailDownloadSheetState extends State<DetailDownloadSheet> {
                         child: Text(
                           AndroidDownload.supported
                               ? '自动跳过广告片段，系统允许时锁屏后继续下载'
+                              : IosDownload.enabled
+                              ? '自动跳过广告片段。Wi-Fi 或有线网络下，已提交的分片可在后台下载，剩余任务回到应用后继续'
                               : '下载时自动跳过广告片段',
                           style: TextStyle(
                             fontSize: 12,
@@ -264,19 +267,21 @@ bool sameDownloadEpisode(DownloadTask task, Episode episode) {
 String downloadTaskSummary(DownloadTask task) {
   final status = switch (task.status) {
     DownloadTaskStatus.queued => '排队中',
-    DownloadTaskStatus.downloading => '下载中',
+    DownloadTaskStatus.downloading => task.phase?.label ?? '下载中',
     DownloadTaskStatus.paused => '已暂停',
     DownloadTaskStatus.completed => '已完成',
     DownloadTaskStatus.failed => '失败，可重试',
     DownloadTaskStatus.cancelled => '已取消',
   };
   final progress = task.expectedResourceCount > 0
-      ? ' · ${(task.progress * 100).round()}%'
+      ? ' · ${(task.progress * 100).round().clamp(0, task.status == DownloadTaskStatus.completed ? 100 : 99)}%'
       : '';
   final size = task.totalBytes > 0
       ? ' · ${formatBytes(task.downloadedBytes)}/${formatBytes(task.totalBytes)}'
       : '';
-  final speed = task.status == DownloadTaskStatus.downloading
+  final speed =
+      task.status == DownloadTaskStatus.downloading &&
+          task.speedBytesPerSecond > 0
       ? ' · ${formatSpeed(task.speedBytesPerSecond)}'
       : '';
   return '$status$progress$size$speed';

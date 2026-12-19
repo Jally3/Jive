@@ -211,7 +211,7 @@ class DownloadTaskCard extends ConsumerWidget {
     final sizeText = formatBytes(displayedBytes);
     final progressText = progress == null
         ? null
-        : '${(progress * 100).round()}%';
+        : '${(progress * 100).round().clamp(0, task.status == DownloadTaskStatus.completed ? 100 : 99)}%';
     final statusText = switch (task.status) {
       DownloadTaskStatus.completed when watched?.completed == true => '已看完',
       DownloadTaskStatus.completed when watched != null =>
@@ -220,6 +220,12 @@ class DownloadTaskCard extends ConsumerWidget {
       DownloadTaskStatus.failed => downloadFailureText(task.error),
       DownloadTaskStatus.cancelled => '已取消',
       DownloadTaskStatus.downloading when isFinalizing(task) => '整理中',
+      DownloadTaskStatus.downloading
+          when task.phase == DownloadPhase.waiting &&
+              networkAccess != DownloadNetworkAccess.allowed =>
+        '$networkWaitText${progressText == null ? '' : ' · $progressText'}',
+      DownloadTaskStatus.downloading when task.phase != null =>
+        '${task.phase!.label}${progressText == null ? '' : ' · $progressText'}',
       DownloadTaskStatus.downloading when !hasKnownProgress => '正在解析',
       DownloadTaskStatus.queued when !hasKnownProgress => '等待开始',
       DownloadTaskStatus.paused when networkPaused =>
@@ -228,7 +234,8 @@ class DownloadTaskCard extends ConsumerWidget {
       _ => progressText ?? '',
     };
     final showSpeed = switch (task.status) {
-      DownloadTaskStatus.downloading || DownloadTaskStatus.queued => true,
+      DownloadTaskStatus.downloading || DownloadTaskStatus.queued =>
+        task.phase == null || task.speedBytesPerSecond > 0,
       _ => false,
     };
     final VoidCallback? primaryAction = editing || taskBusy

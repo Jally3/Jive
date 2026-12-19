@@ -5,6 +5,7 @@ import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../app/theme.dart';
+import '../../data/download/ios_download.dart';
 import '../../data/download/android_download.dart';
 import '../../shared/app_states.dart';
 import '../../data/download/download_providers.dart';
@@ -424,8 +425,8 @@ class _VideoDetailPageState extends ConsumerState<VideoDetailPage> {
       final source = _src(video.sourceId);
       if (source == null) throw VideoDataException('未知来源');
       if (!source.enabled) throw const VideoDataException('来源已关闭，请在来源管理中开启');
-      final android = AndroidDownload.supported;
-      final fresh = android && video.playbackLines.isNotEmpty
+      final batch = AndroidDownload.supported || IosDownload.enabled;
+      final fresh = batch && video.playbackLines.isNotEmpty
           ? video
           : await ref
                 .read(videoRepositoryProvider)
@@ -440,22 +441,37 @@ class _VideoDetailPageState extends ConsumerState<VideoDetailPage> {
           if (selectionFor(fresh, prior) case final selection?) selection,
       ];
       var created = 0;
-      if (android) {
-        created = (await manager.enqueueBatch(selections)).length;
+      var duplicates = 0;
+      if (batch) {
+        final before = manager.tasks.map((task) => task.taskId).toSet();
+        final added = await manager.enqueueBatch(selections);
+        if (IosDownload.enabled) {
+          duplicates = added
+              .where((task) => before.contains(task.taskId))
+              .length;
+        }
+        created = added.length - duplicates;
       } else {
         for (final selection in selections) {
           await manager.enqueue(selection);
           created++;
         }
       }
-      if (created == 0) {
+      if (created + duplicates == 0) {
         throw VideoDataException('选中的剧集缺少稳定身份，无法下载');
       }
       if (mounted) {
         showAppToast(
           context,
-          android
+          AndroidDownload.supported
               ? '已加入下载 $created 集${created < episodes.length ? '，其余剧集缺少可用线路' : ''}'
+              : IosDownload.enabled
+              ? [
+                  if (created > 0) '已加入下载 $created 集',
+                  if (duplicates > 0) '已有 $duplicates 集',
+                  if (selections.length < episodes.length)
+                    '${episodes.length - selections.length} 集缺少可用线路',
+                ].join('，')
               : '已开始下载 $created 集（自动跳过广告片段）',
           actionLabel: '查看',
           onAction: () => Navigator.of(

@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:http/http.dart' as http;
 import '../../data/video_repository.dart';
@@ -6,6 +7,8 @@ import '../vod_source/vod_source_registry.dart';
 import '../../domain/playback_selection.dart';
 import '../../domain/video.dart';
 import '../cache/cache_providers.dart';
+import '../network/connectivity_provider.dart';
+import 'ios_download.dart';
 import './download_network_policy.dart';
 import './download_task_manager.dart';
 
@@ -16,6 +19,12 @@ final downloadManagerProvider = FutureProvider<DownloadTaskManager>((
   final client = http.Client();
   final manager = DownloadTaskManager(
     store: cache.store,
+    ios: IosDownload.enabled ? IosDownload() : null,
+    onWifiOrEthernet: () {
+      final paths = ref.read(connectivityResultsProvider).value ?? const [];
+      return paths.contains(ConnectivityResult.wifi) ||
+          paths.contains(ConnectivityResult.ethernet);
+    },
     cacheManager: cache,
     client: client,
     taskClientFactory: http.Client.new,

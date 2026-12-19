@@ -3,6 +3,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import '../../app/theme.dart';
+import '../../data/download/ios_download.dart';
 import '../../data/download/android_download.dart';
 import '../../data/cache/cache_controller.dart';
 import '../../data/cache/cache_ttl_policy.dart';
@@ -264,6 +265,8 @@ class _MoreSettingsPageState extends ConsumerState<MoreSettingsPage> {
                   subtitle: Text(
                     AndroidDownload.supported
                         ? '仅在下载管理页生效。系统允许时，锁屏或切后台可继续下载'
+                        : IosDownload.enabled
+                        ? '仅在下载管理页生效。锁屏后系统可继续传输已提交的分片，蜂窝网络下载需保持前台'
                         : '仅下载管理页在前台且有任务进行时生效；锁屏或切后台仍会暂停下载',
                     style: TextStyle(fontSize: 13),
                   ),

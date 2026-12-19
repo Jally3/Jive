@@ -10,9 +10,23 @@ import UIKit
     return super.application(application, didFinishLaunchingWithOptions: launchOptions)
   }
 
+  override func application(
+    _ application: UIApplication,
+    handleEventsForBackgroundURLSession identifier: String,
+    completionHandler: @escaping () -> Void
+  ) {
+    if identifier == BackgroundDownloads.identifier {
+      BackgroundDownloads.shared.reconnect(completionHandler)
+    } else {
+      super.application(application, handleEventsForBackgroundURLSession: identifier,
+                        completionHandler: completionHandler)
+    }
+  }
+
   func didInitializeImplicitFlutterEngine(_ engineBridge: FlutterImplicitEngineBridge) {
     GeneratedPluginRegistrant.register(with: engineBridge.pluginRegistry)
 
+    BackgroundDownloads.shared.register(engineBridge.applicationRegistrar.messenger())
     let transparencyChannel = FlutterEventChannel(
       name: "jive/reduce_transparency",
       binaryMessenger: engineBridge.applicationRegistrar.messenger())

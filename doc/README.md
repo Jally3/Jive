@@ -55,6 +55,7 @@ doc/
 │   ├── SOURCE_SEARCH_SKIP_IMPLEMENTATION.md # 三项改造设计约束、历史验证与待验收项
 │   ├── CACHE_DOWNLOAD_FLOWS.md               # 缓存体系与下载任务生命周期
 │   ├── BACKGROUND_DOWNLOAD_REQUIREMENTS.md   # 离线视频后台下载需求、平台限制与验收
+│   ├── IOS_BACKGROUND_DOWNLOAD_REQUIREMENTS.md # iOS 后台下载范围、系统限制和真机验收
 │   └── PROTOTYPES.md                         # 全部页面 ASCII 原型图（线框+注解）
 ├── native-android/
 │   └── ANDROID_NATIVE_PLAN.md                # 安卓原生版重写工作规划（技术选型/模块映射/分期排期）
@@ -137,6 +138,7 @@ doc/
 | [`flows/SOURCE_SEARCH_SKIP_IMPLEMENTATION.md`](flows/SOURCE_SEARCH_SKIP_IMPLEMENTATION.md) | 自动化与 iOS 模拟器验证完成，待真机验收 | 来源健康、综合搜索、片段撤销的实现与独立审阅记录、基线问题及真机待验收项 |
 | [`flows/CACHE_DOWNLOAD_FLOWS.md`](flows/CACHE_DOWNLOAD_FLOWS.md) | 持续生效 | 缓存配额/磁盘布局/TTL 与下载任务生命周期、网络策略 |
 | [`flows/BACKGROUND_DOWNLOAD_REQUIREMENTS.md`](flows/BACKGROUND_DOWNLOAD_REQUIREMENTS.md) | Android 已实现，待真机验证 | 锁屏与切后台后继续下载、系统中断恢复、平台差异与真机验收 |
+| [`flows/IOS_BACKGROUND_DOWNLOAD_REQUIREMENTS.md`](flows/IOS_BACKGROUND_DOWNLOAD_REQUIREMENTS.md) | P0 已接入，待真机验收 | iOS 后台传输与整批队列的能力边界、流量授权、中断恢复和离线验收 |
 | [`flows/PROTOTYPES.md`](flows/PROTOTYPES.md) | 持续生效 | 全部页面 ASCII 原型图集（线框 + 区块注解 + 宽屏断点） |
 | [`native-android/ANDROID_NATIVE_PLAN.md`](native-android/ANDROID_NATIVE_PLAN.md) | 规划稿（待评审） | 安卓原生版重写规划：技术选型、Flutter→Kotlin 模块映射、P0–P8 分期排期与验收清单 |
 | [`website/WEBSITE_INTRO.md`](website/WEBSITE_INTRO.md) | 持续生效 | 官网介绍文案底稿：主/副标语、四张截图逐图文案、功能亮点短句与重生成方式 |

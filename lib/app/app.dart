@@ -11,6 +11,7 @@ import '../shared/double_back_exit_scope.dart';
 import '../shared/screen_awake_controller.dart';
 import '../data/download/download_providers.dart';
 import '../data/download/android_download.dart';
+import '../data/download/ios_download.dart';
 import '../data/library_repository.dart';
 import '../data/theme_mode_preferences.dart';
 import '../data/update/app_update_service.dart';
@@ -173,6 +174,14 @@ class _DownloadLifecycleState extends ConsumerState<_DownloadLifecycle>
       ref.listenManual(downloadManagerProvider, (_, next) {
         final manager = next.value;
         if (manager != null) _android!.attach(manager);
+      }, fireImmediately: true);
+    } else if (IosDownload.enabled) {
+      ref.listenManual(downloadManagerProvider, (_, next) {
+        final state = WidgetsBinding.instance.lifecycleState;
+        if (state == AppLifecycleState.paused ||
+            state == AppLifecycleState.detached) {
+          unawaited(next.value?.pauseForBackground());
+        }
       }, fireImmediately: true);
     }
   }

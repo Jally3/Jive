@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
+import 'package:flutter/services.dart' show MissingPluginException;
 import 'package:crypto/crypto.dart';
 import 'package:http/http.dart' as http;
 import '../../domain/playback_selection.dart';
@@ -19,12 +20,14 @@ import '../cache/url_normalizer.dart';
 import 'download_network_policy.dart';
 import 'download_permit_pool.dart';
 import 'download_task.dart';
+import 'ios_download.dart';
 
 // 任务模型/枚举/失败文案独立成 download_task.dart，历史引用方仍可
 // 通过本文件间接导入，保持既有 import 路径不变。
 export 'download_task.dart';
 
 part 'download_resume.dart';
+part 'ios_transfer.dart';
 
 class DownloadTaskManager {
   DownloadTaskManager({
@@ -33,6 +36,8 @@ class DownloadTaskManager {
     required this.client,
     required this.resolveSelection,
     this.taskClientFactory,
+    this.ios,
+    this.onWifiOrEthernet,
     this.concurrency = 5,
     this.connectionTimeout = const Duration(seconds: 15),
     this.resourceIdleTimeout = const Duration(seconds: 30),
@@ -57,6 +62,11 @@ class DownloadTaskManager {
   /// Tests may omit this to use their injected client.
   final http.Client Function()? taskClientFactory;
   final int concurrency;
+  final IosDownload? ios;
+  final bool Function()? onWifiOrEthernet;
+  final _hosted = <String, String>{};
+  final _handingOff = <String>{};
+  bool _iosAvailable = false;
   final DownloadPermitPool _permits;
   final Duration connectionTimeout;
   final Duration resourceIdleTimeout;
@@ -134,6 +144,10 @@ class DownloadTaskManager {
           }
         }
       }
+    } on FileSystemException {
+      // A protected index can be temporarily unreadable before first unlock.
+      // Never send an empty list to native orphan cleanup in that case.
+      if (ios != null) rethrow;
     } catch (_) {}
     for (final task in _tasks.values.toList()) {
       final contentHash = task.contentKeyHash;
@@ -190,6 +204,10 @@ class DownloadTaskManager {
           changed = true;
         }
       }
+    }
+    if (ios != null) {
+      await _restoreIos();
+      if (_hosted.isNotEmpty) changed = true;
     }
     if (changed) await _persist();
     _emit();
@@ -307,6 +325,7 @@ class DownloadTaskManager {
     } else if (task != null && task.status == DownloadTaskStatus.downloading) {
       await _set(task.copyWith(pauseReason: reason));
     }
+    if (ios != null) await _stopIos(taskId);
     if (waitUntilPaused) {
       // 等待在途请求取消和分片临时文件清理完成。
       final running = _running[taskId];
@@ -370,6 +389,7 @@ class DownloadTaskManager {
         ),
       );
     }
+    if (ios != null) await _stopIos(taskId);
   }
 
   /// Removes both the task record and its downloaded local files.
@@ -503,6 +523,7 @@ class DownloadTaskManager {
           (task) =>
               (task.status == DownloadTaskStatus.queued ||
                   task.status == DownloadTaskStatus.downloading) &&
+              !_hosted.containsKey(task.taskId) &&
               !_cellularOverrides.contains(task.taskId),
         )
         .map((task) => task.taskId)
@@ -526,10 +547,13 @@ class DownloadTaskManager {
 
   Future<void> pauseForBackground() => _lifecycleLock.synchronize(() async {
     _inBackground = true;
+    if (ios != null) _cellularOverrides.clear();
     await Future.wait([
       for (final task in tasks)
         if ((task.status == DownloadTaskStatus.queued ||
                 task.status == DownloadTaskStatus.downloading) &&
+            !_hosted.containsKey(task.taskId) &&
+            !_handingOff.contains(task.taskId) &&
             !_shouldStop(task.taskId))
           pause(
             task.taskId,
@@ -541,6 +565,9 @@ class DownloadTaskManager {
 
   Future<void> resumeFromForeground() => _lifecycleLock.synchronize(() async {
     _inBackground = false;
+    for (final id in _hosted.keys) {
+      _stopSpeedTimer(id);
+    }
     for (final task in tasks) {
       final current = _tasks[task.taskId];
       if (current?.pauseReason != DownloadPauseReason.lifecycle ||
@@ -573,12 +600,22 @@ class DownloadTaskManager {
           task.status == DownloadTaskStatus.queued &&
           !_staging.contains(task.taskId) &&
           !_running.containsKey(task.taskId) &&
-          (_networkAccess == DownloadNetworkAccess.allowed ||
+          (_hosted.containsKey(task.taskId) ||
+              _networkAccess == DownloadNetworkAccess.allowed ||
               (_networkAccess == DownloadNetworkAccess.cellularBlocked &&
                   _cellularOverrides.contains(task.taskId))),
     );
     for (final task in queued) {
-      if (_running.length >= concurrency) break;
+      if (ios == null && _running.length >= concurrency) break;
+      // Handed-off jobs no longer occupy a Dart preparation slot. Prepare
+      // one more batch so native scheduling can advance while Dart sleeps.
+      if (ios != null &&
+          !_hosted.containsKey(task.taskId) &&
+          (_running.length >= concurrency * 2 ||
+              _running.keys.where((id) => !_hosted.containsKey(id)).length >=
+                  concurrency)) {
+        continue;
+      }
       final initial = _pendingSelections.remove(task.taskId);
       _running[task.taskId] = _run(task.taskId, initial).whenComplete(() {
         _running.remove(task.taskId);
@@ -601,7 +638,9 @@ class DownloadTaskManager {
     );
     _stallTimers[taskId] = Timer.periodic(watchdogInterval, (_) {
       final last = _lastBytesAt[taskId];
-      if (last == null || _shouldStop(taskId)) return;
+      if (last == null || _shouldStop(taskId) || _hosted.containsKey(taskId)) {
+        return;
+      }
       if (DateTime.now().millisecondsSinceEpoch - last >=
           stallTimeout.inMilliseconds) {
         _stalled.add(taskId);
@@ -611,7 +650,12 @@ class DownloadTaskManager {
     CacheRef? ref;
     try {
       if (_cancelRequested.contains(taskId)) return;
-      task = await _set(task.copyWith(status: DownloadTaskStatus.downloading));
+      task = await _set(
+        task.copyWith(
+          status: DownloadTaskStatus.downloading,
+          phase: ios == null ? null : DownloadPhase.preparing,
+        ),
+      );
       _resourceLengths[taskId] = {};
       final parser = HlsParser(
         client: attempt.client,
@@ -619,6 +663,12 @@ class DownloadTaskManager {
       );
       final saved = initial == null ? await _savedDecision(task, parser) : null;
       final refresh = _refreshAtCount.containsKey(taskId);
+      if (_hosted.containsKey(taskId) &&
+          (saved == null || task.playbackUrl.isEmpty)) {
+        throw const _DownloadException(
+          DownloadFailureReason.offlineFilesIncomplete,
+        );
+      }
       PlaybackSelection? fresh;
       if (refresh) {
         try {
@@ -798,9 +848,9 @@ class DownloadTaskManager {
           // 清理失败不阻断新版本下载；删除任务时仍会处理这些旧版本。
         }
       });
-      final fetcher = ResourceFetcher(
-        client: attempt.client,
-        sessionHeaders: selection.playbackSource.headers,
+      ResourceFetcher makeFetcher([IosFile? file]) => ResourceFetcher(
+        client: file ?? attempt.client,
+        sessionHeaders: currentSelection.playbackSource.headers,
         manager: cacheManager,
         store: store,
         entryKey: entry.key,
@@ -809,7 +859,9 @@ class DownloadTaskManager {
         onResourceLength: (resourceId, length) {
           _resourceLengths[taskId]?[resourceId] = length;
         },
-        onBytesReceived: (bytes) => _recordBytes(taskId, bytes),
+        onBytesReceived: file != null
+            ? null
+            : (bytes) => _recordBytes(taskId, bytes),
         failOnCacheUnavailable: true,
         isCancelled: () => attempt.isCancelled,
         encryptedSegments: playlist.hasEncryption,
@@ -823,6 +875,7 @@ class DownloadTaskManager {
           resource,
         );
       }
+      final fetcher = makeFetcher();
       final resources = [...keys, ...media];
       var cursor = 0;
       Future<void> worker(int end) async {
@@ -837,6 +890,13 @@ class DownloadTaskManager {
             _lastBytesAt[taskId] = DateTime.now().millisecondsSinceEpoch;
             _resourceLengths[taskId]?[id] = existing!.size;
             continue;
+          }
+          if (_hosted.containsKey(taskId)) {
+            // A restored job must already have all its keys. Never fetch a
+            // missing key during offline reconciliation.
+            throw const _DownloadException(
+              DownloadFailureReason.offlineFilesIncomplete,
+            );
           }
           final release = await _permits.acquire(cancelled: attempt.cancelled);
           if (release == null) return;
@@ -880,9 +940,24 @@ class DownloadTaskManager {
             worker(keys.length),
         ]);
       }
-      await Future.wait([
-        for (var i = 0; i < concurrency; i++) worker(resources.length),
-      ]);
+      final handled =
+          ios != null &&
+          !_shouldStop(taskId) &&
+          await _transferIos(
+            taskId: taskId,
+            attempt: attempt,
+            entry: entry,
+            media: media,
+            extensions: plan.extByResourceId,
+            headers: selection.playbackSource.headers,
+            expected: resources.length,
+            makeFetcher: makeFetcher,
+          );
+      if (!handled && !_shouldStop(taskId)) {
+        await Future.wait([
+          for (var i = 0; i < concurrency; i++) worker(resources.length),
+        ]);
+      }
       if (_cancelRequested.contains(taskId)) return;
       if (_pauseRequested.contains(taskId)) {
         await _set(_tasks[taskId]!.copyWith(status: DownloadTaskStatus.paused));
@@ -891,6 +966,10 @@ class DownloadTaskManager {
       if (attempt.isCancelled) throw const _DownloadInterrupted();
 
       // 过滤已在解析阶段完成，分片集合与在线播放一致，无需后置过滤步骤。
+      if (ios != null) {
+        _stopSpeedTimer(taskId);
+        _showPhase(taskId, DownloadPhase.verifying);
+      }
       final finalized = await cacheManager.finalizeEntry(entry.key);
       if (!finalized) {
         throw const _DownloadException(
@@ -1005,6 +1084,7 @@ class DownloadTaskManager {
     } catch (_) {
       await _fail(taskId, DownloadFailureReason.unexpected);
     } finally {
+      if (ios != null) await _stopIos(taskId);
       _stallTimers.remove(taskId)?.cancel();
       _lastBytesAt.remove(taskId);
       _attempts.remove(taskId);

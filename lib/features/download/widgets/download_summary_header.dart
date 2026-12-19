@@ -59,7 +59,12 @@ class DownloadSummaryHeader extends StatelessWidget {
           children: [
             LayoutBuilder(
               builder: (context, constraints) {
-                final speedView = transferring.isEmpty
+                final waitingForSystem =
+                    speed == 0 &&
+                    transferring.any(
+                      (task) => task.phase == DownloadPhase.waiting,
+                    );
+                final speedView = transferring.isEmpty || waitingForSystem
                     ? Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
@@ -72,7 +77,9 @@ class DownloadSummaryHeader extends StatelessWidget {
                           ),
                           SizedBox(height: 2),
                           Text(
-                            waitingForNetwork > 0
+                            waitingForSystem
+                                ? '等待系统调度'
+                                : waitingForNetwork > 0
                                 ? '$waitingForNetwork 个任务等待网络'
                                 : '暂无进行中的下载',
                             style: TextStyle(

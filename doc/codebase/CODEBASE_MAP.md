@@ -367,6 +367,13 @@ test/
 
 续播回归测试：`test/features/watch_history/resume_watch_test.dart` 覆盖剧集重排、名称/身份匹配、失效拒绝、历史线路保留及完播续集。
 
+## iOS 后台下载 P0
+
+- `ios/Runner/BackgroundDownloads.swift` 通过后台 URLSession 分批传输、接收临时文件、持久化本轮计划与回执。AppDelegate 转交后台会话回调。
+- `lib/data/download/ios_download.dart` 管理构建开关、平台通道与暂存文件读取。该文件中的客户端只读取本地文件。
+- `lib/data/download/ios_transfer.dart` 是 DownloadTaskManager 的一部分，负责重连、提交缺片、通过已有缓存链路校验、确认与清理。
+- `test/data/download/ios_download_test.dart` 覆盖交接、离线对账、主动暂停与版本隔离等场景。范围与开放条件见 [iOS 后台下载需求](../flows/IOS_BACKGROUND_DOWNLOAD_REQUIREMENTS.md)。
+
 ## Android 后台下载
 
 - `android/app/src/main/kotlin/com/jive/app/jive/DownloadHost.kt` 管理系统任务、原有 Flutter 引擎与 `jive/downloads` 通道。`MainActivity.kt` 处理通知入口，使用应用上下文注册磁盘查询。
