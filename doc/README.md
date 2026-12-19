@@ -76,6 +76,7 @@ doc/
 ├── splash/
 │   └── SPLASH_PLAN.md                        # 闪屏页开发技术书（Logo + Jive）
 ├── home/
+│   ├── HOME_EMPTY_LIST_SOURCE_FALLBACK_REQUIREMENTS.md # 首页首屏无内容自动恢复与临时换源
 │   └── HOME_HOT_BANNERS_AND_DOUBAN_FEEDS_REQUIREMENTS.md # 每日热门轮播与豆瓣榜单需求建议
 ├── tmdb/
 │   ├── TMDB_CURATED_FEEDS_REQUIREMENTS.md    # TMDB 自建榜单与当前 VOD 源精准匹配需求
@@ -156,6 +157,7 @@ doc/
 | [`cast/CAST_PLAN.md`](cast/CAST_PLAN.md) | 待启动 | 投屏功能方案：Cast/DLNA/AirPlay 路线对比与分期计划；待确认电视型号与广告过滤取舍后进入 P0 验证 |
 | [`tv/TV_ADAPTATION_PLAN.md`](tv/TV_ADAPTATION_PLAN.md) | 开发中 | 最小 TV 适配需求方案：FR-1~FR-4 已实现（`feature/tv-adaptation` 分支），待真机实测 |
 | [`splash/SPLASH_PLAN.md`](splash/SPLASH_PLAN.md) | 开发中 | 闪屏页：原生消白闪 + Flutter 展示 Logo 与「Jive」词标，源就绪后进首页 |
+| [`home/HOME_EMPTY_LIST_SOURCE_FALLBACK_REQUIREMENTS.md`](home/HOME_EMPTY_LIST_SOURCE_FALLBACK_REQUIREMENTS.md) | 已实现，待真机验收 | 首页首屏超时、异常或无内容时，全屏显示进度，允许随时取消，每批并发探测 3 个备用源，首个有效结果临时接管首页 |
 | [`home/HOME_HOT_BANNERS_AND_DOUBAN_FEEDS_REQUIREMENTS.md`](home/HOME_HOT_BANNERS_AND_DOUBAN_FEEDS_REQUIREMENTS.md) | 需求建议稿，待评审 | 每日一次豆瓣名单、首页热门轮播、独立豆瓣热门栏目；身份映射、图片、缓存降级及验收 |
 | [`tmdb/TMDB_CURATED_FEEDS_REQUIREMENTS.md`](tmdb/TMDB_CURATED_FEEDS_REQUIREMENTS.md) | 客户端核心已实现 | TMDB 最新/最热/高分榜单、单批请求预算与当前 VOD 源严格匹配；待配置定时发布环境及署名 |
 | [`tmdb/TMDB_CURATED_STREAMING_GRID_DEVELOPMENT_PLAN.md`](tmdb/TMDB_CURATED_STREAMING_GRID_DEVELOPMENT_PLAN.md) | 待实施 | Catalog 固定排名卡片、VOD 搜索流式更新、共享池命中、来源切换与默认 VOD 分类隔离方案 |

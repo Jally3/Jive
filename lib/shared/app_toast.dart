@@ -149,21 +149,25 @@ class _AppToastState extends State<_AppToast>
                   if (widget.actionLabel != null &&
                       widget.onAction != null) ...[
                     SizedBox(width: 12),
-                    GestureDetector(
-                      onTap: widget.onAction,
-                      behavior: HitTestBehavior.opaque,
-                      child: Padding(
-                        padding: EdgeInsets.symmetric(
-                          horizontal: 4,
-                          vertical: 2,
-                        ),
-                        child: Text(
-                          widget.actionLabel!,
-                          style: TextStyle(
-                            color: context.appColors.accentForeground,
-                            fontSize: 13,
-                            height: 18 / 13,
-                            fontWeight: FontWeight.w600,
+                    Flexible(
+                      child: GestureDetector(
+                        onTap: widget.onAction,
+                        behavior: HitTestBehavior.opaque,
+                        child: Padding(
+                          padding: EdgeInsets.symmetric(
+                            horizontal: 4,
+                            vertical: 2,
+                          ),
+                          child: Text(
+                            widget.actionLabel!,
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              color: context.appColors.accentForeground,
+                              fontSize: 13,
+                              height: 18 / 13,
+                              fontWeight: FontWeight.w600,
+                            ),
                           ),
                         ),
                       ),

@@ -24,6 +24,9 @@ class PagedVideoController extends ChangeNotifier {
   bool hasMore = true;
   bool loading = false;
   String? error;
+  Object? firstPageFailure;
+  bool firstPageFromCache = false;
+  int get generation => _generation;
   int _generation = 0;
   bool _disposed = false;
 
@@ -62,6 +65,8 @@ class PagedVideoController extends ChangeNotifier {
     keyword = search;
     feed = selectedFeed ?? feed;
     _generation++;
+    firstPageFromCache = false;
+    firstPageFailure = null;
     if (!(forceRefresh && sameSelection && _browse != null)) {
       items.clear();
       _page = 0;
@@ -122,6 +127,15 @@ class PagedVideoController extends ChangeNotifier {
 
   bool _isCurrent(int generation) => !_disposed && generation == _generation;
 
+  void installPage(VideoPage page) {
+    _generation++;
+    firstPageFromCache = false;
+    firstPageFailure = null;
+    loading = false;
+    _applyPage(page, replace: true);
+    _notify();
+  }
+
   void _applyPage(VideoPage result, {required bool replace}) {
     if (replace) items.clear();
     final known = items.map((item) => item.globalId).toSet();
@@ -145,15 +159,22 @@ class PagedVideoController extends ChangeNotifier {
             source,
             categoryId: categoryId,
             forceRefresh: forceRefresh,
-            onStale: (snapshot) {
-              if (!_isCurrent(generation) || _page != 0) return;
-              _applyPage(snapshot, replace: true);
-              _notify();
-            },
+            onStale: categoryId == null
+                ? null
+                : (snapshot) {
+                    if (!_isCurrent(generation) || _page != 0) return;
+                    _applyPage(snapshot, replace: true);
+                    _notify();
+                  },
           );
           if (!_isCurrent(generation)) return;
           // Leave an already paginated list intact until the next reload.
           if (revalidate && (_page > 1 || (result.fromCache && _page != 0))) {
+            return;
+          }
+          firstPageFromCache = result.fromCache;
+          if (result.value.items.isEmpty && items.isNotEmpty) {
+            error = '暂时无法更新，已保留原内容';
             return;
           }
           _applyPage(result.value, replace: true);
@@ -193,7 +214,12 @@ class PagedVideoController extends ChangeNotifier {
         );
       }
     } catch (e) {
-      if (_isCurrent(generation)) error = e.toString();
+      if (_isCurrent(generation)) {
+        if (page == 1) firstPageFailure = e;
+        error = page == 1 && items.isNotEmpty && _browse != null
+            ? '暂时无法更新，已保留原内容'
+            : e.toString();
+      }
     } finally {
       if (_isCurrent(generation)) {
         loading = false;

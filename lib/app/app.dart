@@ -8,11 +8,13 @@ import '../shared/app_states.dart';
 import '../shared/app_update_dialog.dart';
 import '../shared/double_back_exit_scope.dart';
 import '../shared/screen_awake_controller.dart';
+import '../data/content/content_filter_policy.dart';
 import '../data/download/download_providers.dart';
 import '../data/library_repository.dart';
 import '../data/theme_mode_preferences.dart';
 import '../data/update/app_update_service.dart';
 import '../data/vod_source/vod_source_preferences.dart';
+import '../data/vod_source/vod_source_customization_provider.dart';
 import '../data/vod_source/vod_source_config.dart';
 import '../features/download/download_management_page.dart';
 import '../data/vod_source/vod_source_registry.dart';
@@ -70,6 +72,9 @@ class _StartupGateState extends ConsumerState<_StartupGate> {
   @override
   void initState() {
     super.initState();
+    // Resolve the feed cache policy and source order alongside startup.
+    ref.read(contentFilterEnabledProvider);
+    ref.read(vodSourceCustomizationsProvider);
     _holdTimer = Timer(splashMinHold, () {
       if (mounted) setState(() => _holdElapsed = true);
     });

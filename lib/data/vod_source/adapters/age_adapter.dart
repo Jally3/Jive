@@ -171,6 +171,7 @@ class AgeAdapter
     return VideoPage(
       items: videos
           .whereType<Map>()
+          .where((item) => _str(item['name']).isNotEmpty)
           .map(
             (item) => _videoFromCard(
               source,

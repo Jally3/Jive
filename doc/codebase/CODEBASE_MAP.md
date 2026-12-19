@@ -24,13 +24,13 @@ lib/shared/
 ├── app_update_dialog.dart             # Android 更新弹窗：站内进度、取消重试、校验后确认安装、授权引导与浏览器兜底
 ├── app_toast.dart                     # 全局居中 toast：挂 root Overlay，2 秒自消，同时只显示一条
 ├── episode_grid.dart                  # 两页共享自然宽度选集胶囊：Wrap 自然左对齐、8dp 固定间距、保留主题样式与选择回调
-├── double_back_exit_scope.dart        # Android 根页面返回拦截：2 秒内连续返回两次才退出应用
+├── double_back_exit_scope.dart        # Android 根页面返回拦截：优先处理页面内返回，根页面 2 秒内双击退出
 ├── is_tv.dart                         # isTvProvider：经 jive/device 通道判断是否 Android TV（iOS/失败恒 false）
 ├── playback_scrubber.dart             # 播放进度滑杆：缓冲区间合并绘制、可拖动预览 seek
 ├── playback_loading_controller.dart   # Riverpod 起播进度：按页面会话隔离阶段/遮罩状态，自动释放；仅局部订阅
 ├── playback_loading_view.dart         # 起播等待视图：首次延迟文字、固定文案区域避免闪动；短屏大字体适配、无障碍播报及详情局部遮罩
 ├── screen_awake_controller.dart        # 屏幕常亮请求协调：播放器与下载页共享持有、前后台同步及平台开关串行化
-├── source_selector.dart               # 共享来源面板与选源弹层：选择/管理原地切换、分组筛选/定位、健康检测及不可用设置清理
+├── source_selector.dart               # 共享来源面板：选源与管理、首页临时来源切回/设为默认、分组筛选与健康检测
 ├── source_health_dialog.dart          # 单源一键检测进度与历史明细、并排检测/关闭操作、更多菜单清除记录
 ├── source_personalization.dart        # 来源个人展示：名称解析、选择/管理行、快捷置顶、置底/编辑/恢复菜单及检测状态
 ├── skip_settings.dart                 # 响应式剧集工具栏、动态宽度预设菜单、独立自定义输入、当前位置标记、八秒设置撤销与连播开关
@@ -82,7 +82,7 @@ lib/data/
 │   ├── recommendation_repository.dart # 偏好指纹、done 后候选缓存、流式/JSON 兼容、可播结果缓存与分页/事件门面
 │   ├── ark_recommendation_config.dart # 仅保留的旧本地调试配置（非生产默认链路）
 │   └── ark_recommendation_client.dart # 仅保留的旧方舟直连调试客户端
-├── video_repository.dart              # 内容访问门面：详情请求合并、MacCMS 播放复用/强制刷新、源配置隔离与敏感内容过滤
+├── video_repository.dart              # 内容访问门面：列表与详情合并、共享取消和超时归因、MacCMS 播放复用、过滤
 ├── library_repository.dart            # 内容库 v2 与旧收藏兼容迁移；收藏/追更修改串行保存后发布，分源检查与已读状态
 ├── history_repository.dart            # 观看历史持久化 HistoryRepository：串行写入、按更新时间排序读取、单条删除、watchHistoryProvider
 ├── offline_progress_repository.dart   # 显式下载剧集的轻量逐集观看进度：稳定身份索引、串行写入、最多 100 条
@@ -100,8 +100,8 @@ lib/data/vod_source/
 ├── vod_source_registry.dart           # 源注册表 VodSourceRegistry 与内置 Adapter 表、vodSourceRegistryProvider
 ├── vod_source_adapter.dart            # Adapter 接口，及可选详情播放复用、Feed 与剧集播放解析能力
 ├── video_detail_cache.dart            # 单模型详情缓存：两分钟自动到期、32 条 LRU、估算 8 MiB 容量限制与共享对象计量
-├── home_vod_browse_repository.dart     # 首页综合的首屏和分类目录持久缓存：一小时有效期、按源和过滤状态隔离、请求合并及限流冷却
-├── vod_source_preferences.dart        # 全局当前源 selectedVodSourceProvider：持久化选择、白名单与 HTTPS 校验
+├── home_vod_browse_repository.dart     # 首页首屏与分类的一小时缓存、有效条目校验、分源排队、可取消共享请求及补页快照
+├── vod_source_preferences.dart        # 全局来源选择、手选事件、持久化、白名单与 HTTPS 校验
 ├── vod_source_customization_store.dart # 本机来源个人设置存储：独立版本化 JSON、损坏记录/未来版本容错及保存失败反馈
 ├── vod_source_customization_provider.dart # 来源个人设置异步状态：初始化、串行编辑/置顶/置底/恢复及失败保留原值
 ├── vod_source_health_provider.dart    # 健康管理 Provider：共享服务兼容视图、检测队列去重/取消与失败未保存提示
@@ -112,9 +112,9 @@ lib/data/vod_source/
     ├── mac_cms_v10_adapter.dart       # MacCMS v10：详情保留播放线路，列表不保留线路，播放投影复用解析结果
     ├── age_adapter.dart               # AGE 动漫站适配器（age_v2）：自研协议、线路优选与 m3u8 解析器
     ├── olevod_adapter.dart            # Olevod 高清站适配器（olevod_v1）：HTML 抓取、带签名的详情/搜索请求
-    ├── syncnext_plugin_adapter.dart   # Syncnext 插件源适配器：按源缓存 JS 会话，实现 EpisodePlaybackResolver
+    ├── syncnext_plugin_adapter.dart   # Syncnext 适配器：共享 JS 会话、可取消加载、目录卡片校验及分集播放
     ├── syncnext_plugin_models.dart    # 插件配置模型：SyncnextPluginConfig / 页面 / 端点的 JSON 解析
-    └── syncnext_plugin_runtime.dart   # 通用 JS 插件运行时：JsPluginSession 经 flutter_js 执行插件脚本，桥接 HTTP 与 Cookie
+    └── syncnext_plugin_runtime.dart   # JS 插件运行时：可取消的脚本下载和串行调用、HTTP 与 Cookie 桥接
 ```
 
 ## 应用更新（`lib/data/update/`）
@@ -221,7 +221,7 @@ lib/features/
 ├── splash/
 │   └── splash_page.dart               # 冷启动品牌页：居中 Logo + 「Jive」词标、底部轻量加载；最短展示常量 splashMinHold
 ├── home/
-│   ├── home_page.dart                 # 首页壳：控制器装配、Feed/分类选中状态、跨源查找与不可用流程、我的频道管理
+│   ├── home_page.dart                 # 首页壳：控制器装配、首屏恢复时机与临时来源、Feed/分类选择、跨源查找和频道管理
 │   ├── category_channels_page.dart    # 「全部频道」全屏页：我的频道自适应网格（手机 4 列、平板 5–8 列）、编辑模式增删与拖拽排序、全部分类分组
 │   ├── widgets/
 │   │   ├── home_hot_banners.dart       # 热门循环轮播：图片磁盘缓存与相邻预解码、最多双并发预加载、图片就绪后自动切换、手动后 10 秒恢复及生命周期暂停
@@ -231,7 +231,8 @@ lib/features/
 │   │   ├── home_category_header.dart   # 固定分类栏：内嵌筛选侧栏入口、横滑筛选项、按需展开的子分类行与钉住 HeaderDelegate
 │   │   ├── home_recommended_body.dart  # 推荐流 body：状态视图、匹配进度横幅、加载更多控制与不可用候选列表
 │   │   ├── home_curated_body.dart      # 策展榜单 body：状态视图、匹配摘要、失败重试与继续加载
-│   │   ├── home_state_scroll_view.dart # 各 Feed 空/加载/错误状态容器：与网格共享 header slivers 和滚动控制器
+│   │   ├── home_source_progress.dart   # 首页全屏遮罩、同源复核/补页、分批探测进度和取消按钮
+│   │   ├── home_state_scroll_view.dart # 各 Feed 状态容器、首页重试/找源/查看全部与离线下载入口
 │   │   ├── home_back_to_top_button.dart # 返回顶部悬浮按钮：毛玻璃质感、滚动超阈值淡入
 │   │   ├── home_unavailable_dialog.dart # 不可用条目统一确认对话框：去搜索页或继续查找备用源
 │   │   ├── continue_watching_row.dart       # 首页续播条：只展示最近一条（剧集完播仍挂、电影过 2/3 不挂）；关闭或点其他影片后本进程隐藏
@@ -240,7 +241,8 @@ lib/features/
 │   │   └── recommendation_unavailable_section.dart # 推荐未匹配/歧义折叠区：默认海报、状态摘要与手动确认入口
 │   ├── controllers/
 │   │   ├── discovery_feed_controller.dart # 独立发现加载、分类及本地过期时钟，不依赖 VOD 源
-│   │   ├── paged_video_controller.dart      # 首页 VOD 源分页控制器：首屏缓存、后台验证、主动刷新和按需加载更多
+│   │   ├── paged_video_controller.dart      # 首屏状态、安装恢复页、保留刷新前内容和真实分页位置
+│   │   ├── home_source_recovery.dart        # 单轮同源复核与补页、候选排序、每批三个并发、首个有效结果与取消
 │   │   ├── curated_feed_controller.dart     # TMDB 策展 Feed：固定排名 Slot、逐项流式匹配、确定性去重、分页与可恢复会话
 │   │   ├── recommended_feed_controller.dart # NDJSON 候选边收边匹配/临时展示，done 提交与失败回滚；Tab/切源保留 Session，按来源重建匹配
 │   │   └── vod_feed_controller_base.dart    # 推荐/策展控制器公共基类：来源与查询池接线、来源指纹、池租约获取与检索证据记录
@@ -361,6 +363,12 @@ test/
 - `third_party/video_player_android/`：固定 2.9.5 的 Android 实现；改动清单见 `JIVE_PATCH.md`。新增 `LegacySurfaceProducer.java` 使用公开 SurfaceTexture 接口；`SurfaceCompatibilityFailure.java` 识别可供用户尝试兼容路径的海思初始化失败。
 
 公开页集成验收入口：`integration_test/pgyer_public_download_test.dart` 验证可见页面下载交接、完整 APK 和包校验，不确认安装。仅通过 `bash tool/run_public_page_acceptance.sh` 在专用模拟器运行；Flutter 集成测试结束会卸载 App，不可直接用于私人手机。
+
+### 首页首屏恢复回归
+
+- `test/data/vod_source/home_vod_browse_repository_test.dart`：快照有效期、身份检查、空刷新保留分页及限流冷却。
+- `test/features/home/home_source_recovery_test.dart`：候选资格、并发与超时、取消排队、共享订阅、迟到响应与补页快照。
+- `test/features/home/home_source_recovery_widget_test.dart`：全屏遮罩、系统返回、离线/前后台切换、过滤变更、临时来源和手选保护。
 
 ### 首页发现新增回归
 

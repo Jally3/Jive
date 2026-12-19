@@ -20,17 +20,23 @@ import '../../data/content/my_channels_store.dart';
 import '../../data/catalog/tmdb_catalog_repository.dart';
 import '../../data/history_repository.dart';
 import '../../data/library_repository.dart';
+import '../../data/network/diagnostic_http_client.dart';
+import '../../data/playback/trace/playback_trace_config.dart';
 import '../../data/recommendation/recommendation_repository.dart';
 import '../../data/recommendation/recommendation_client.dart';
 import '../../data/video_repository.dart';
 import '../../data/vod_source/home_vod_browse_repository.dart';
+import '../../data/vod_source/vod_source_customization_provider.dart';
+import '../../data/vod_source/vod_source_health_service.dart';
 import '../../data/vod_source/vod_source_preferences.dart';
+import '../../data/vod_source/vod_source_presentation.dart';
 import '../../data/vod_source/vod_source_registry.dart';
 import '../../domain/video.dart';
 import '../../domain/video_feed.dart';
 import '../../domain/video_search_target.dart';
 import '../../domain/tmdb_catalog.dart';
 import '../../domain/vod_source.dart';
+import '../../domain/vod_source_customization.dart';
 import '../../shared/app_toast.dart';
 import '../../shared/source_selector.dart';
 import '../../shared/video_grid.dart';
@@ -40,6 +46,7 @@ import '../search/search_launch_request.dart';
 import './category_channels_page.dart';
 import './widgets/continue_watching_row.dart';
 import './controllers/curated_feed_controller.dart';
+import './controllers/home_source_recovery.dart';
 import './support/curated_vod_search_pool.dart';
 import './support/home_scroll_memory.dart';
 import './controllers/paged_video_controller.dart';
@@ -48,8 +55,21 @@ import './widgets/home_back_to_top_button.dart';
 import './widgets/home_category_header.dart';
 import './widgets/home_curated_body.dart';
 import './widgets/home_recommended_body.dart';
+import './widgets/home_source_progress.dart';
 import './widgets/home_state_scroll_view.dart';
 import './widgets/home_unavailable_dialog.dart';
+
+/// App-scoped: rebuilding HomePage must not grant another automatic attempt.
+final _homeSessionProvider = Provider((ref) => _HomeSession());
+
+class _HomeSession {
+  final firstContent = PlaybackTraceConfig.enabled
+      ? (Stopwatch()..start())
+      : null;
+  bool started = false;
+  bool cancelled = false;
+  VodSource? temporary;
+}
 
 class HomePage extends ConsumerStatefulWidget {
   const HomePage({super.key, this.active});
@@ -109,13 +129,39 @@ class _HomePageState extends ConsumerState<HomePage> {
   final Map<int, GlobalKey> _leafTabKeys = {};
   final Set<String> _crossSourceSearchingIds = {};
   final CuratedVodSearchPool _curatedSearchPool = CuratedVodSearchPool();
+  late final _HomeSession _session;
+  HomeSourceRecovery? _recovery;
+  OverlayEntry? _progress;
+  LocalHistoryEntry? _progressBack;
+  int _visibilityEpoch = 0;
+  String? _recoveryNote;
+  bool _foreground = true;
+  ModalRoute<dynamic>? _route;
+
+  bool get _visibleAll =>
+      mounted &&
+      _foreground &&
+      (_route?.isCurrent ?? true) &&
+      (widget.active?.value ?? true) &&
+      _selectedFeed == VideoFeed.updated &&
+      selectedCategoryId == null;
 
   @override
   void initState() {
     super.initState();
+    _session = ref.read(_homeSessionProvider);
+    final lifecycle = WidgetsBinding.instance.lifecycleState;
+    _foreground = lifecycle == null || lifecycle == AppLifecycleState.resumed;
     widget.active?.addListener(_handleAppTabVisibility);
     _lifecycleListener = AppLifecycleListener(
-      onResume: _revalidateVisibleBrowse,
+      onStateChange: (state) {
+        _foreground = state == AppLifecycleState.resumed;
+        if (_foreground) {
+          _revalidateVisibleBrowse();
+        } else {
+          setState(_interrupt);
+        }
+      },
     );
     _discovery = DiscoveryFeedController(
       ref.read(homeDiscoveryRepositoryProvider),
@@ -126,9 +172,11 @@ class _HomePageState extends ConsumerState<HomePage> {
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    final current = ModalRoute.isCurrentOf(context) ?? true;
+    _route = ModalRoute.of(context);
+    final current = _route?.isCurrent ?? true;
     final returning = _routeIsCurrent == false && current;
     _routeIsCurrent = current;
+    if (!current) _interrupt();
     if (returning) {
       WidgetsBinding.instance.addPostFrameCallback(
         (_) => _revalidateVisibleBrowse(),
@@ -139,6 +187,7 @@ class _HomePageState extends ConsumerState<HomePage> {
   void _handleAppTabVisibility() {
     if (!mounted) return;
     if (widget.active?.value == false) {
+      _interrupt();
       _discoveryClick++;
       _discoveryProgress = null;
     }
@@ -152,18 +201,25 @@ class _HomePageState extends ConsumerState<HomePage> {
   void _revalidateVisibleBrowse() {
     final browse = controller;
     if (!mounted ||
+        !_foreground ||
+        _recovery != null ||
         _routeIsCurrent == false ||
         widget.active?.value == false ||
         _selectedFeed != VideoFeed.updated ||
         browse == null) {
       return;
     }
-    unawaited(browse.revalidate());
+    if (!_session.started && _visibleAll) {
+      unawaited(_loadBrowse(browse));
+    } else if (browse.items.isNotEmpty) {
+      unawaited(browse.revalidate());
+    }
     unawaited(_loadCategories(browse.source));
   }
 
   @override
   void dispose() {
+    _interrupt();
     widget.active?.removeListener(_handleAppTabVisibility);
     _lifecycleListener.dispose();
     controller?.removeListener(_changed);
@@ -353,11 +409,13 @@ class _HomePageState extends ConsumerState<HomePage> {
       ? '${source.id}|${_selectedFeed.name}'
       : '${source.id}|${_selectedFeed.name}|${_selectedFeed == VideoFeed.doubanPopular ? _discovery.scope.name : _catalogScope.name}';
 
-  void _ensureController(VodSource source) {
+  void _ensureController(VodSource source, {VideoPage? firstPage}) {
     final sourceFingerprint = curatedVodSourceFingerprint(source);
     if (controller != null && _activeSourceFingerprint == sourceFingerprint) {
       return;
     }
+    _interrupt();
+    _recoveryNote = null;
     _discoveryOpener?.cancel();
     _discoveryOpener = null;
     _discoveryClick++;
@@ -428,7 +486,12 @@ class _HomePageState extends ConsumerState<HomePage> {
     _myChannelIds = null;
     unawaited(_loadMyChannels(source, browse));
     if (_selectedFeed == VideoFeed.updated) {
-      unawaited(browse.loadInitial());
+      if (!_session.started && !_visibleAll) return;
+      if (firstPage != null) {
+        browse.installPage(firstPage);
+      } else {
+        unawaited(_loadBrowse(browse));
+      }
       unawaited(_loadCategories(source));
     } else if (_selectedFeed == VideoFeed.recommended) {
       final recommendation = recommendedController!;
@@ -515,6 +578,8 @@ class _HomePageState extends ConsumerState<HomePage> {
 
   /// 有子分类时，首次点击恢复上次选择或选中第一项，并展开子分类。
   Future<void> _selectRoot(int? rootId, {bool expandChildren = false}) async {
+    _interrupt();
+    _recoveryNote = null;
     final children = _children[rootId] ?? const <VideoCategory>[];
     if (rootId != null && children.isNotEmpty) {
       if (expandChildren && _selectedRootId == rootId) {
@@ -552,6 +617,8 @@ class _HomePageState extends ConsumerState<HomePage> {
     int leafId, {
     bool expandChildren = false,
   }) async {
+    _interrupt();
+    _recoveryNote = null;
     _scrollMemory.reset();
     setState(() {
       _leafTabsExpanded = expandChildren;
@@ -569,6 +636,8 @@ class _HomePageState extends ConsumerState<HomePage> {
 
   Future<void> _selectFeed(VodSource source, VideoFeed feed) async {
     if (_selectedFeed == feed) return;
+    _interrupt();
+    _recoveryNote = null;
     if (feed != VideoFeed.updated &&
         feed != VideoFeed.doubanPopular &&
         !source.search) {
@@ -732,15 +801,17 @@ class _HomePageState extends ConsumerState<HomePage> {
     final opener = _discoveryOpener ??= DiscoveryItemOpener(service);
     final click = ++_discoveryClick;
     final fingerprint = curatedVodSourceFingerprint(source);
-    bool current() =>
-        mounted &&
-        click == _discoveryClick &&
-        _activeSourceFingerprint == fingerprint &&
-        ref.read(selectedVodSourceProvider).value != null &&
-        curatedVodSourceFingerprint(
-              ref.read(selectedVodSourceProvider).value!,
-            ) ==
-            fingerprint;
+    bool current() {
+      if (!mounted ||
+          click != _discoveryClick ||
+          _activeSourceFingerprint != fingerprint) {
+        return false;
+      }
+      final effective = _effectiveSource();
+      return effective != null &&
+          curatedVodSourceFingerprint(effective) == fingerprint;
+    }
+
     if (_discoveryProgress != null) setState(() => _discoveryProgress = null);
     final delay = Timer(const Duration(milliseconds: 400), () {
       if (current() && ModalRoute.of(context)?.isCurrent == true) {
@@ -780,9 +851,13 @@ class _HomePageState extends ConsumerState<HomePage> {
       alternatives: alternatives,
       onOpen: _open,
       onRetry: () => _openDiscovery(item, source),
-      onSearchAll: () => ref
-          .read(searchLaunchRequestProvider.notifier)
-          .launch(keyword: item.title, sourceId: source.id),
+      onSearchAll: () {
+        final saved = ref.read(selectedVodSourceProvider).value;
+        if (saved == null) return;
+        ref
+            .read(searchLaunchRequestProvider.notifier)
+            .launch(keyword: item.title, sourceId: saved.id);
+      },
       onSearch: (other) => ref
           .read(searchLaunchRequestProvider.notifier)
           .launch(
@@ -1044,6 +1119,18 @@ class _HomePageState extends ConsumerState<HomePage> {
 
   @override
   Widget build(BuildContext context) {
+    ref.listen(manualSourceSelectionProvider, (_, _) {
+      _interrupt();
+      setState(() {
+        _session.temporary = null;
+        _recoveryNote = null;
+      });
+    });
+    ref.listen(vodSourceRegistryProvider, (_, next) {
+      if (next.isLoading || next.hasError || _effectiveSource() == null) {
+        _interrupt();
+      }
+    });
     // 内容过滤开关变化：丢弃旧控制器，由 _ensureController 用重建后的
     // repository（含新开关状态）重新加载列表与分类。
     // 首次从 loading 解析出默认值时不算变化，避免启动时双重加载。
@@ -1051,6 +1138,7 @@ class _HomePageState extends ConsumerState<HomePage> {
       final before = previous?.value;
       final after = next.value;
       if (before == null || after == null || before == after) return;
+      _interrupt();
       _scrollMemory.resetAfterBuild();
       controller?.removeListener(_changed);
       controller?.dispose();
@@ -1067,6 +1155,12 @@ class _HomePageState extends ConsumerState<HomePage> {
       setState(() {});
     });
     final sourceState = ref.watch(selectedVodSourceProvider);
+    ref.watch(vodSourceCustomizationsProvider);
+    // A saved opt-out must be resolved before the first cache key is chosen.
+    if (ref.watch(contentFilterEnabledProvider).isLoading &&
+        controller == null) {
+      return const AppLoadingView();
+    }
     return sourceState.when(
       loading: () => const SafeArea(
         bottom: false,
@@ -1079,7 +1173,9 @@ class _HomePageState extends ConsumerState<HomePage> {
           onRetry: () => ref.invalidate(selectedVodSourceProvider),
         ),
       ),
-      data: (source) {
+      data: (saved) {
+        final source = _effectiveSource() ?? saved;
+        if (source.id == saved.id) _session.temporary = null;
         _ensureController(source);
         // Preserve the bottom inset for the grid beneath the floating navigation.
         return SafeArea(
@@ -1348,6 +1444,8 @@ class _HomePageState extends ConsumerState<HomePage> {
               alignment: AlignmentDirectional.centerEnd,
               heightFactor: 1,
               child: SourceIndicatorButton(
+                overrideSelectedId: _session.temporary?.id,
+                temporaryHome: _session.temporary != null,
                 compact: compact,
                 nameCharacterLimit: _isPhone ? 2 : null,
                 style: overArtwork
@@ -1392,8 +1490,273 @@ class _HomePageState extends ConsumerState<HomePage> {
     await ref.read(contentFilterEnabledProvider.notifier).setEnabled(!enabled);
   }
 
+  VodSource? _effectiveSource() {
+    final saved = ref.read(selectedVodSourceProvider).value;
+    final temporary = _session.temporary;
+    if (temporary == null || saved == null) return saved;
+    final registry = ref.read(vodSourceRegistryProvider).value;
+    final live = registry?.findById(temporary.id);
+    return live != null &&
+            live.enabled &&
+            live.isHttps &&
+            registry!.adapterFor(live) != null &&
+            connectionFingerprint(live) == connectionFingerprint(temporary)
+        ? live
+        : saved;
+  }
+
+  void _interrupt() {
+    _visibilityEpoch++;
+    _recovery?.cancel();
+    _recovery = null;
+    _removeProgress();
+  }
+
+  Future<void> _showProgress(HomeSourceRecovery round, String reason) {
+    final entry = OverlayEntry(
+      builder: (_) => HomeSourceProgress(
+        reason: reason,
+        recovery: round,
+        onCancel: _cancelRecovery,
+      ),
+    );
+    _progress = entry;
+    _route?.addLocalHistoryEntry(
+      _progressBack = LocalHistoryEntry(
+        impliesAppBarDismissal: false,
+        onRemove: () {
+          if (_progressBack != null) _cancelRecovery();
+        },
+      ),
+    );
+    Overlay.of(context, rootOverlay: true).insert(entry);
+    // The barrier, cancellation and initial progress must paint first.
+    return WidgetsBinding.instance.endOfFrame;
+  }
+
+  void _removeProgress() {
+    final back = _progressBack;
+    _progressBack = null;
+    back?.remove();
+    _progress?.remove();
+    _progress?.dispose();
+    _progress = null;
+  }
+
+  void _cancelRecovery() {
+    if (_recovery == null) return;
+    _session.cancelled = true;
+    _recovery!.cancel(byUser: true);
+    setState(_interrupt);
+  }
+
+  Future<void> _loadBrowse(
+    PagedVideoController browse, {
+    bool refresh = false,
+  }) async {
+    if (_recovery != null || (refresh && browse.loading)) return;
+    final epoch = _visibilityEpoch;
+    final health = ref.read(sourceHealthServiceProvider);
+    final network = health.networkSession;
+    final eligible =
+        _visibleAll && browse.items.isEmpty && (refresh || !_session.started);
+    if (_visibleAll) _session.started = true;
+    _recoveryNote = null;
+    final load = refresh ? browse.refresh() : browse.loadInitial();
+    final generation = browse.generation;
+    await load;
+    if (!eligible ||
+        !_visibleAll ||
+        epoch != _visibilityEpoch ||
+        !identical(controller, browse) ||
+        browse.generation != generation ||
+        network != health.networkSession ||
+        browse.items.isNotEmpty) {
+      return;
+    }
+    final failure = browse.firstPageFailure;
+    if (failure != null &&
+        SourceHealthService.classifyError(failure) ==
+            SourceFailureReason.cancelled) {
+      return;
+    }
+    final step = failure != null
+        ? HomeRecoveryStep.candidates
+        : browse.firstPageFromCache
+        ? HomeRecoveryStep.recheck
+        : browse.hasMore
+        ? HomeRecoveryStep.nextPage
+        : HomeRecoveryStep.candidates;
+    // Manual selection or cancellation protects against crossing sources.
+    // An explicit retry may still need page two of the same source.
+    final allowAlternatives =
+        !_session.cancelled && ref.read(manualSourceSelectionProvider) == 0;
+    if (!allowAlternatives &&
+        (!refresh || step == HomeRecoveryStep.candidates)) {
+      return;
+    }
+    await _recover(
+      browse,
+      step,
+      manual: false,
+      allowAlternatives: allowAlternatives,
+    );
+  }
+
+  Future<void> _recover(
+    PagedVideoController browse,
+    HomeRecoveryStep step, {
+    required bool manual,
+    bool allowAlternatives = true,
+  }) async {
+    final health = ref.read(sourceHealthServiceProvider);
+    if (!_visibleAll ||
+        _recovery != null ||
+        browse.loading ||
+        browse.items.isNotEmpty ||
+        ref.read(vodSourceRegistryProvider).value == null) {
+      return;
+    }
+    if (health.isOffline) return;
+    final generation = browse.generation;
+    final epoch = _visibilityEpoch;
+    final filter = ref.read(contentFilterEnabledProvider).value ?? true;
+    bool current() {
+      if (!_visibleAll ||
+          _visibilityEpoch != epoch ||
+          !identical(controller, browse) ||
+          browse.generation != generation ||
+          (ref.read(contentFilterEnabledProvider).value ?? true) != filter) {
+        return false;
+      }
+      final source = _effectiveSource();
+      return source != null &&
+          source.enabled &&
+          curatedVodSourceFingerprint(source) == _activeSourceFingerprint;
+    }
+
+    final settings =
+        ref.read(vodSourceCustomizationsProvider).value ??
+        VodSourceCustomizations();
+    final round = HomeSourceRecovery(
+      source: browse.source,
+      browse: ref.read(homeVodBrowseRepositoryProvider),
+      registry: () => ref.read(vodSourceRegistryProvider).value,
+      health: health,
+      settings: settings,
+      allowAlternatives: allowAlternatives,
+      isCurrent: current,
+    );
+    final failure = browse.firstPageFailure;
+    final failureReason = failure == null
+        ? null
+        : SourceHealthService.classifyError(failure);
+    final cooling =
+        PlaybackTraceConfig.enabled &&
+        failureReason == SourceFailureReason.unknown &&
+        health.stateFor(browse.source, SourceCapability.list).status ==
+            SourceHealthStatus.cooling;
+    final reason = failure == null
+        ? '当前来源暂无可展示的影片'
+        : failureReason == SourceFailureReason.timeout
+        ? '当前来源响应超时'
+        : '当前来源暂时无法加载';
+    final defaultId = ref.read(selectedVodSourceProvider).value?.id;
+    final elapsed = PlaybackTraceConfig.enabled ? Stopwatch() : null;
+    var outcome = 'interrupted';
+    String? winner;
+    setState(() {
+      _recovery = round;
+      _recoveryNote = null;
+    });
+    try {
+      final match = await round.run(
+        start: step,
+        beforeProbe: () async {
+          if (!current()) return;
+          elapsed?.start();
+          await _showProgress(round, reason);
+        },
+      );
+      if (!mounted || !current() || round.cancelled) return;
+      if (match == null) {
+        if (!allowAlternatives) {
+          outcome = 'currentEmpty';
+          return;
+        }
+        outcome = round.total == 0 ? 'noCandidates' : 'exhausted';
+        _recoveryNote = round.total == 0 ? '暂无可探测的备用来源' : '本次未找到可展示影片的来源';
+        return;
+      }
+      if (!round.canCommit(match.source)) return;
+      winner = match.source.id;
+      outcome = round.step.name;
+      if (!match.fromCache) {
+        unawaited(round.browse.rememberPage(match.source, match.page));
+      }
+      if (match.source.id == browse.source.id) {
+        browse.installPage(match.page);
+      } else {
+        _useMatch(match, settings);
+      }
+    } finally {
+      if (PlaybackTraceConfig.enabled) {
+        writeDiagnostic('JIVE_HOME_RECOVERY', {
+          'sourceId': browse.source.id,
+          'defaultId': defaultId,
+          'manual': manual,
+          'reason': cooling ? 'cooling' : failureReason?.name ?? 'empty',
+          'outcome': round.cancelledByUser ? 'cancelled' : outcome,
+          'winner': winner,
+          'elapsedMs': elapsed?.elapsedMilliseconds,
+          'batches': round.batch,
+          'requests': round.networkRequests,
+          'cacheHits': round.cacheHits,
+          'completed': round.completed,
+          'total': round.total,
+        });
+      }
+      if (identical(_recovery, round)) {
+        _removeProgress();
+        setState(() => _recovery = null);
+      }
+      round.dispose();
+    }
+  }
+
+  void _useMatch(HomeSourceMatch match, VodSourceCustomizations settings) {
+    final saved = ref.read(selectedVodSourceProvider).requireValue;
+    _session.temporary = saved.id == match.source.id ? null : match.source;
+    _ensureController(match.source, firstPage: match.page);
+    final name = vodSourceDisplayName(match.source, settings);
+    if (_session.temporary == null) {
+      showAppToast(context, '首页已切回$name');
+      return;
+    }
+    showAppToast(
+      context,
+      '首页已临时切换到$name',
+      actionLabel: '切回${vodSourceDisplayName(saved, settings)}',
+      onAction: () async {
+        if (!mounted ||
+            !identical(_session.temporary, match.source) ||
+            ref.read(selectedVodSourceProvider).value?.id != saved.id) {
+          return;
+        }
+        try {
+          await ref.read(selectedVodSourceProvider.notifier).select(saved);
+        } catch (_) {
+          if (mounted) showAppToast(context, '来源切换失败，请重试');
+        }
+      },
+    );
+  }
+
   Future<void> _refreshBrowse(PagedVideoController browse) async {
-    await Future.wait([browse.refresh(), _discovery.load(forceRefresh: true)]);
+    await Future.wait([
+      _loadBrowse(browse, refresh: true),
+      _discovery.load(forceRefresh: true),
+    ]);
     final error = browse.error;
     if (mounted &&
         identical(controller, browse) &&
@@ -1424,21 +1787,8 @@ class _HomePageState extends ConsumerState<HomePage> {
     if (c == null) {
       return _loadingStateView(source);
     }
-    if (c.items.isEmpty && c.loading) {
+    if (c.items.isEmpty && (c.loading || _recovery != null)) {
       return _loadingStateView(source);
-    }
-    if (c.items.isEmpty && c.error != null) {
-      return homeStateScrollView(
-        headerSlivers: _homeHeaderSlivers(source),
-        sidebarWidth: _reservedSidebarWidth,
-        controller: _scrollMemory.scrollController,
-        state: AppErrorView(
-          message: c.error!,
-          onRetry: c.refresh,
-          secondaryLabel: '切换来源',
-          secondaryAction: () => SourceSelectorSheet.show(context),
-        ),
-      );
     }
     if (c.items.isEmpty) {
       return RefreshIndicator(
@@ -1448,9 +1798,31 @@ class _HomePageState extends ConsumerState<HomePage> {
           headerSlivers: _homeHeaderSlivers(source),
           sidebarWidth: _reservedSidebarWidth,
           controller: _scrollMemory.scrollController,
-          state: const AppEmptyView(message: '暂时没有内容'),
+          state: HomeBrowseUnavailable(
+            health: ref.watch(sourceHealthServiceProvider),
+            error: c.error,
+            note: _recoveryNote,
+            onRetry: () => _loadBrowse(c, refresh: true),
+            onFind: selectedCategoryId == null
+                ? () => _recover(c, HomeRecoveryStep.candidates, manual: true)
+                : null,
+            onViewAll: () => _selectRoot(null),
+            onSelectSource: () => SourceSelectorSheet.show(
+              context,
+              selectedId: source.id,
+              temporaryHome: _session.temporary != null,
+            ),
+          ),
         ),
       );
+    }
+    final firstContent = _session.firstContent;
+    if (firstContent != null && firstContent.isRunning && _visibleAll) {
+      firstContent.stop();
+      writeDiagnostic('JIVE_HOME_FIRST_CONTENT', {
+        'sourceId': source.id,
+        'elapsedMs': firstContent.elapsedMilliseconds,
+      });
     }
     return NotificationListener<ScrollNotification>(
       onNotification: (event) {
@@ -1463,7 +1835,14 @@ class _HomePageState extends ConsumerState<HomePage> {
         if (showTop != _scrollMemory.showBackToTop.value) {
           _scrollMemory.showBackToTop.value = showTop;
         }
-        if (event.metrics.extentAfter < 400) c.loadMore();
+        final towardEnd = switch (event) {
+          ScrollUpdateNotification() =>
+            (event.scrollDelta ?? 0) > 0 &&
+                event.metrics.pixels > event.metrics.minScrollExtent,
+          OverscrollNotification() => event.overscroll > 0,
+          _ => false,
+        };
+        if (towardEnd && event.metrics.extentAfter < 400) c.loadMore();
         return false;
       },
       child: RefreshIndicator(

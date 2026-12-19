@@ -150,6 +150,12 @@ void main() {
     await tester.pumpAndSettle();
     expect(adapter.requestedCategories, [null, 2]);
     expect(find.text('暂时没有内容'), findsOneWidget);
+    expect(find.text('自动找源'), findsNothing);
+    expect(find.text('切换来源'), findsOneWidget);
+    await tester.tap(find.text('查看全部'));
+    await tester.pumpAndSettle();
+    expect(find.text('影片0'), findsOneWidget);
+    expect(adapter.requestedCategories, [null, 2]);
   });
 
   testWidgets('sensitive categories are hidden by default', (tester) async {

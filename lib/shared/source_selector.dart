@@ -16,29 +16,107 @@ import 'app_toast.dart';
 import 'source_personalization.dart';
 import 'source_health_dialog.dart';
 
-class SourceSelectorSheet extends StatelessWidget {
-  const SourceSelectorSheet({super.key, this.selectedId});
+class SourceSelectorSheet extends ConsumerWidget {
+  const SourceSelectorSheet({
+    super.key,
+    this.selectedId,
+    this.temporaryHome = false,
+  });
 
   static const collectionTabLabel = vodCollectionTabLabel;
   static const siteTabLabel = vodSiteTabLabel;
   static const siteTabHint = vodSiteTabHint;
   final String? selectedId;
+  final bool temporaryHome;
 
-  static Future<void> show(BuildContext context, {String? selectedId}) =>
-      showModalBottomSheet<void>(
-        context: context,
-        isScrollControlled: true,
-        constraints: const BoxConstraints(maxWidth: 600),
-        builder: (_) => SourceSelectorSheet(selectedId: selectedId),
-      );
-
-  @override
-  Widget build(BuildContext context) => SafeArea(
-    child: SizedBox(
-      height: MediaQuery.sizeOf(context).height * .78,
-      child: SourcePanel(selectedId: selectedId),
+  static Future<void> show(
+    BuildContext context, {
+    String? selectedId,
+    bool temporaryHome = false,
+  }) => showModalBottomSheet<void>(
+    context: context,
+    isScrollControlled: true,
+    constraints: const BoxConstraints(maxWidth: 600),
+    builder: (_) => SourceSelectorSheet(
+      selectedId: selectedId,
+      temporaryHome: temporaryHome,
     ),
   );
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final current = temporaryHome
+        ? ref.watch(vodSourceRegistryProvider).value?.findById(selectedId ?? '')
+        : null;
+    final saved = temporaryHome
+        ? ref.watch(selectedVodSourceProvider).value
+        : null;
+    final settings = temporaryHome
+        ? ref.watch(vodSourceCustomizationsProvider).value
+        : null;
+    final height = MediaQuery.sizeOf(context).height * .78;
+    return SafeArea(
+      child: SizedBox(
+        height: height,
+        child: Column(
+          children: [
+            if (current != null && saved != null && current != saved)
+              ConstrainedBox(
+                constraints: BoxConstraints(maxHeight: height * .38),
+                child: SingleChildScrollView(
+                  padding: const EdgeInsets.fromLTRB(16, 16, 16, 0),
+                  child: Column(
+                    children: [
+                      Text('首页临时来源：${vodSourceDisplayName(current, settings)}'),
+                      Text('默认来源：${vodSourceDisplayName(saved, settings)}'),
+                      Wrap(
+                        alignment: WrapAlignment.center,
+                        children: [
+                          TextButton(
+                            onPressed: () => _selectSource(context, ref, saved),
+                            child: Text(
+                              '切回${vodSourceDisplayName(saved, settings)}',
+                            ),
+                          ),
+                          TextButton(
+                            onPressed: () =>
+                                _selectSource(context, ref, current),
+                            child: Text(
+                              '将${vodSourceDisplayName(current, settings)}设为默认',
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            Expanded(child: SourcePanel(selectedId: selectedId)),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+Future<void> _selectSource(
+  BuildContext context,
+  WidgetRef ref,
+  VodSource source, {
+  bool isPage = false,
+}) async {
+  final route = ModalRoute.of(context);
+  try {
+    await ref.read(selectedVodSourceProvider.notifier).select(source);
+    if (!context.mounted || route?.isCurrent != true) return;
+    if (isPage) {
+      showAppToast(context, '当前来源已切换');
+    } else {
+      Navigator.pop(context);
+    }
+  } catch (_) {
+    if (context.mounted) showAppToast(context, '来源切换失败，请重试');
+  }
 }
 
 /// Both entry points use the same mode, filters, source actions and health state.
@@ -400,23 +478,12 @@ class _SourcePanelState extends ConsumerState<SourcePanel> {
                   : () => _check(item.source),
               onSelect: _managing
                   ? null
-                  : () async {
-                      final route = ModalRoute.of(context);
-                      try {
-                        await ref
-                            .read(selectedVodSourceProvider.notifier)
-                            .select(item.source);
-                        if (mounted && route?.isCurrent == true) {
-                          if (widget.isPage) {
-                            showAppToast(context, '当前来源已切换');
-                          } else {
-                            Navigator.pop(context);
-                          }
-                        }
-                      } catch (_) {
-                        if (mounted) showAppToast(context, '来源切换失败，请重试');
-                      }
-                    },
+                  : () => _selectSource(
+                      context,
+                      ref,
+                      item.source,
+                      isPage: widget.isPage,
+                    ),
             ),
             const Divider(height: 1, indent: 16, endIndent: 16),
           ],
@@ -542,11 +609,13 @@ class SourceIndicatorButton extends ConsumerWidget {
   const SourceIndicatorButton({
     super.key,
     this.overrideSelectedId,
+    this.temporaryHome = false,
     this.style,
     this.compact = false,
     this.nameCharacterLimit,
   });
   final String? overrideSelectedId;
+  final bool temporaryHome;
   final ButtonStyle? style;
   final bool compact;
   final int? nameCharacterLimit;
@@ -583,6 +652,10 @@ class SourceIndicatorButton extends ConsumerWidget {
                     style: labelStyle,
                   ),
           ),
+          if (temporaryHome) ...[
+            const SizedBox(width: 4),
+            Text('临时', style: labelStyle),
+          ],
           const SizedBox(width: 4),
           ExcludeSemantics(
             child: Text('▾', style: TextStyle(fontSize: compact ? 10 : 13)),
@@ -596,8 +669,11 @@ class SourceIndicatorButton extends ConsumerWidget {
       ),
       child: TextButton(
         key: const ValueKey('source-indicator-button'),
-        onPressed: () =>
-            SourceSelectorSheet.show(context, selectedId: overrideSelectedId),
+        onPressed: () => SourceSelectorSheet.show(
+          context,
+          selectedId: overrideSelectedId,
+          temporaryHome: temporaryHome,
+        ),
         style: (style ?? const ButtonStyle()).merge(
           TextButton.styleFrom(
             foregroundColor: context.appColors.secondary,

@@ -309,7 +309,12 @@ void main() {
         'source_health_s0':
             '{"ok":true,"latencyMs":12,"checkedAt":"2026-10-28T12:00:00"}',
       });
-      await _pumpSheet(tester, sources: _sources(1));
+      final service = SourceHealthService(
+        clock: () => DateTime(2026, 10, 29),
+        preferences: SharedPreferences.getInstance,
+      );
+      addTearDown(service.dispose);
+      await _pumpSheet(tester, sources: _sources(1), healthService: service);
       await _enterManagement(tester);
       expect(find.textContaining('列表可用'), findsOneWidget);
       await tester.tap(find.text('搜索尚未验证'));

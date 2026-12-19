@@ -97,7 +97,7 @@ class OlevodAdapter implements VodSourceAdapter, CancellableVodSourceAdapter {
     final list = _asList(_dataMap(json)['list']);
     final items = <Video>[];
     for (final item in list) {
-      if (item is! Map) continue;
+      if (item is! Map || _str(item['name']).isEmpty) continue;
       final video = _videoFromCard(
         source,
         Map<String, dynamic>.from(item),
@@ -109,7 +109,7 @@ class OlevodAdapter implements VodSourceAdapter, CancellableVodSourceAdapter {
     return VideoPage(
       items: items,
       page: page,
-      pageCount: items.length >= spec.pageSize ? page + 1 : page,
+      pageCount: list.length >= spec.pageSize ? page + 1 : page,
     );
   }
 

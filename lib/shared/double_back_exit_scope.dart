@@ -66,7 +66,8 @@ class _DoubleBackExitScopeState extends State<DoubleBackExitScope> {
 
   @override
   Widget build(BuildContext context) => PopScope<Object?>(
-    canPop: false,
+    // Let a transient UI with a local history entry consume back first.
+    canPop: ModalRoute.canPopOf(context) ?? false,
     onPopInvokedWithResult: _onPopInvoked,
     child: widget.child,
   );

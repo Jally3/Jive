@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -66,7 +67,10 @@ class _ScriptedSession implements SyncnextPluginSession {
     String? url,
     String? pluginKey,
     Duration? timeout,
+    PluginRequest? request,
   }) async {
+    request?.checkActive();
+    request?.onDispatch?.call();
     calls.add('$functionName|$url');
     final handler = handlers[functionName];
     if (handler == null) {
@@ -321,6 +325,85 @@ void main() {
       );
       expect(playable.url.toString(), 'https://cdn.example.com/12.m3u8');
       expect(playable.format, PlaybackFormat.hls);
+    },
+  );
+
+  test('a catalog card needs a real title and a usable detail URL', () async {
+    final session = _ScriptedSession(_config(), {
+      'buildMedias': (_, _) => const PluginInvokeResult(
+        type: 'medias',
+        payload: [
+          {'id': '123', 'title': '无法打开'},
+          {'id': 'https://site.test/123', 'title': ' '},
+          {'detailURLString': 'https://site.test/24'},
+          {'id': 'https://site.test/25', 'title': '有效影片'},
+        ],
+      ),
+    });
+    final adapter = SyncnextPluginAdapter(
+      http.Client(),
+      sessionFactory: ({required client, required pluginConfigUri}) async =>
+          session,
+    );
+    expect((await adapter.fetchPage(_source)).items.single.title, '有效影片');
+  });
+
+  test(
+    'cancelling while opening the session preserves a shared categories reader',
+    () async {
+      final opened = Completer<SyncnextPluginSession>();
+      final session = _ScriptedSession(_config(), {});
+      var opens = 0;
+      final adapter = SyncnextPluginAdapter(
+        http.Client(),
+        sessionFactory: ({required client, required pluginConfigUri}) {
+          opens++;
+          return opened.future;
+        },
+      );
+      final repo = VideoRepositoryImpl(adapterResolver: (_) => adapter);
+      addTearDown(repo.dispose);
+      final stop = Completer<void>();
+      final result = repo.fetchPageCancellable(
+        _source,
+        abortTrigger: stop.future,
+      );
+      final categories = adapter.fetchCategories(_source);
+      stop.complete();
+      await expectLater(result, throwsA(isA<http.RequestAbortedException>()));
+      opened.complete(session);
+      expect(await categories, hasLength(2));
+      expect(opens, 1);
+      expect(session.calls, isEmpty);
+    },
+  );
+
+  test(
+    'abandoned initialization cannot dispatch script or mirror downloads',
+    () async {
+      final requested = <Uri>[];
+      final config = Completer<http.Response>();
+      final started = Completer<void>();
+      final adapter = SyncnextPluginAdapter(
+        MockClient((request) async {
+          requested.add(request.url);
+          if (!started.isCompleted) started.complete();
+          return config.future;
+        }),
+      );
+      final repo = VideoRepositoryImpl(adapterResolver: (_) => adapter);
+      addTearDown(repo.dispose);
+      final stop = Completer<void>();
+      final result = repo.fetchPageCancellable(
+        _source,
+        abortTrigger: stop.future,
+      );
+      await started.future;
+      stop.complete();
+      await expectLater(result, throwsA(isA<http.RequestAbortedException>()));
+      config.complete(http.Response('offline', 503));
+      await Future<void>.delayed(Duration.zero);
+      expect(requested, [_source.pluginConfigUri]);
     },
   );
 
