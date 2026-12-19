@@ -4,6 +4,13 @@ part of '../player_page.dart';
 /// 长按 2 倍速（含缓冲自动回退与一次重试）。
 mixin PlayerScreenGestures on PlayerStateBase {
   void _screenLongPressStart(LongPressStartDetails details, double width) {
+    if (_rightKeyHold != null) return;
+    _startSpeedBoost();
+    if (speedBoosting.value) unawaited(HapticFeedback.lightImpact());
+  }
+
+  @override
+  void _startSpeedBoost() {
     final current = controller;
     if (current == null ||
         !current.value.isInitialized ||
@@ -22,7 +29,6 @@ mixin PlayerScreenGestures on PlayerStateBase {
     }
     controlsTimer?.cancel();
     if (current.value.isPlaying) {
-      unawaited(HapticFeedback.lightImpact());
       speedBoosting.value = true;
       speedBoostFallback.value = current.value.isBuffering;
       _speedBoostRetried = false;
@@ -75,6 +81,7 @@ mixin PlayerScreenGestures on PlayerStateBase {
   }
 
   void _screenLongPressEnd() {
+    if (_rightKeyHold != null) return;
     final current = controller;
     if (screenSeeking.value) {
       unawaited(_commitScreenSeek());
@@ -90,7 +97,7 @@ mixin PlayerScreenGestures on PlayerStateBase {
   }
 
   void _screenLongPressCancel() {
-    _stopSpeedBoost(controller);
+    if (_rightKeyHold == null) _stopSpeedBoost(controller);
     if (screenSeeking.value) {
       screenSeeking.value = false;
       unawaited(_seekCancel());
@@ -206,6 +213,8 @@ mixin PlayerScreenGestures on PlayerStateBase {
 
   @override
   void _stopSpeedBoost(VideoPlayerController? current) {
+    _rightKeyHold?.cancel();
+    _rightKeyHold = null;
     if (!speedBoosting.value) return;
     _speedBoostRetryTimer?.cancel();
     _speedBoostRetryTimer = null;
