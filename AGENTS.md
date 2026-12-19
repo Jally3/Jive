@@ -39,6 +39,14 @@ Follow `flutter_lints` from `analysis_options.yaml`. Use two-space indentation, 
 
 Tests use `flutter_test` and cover repositories, playback state, controllers, widgets, and UI components. Add focused tests alongside behavior changes, using `_test.dart` and descriptive test/group names. Run `fvm flutter analyze` and `fvm flutter test` before a PR. There is no numeric coverage threshold, but new data and playback logic should include regression coverage.
 
+### OpenCode test execution rules
+
+- Prefer `fvm flutter test` for routine Flutter verification. Run native UI automation only when the scenario requires it.
+- Before each test run or retry, check system memory pressure (on macOS: `sysctl -n kern.memorystatus_vm_pressure_level`). At warning or critical pressure, suspend all new tests, including queued runs, until pressure returns to normal (`1` on macOS).
+- Run only one `xcodebuild` test job at a time across sessions, agents, and temporary workspaces on this Mac. Check for an existing test job before launching another, including `test-without-building`. Wait for the process to exit even if XCTest has reported completion.
+- Set a finite wall-clock timeout for every automated test run. Track the process tree and arrange cleanup on failure, timeout, or cancellation. Terminate only processes started by that run, allow a grace period, then force-stop any remaining owned processes. A tool timeout that backgrounds the command does not count as cleanup.
+- After a failure, timeout, or cancellation, verify that the previous test command and its test subprocesses have all exited before retrying. If exit cannot be confirmed, stop and report the remaining processes instead of retrying.
+
 ## Commit & Pull Request Guidelines
 
 Recent commits are short, feature-focused descriptions (for example, `Initialize Jive with enhanced player controls` and `首页优化v2`). Keep commits scoped, descriptive, and preferably imperative. PRs should explain the user-visible change, list validation commands, link relevant docs/issues, and include screenshots or a recording for UI changes. Call out platform, API, dependency, or configuration changes.
