@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -7,8 +8,15 @@ import '../../domain/video.dart';
 import '../../domain/video_feed.dart';
 import '../../domain/vod_source.dart';
 import '../cache/single_flight.dart';
+import '../content/category_blocklist.dart';
 import '../content/content_filter_policy.dart';
+import '../network/diagnostic_http_client.dart';
+import '../playback/trace/playback_trace_config.dart';
 import '../video_repository.dart';
+import 'adapters/age_adapter.dart';
+import 'adapters/olevod_adapter.dart';
+import 'adapters/syncnext_plugin_adapter.dart';
+import 'adapters/syncnext_plugin_models.dart';
 import 'vod_source_health_service.dart';
 
 final homeVodBrowseRepositoryProvider = Provider<HomeVodBrowseRepository>(
@@ -45,10 +53,54 @@ class HomeVodBrowseRepository {
   final DateTime Function() _now;
   final _snapshots = <String, _BrowseSnapshot>{};
   final _requests = SingleFlight<Object>();
+  final _pages = <String, _PageFlight>{};
   final _sourceQueues = <String, AsyncMutex>{};
   final _storageWrites = AsyncMutex();
   Future<void>? _reading;
   SharedPreferences? _preferences;
+
+  VideoPage _visiblePage(VodSource source, VideoPage page, bool filter) {
+    final seen = <String>{};
+    final items = page.items
+        .where(
+          (item) =>
+              item.sourceId == source.id &&
+              item.sourceVideoId.trim().isNotEmpty &&
+              (source.adapterType != SyncnextPluginAdapter.adapterTypeName ||
+                  isPluginDetailUrl(item.sourceVideoId)) &&
+              item.title.trim().isNotEmpty &&
+              item.title.trim() != '未命名视频' &&
+              (!filter || !isBlockedVideo(item)) &&
+              seen.add(item.globalId),
+        )
+        .toList(growable: false);
+    if (PlaybackTraceConfig.enabled) {
+      writeDiagnostic('JIVE_HOME_LIST', {
+        'sourceId': source.id,
+        'page': page.page,
+        'received': page.items.length,
+        'valid': items.length,
+      });
+    }
+    if (items.length == page.items.length) return page;
+    return VideoPage(
+      items: items,
+      page: page.page,
+      pageCount: page.pageCount,
+      total: page.total,
+    );
+  }
+
+  /// Keep a recovered first *visible* page at its real pagination cursor.
+  Future<void> rememberPage(VodSource source, VideoPage page) async {
+    final filter = _filterEnabled();
+    final key = _key(source, ['page', null, 1]);
+    final visible = _visiblePage(source, page, filter);
+    if (visible.items.isEmpty) return;
+    await (_reading ??= _read());
+    if (filter != _filterEnabled()) return;
+    await _save(key, _BrowseSnapshot(_now(), _encodePage(visible)));
+  }
 
   Future<HomeVodBrowseResult<VideoPage>> firstPage(
     VodSource source, {
@@ -56,19 +108,15 @@ class HomeVodBrowseRepository {
     bool forceRefresh = false,
     void Function(VideoPage)? onStale,
   }) {
-    final repository = _readRepository();
+    final filter = _filterEnabled();
     return _load(
-      source,
       key: _key(source, ['page', categoryId, 1]),
       forceRefresh: forceRefresh,
       onStale: onStale,
-      fetch: () => repository.fetchFeedPage(
-        source,
-        feed: VideoFeed.updated,
-        categoryId: categoryId,
-      ),
+      fetch: () => _page(source, page: 1, categoryId: categoryId),
       encode: _encodePage,
-      decode: _decodePage,
+      decode: (payload) =>
+          _visiblePage(source, _decodePage(source, payload), filter),
     );
   }
 
@@ -78,10 +126,9 @@ class HomeVodBrowseRepository {
   }) {
     final repository = _readRepository();
     return _load(
-      source,
       key: _key(source, ['categories']),
       onStale: onStale,
-      fetch: () => repository.fetchCategories(source),
+      fetch: () => _request(source, () => repository.fetchCategories(source)),
       encode: _encodeCategories,
       decode: _decodeCategories,
     );
@@ -91,21 +138,122 @@ class HomeVodBrowseRepository {
     VodSource source, {
     required int page,
     int? categoryId,
+  }) => _page(source, page: page, categoryId: categoryId);
+
+  /// Probe without updating the saved first page until the result is accepted.
+  Future<HomeVodBrowseResult<VideoPage>> probe(
+    VodSource source, {
+    required int page,
+    required Future<SourceFailureReason> stop,
+    required bool Function() active,
+    bool recheck = false,
+    void Function()? onRequest,
   }) async {
+    final filter = _filterEnabled();
+    await (_reading ??= _read());
+    if (!active() || filter != _filterEnabled()) {
+      throw const VideoDataException('探测已停止');
+    }
+    if (page == 1 && !recheck) {
+      final cached = _cached(
+        _key(source, ['page', null, 1]),
+        (value) => _visiblePage(source, _decodePage(source, value), filter),
+      );
+      if (cached != null && cached.items.isNotEmpty) {
+        return (value: cached, fromCache: true);
+      }
+    }
+    final result = await _page(
+      source,
+      page: page,
+      stop: stop,
+      active: active,
+      onRequest: onRequest,
+    );
+    return (value: result, fromCache: false);
+  }
+
+  Future<VideoPage> _page(
+    VodSource source, {
+    required int page,
+    int? categoryId,
+    Future<SourceFailureReason>? stop,
+    bool Function()? active,
+    void Function()? onRequest,
+  }) async {
+    final filter = _filterEnabled();
+    final key = _key(source, [
+      'page',
+      categoryId,
+      page,
+      _health.networkSession,
+    ]);
     final repository = _readRepository();
-    return await _requests.run(
-          _key(source, ['page', categoryId, page]),
-          () => _request(
+    final flight = _pages.putIfAbsent(key, () {
+      final request = _PageFlight();
+      request.result = _request(source, () async {
+        final abort = request.abort.future;
+        final Future<VideoPage> response;
+        if (stop != null && repository is HealthAwareVideoRepository) {
+          response = (repository as HealthAwareVideoRepository)
+              .fetchPageWithHealth(
+                source,
+                page: page,
+                automatic: true,
+                abortTrigger: abort,
+                timedOut: () => request.timedOut,
+                onDispatch: request.recordDispatch,
+              );
+        } else {
+          request.recordDispatch();
+          response = repository.fetchFeedPage(
             source,
-            () => repository.fetchFeedPage(
-              source,
-              feed: VideoFeed.updated,
-              page: page,
-              categoryId: categoryId,
-            ),
-          ),
-        )
-        as VideoPage;
+            feed: VideoFeed.updated,
+            page: page,
+            categoryId: categoryId,
+          );
+        }
+        return Future.any([
+          response,
+          abort.then<VideoPage>((_) => throw const VideoDataException('探测已停止')),
+        ]);
+      }, active: request.hasActiveReader);
+      return request;
+    });
+    final reader = (active: active, onRequest: onRequest);
+    flight.readers.add(reader);
+    var timedOut = false;
+    try {
+      final response = stop == null
+          ? await flight.result
+          : await Future.any([
+              flight.result,
+              stop.then<VideoPage>((reason) {
+                timedOut = reason == SourceFailureReason.timeout;
+                throw VideoDataException('探测已停止', healthReason: reason);
+              }),
+            ]);
+      _checkFilter(filter);
+      return _visiblePage(source, response, filter);
+    } finally {
+      flight.readers.remove(reader);
+      if (flight.readers.isEmpty) {
+        _pages.remove(key);
+        if (stop != null && active?.call() == false) {
+          flight.timedOut = timedOut;
+          flight.abort.complete();
+        }
+      }
+    }
+  }
+
+  void _checkFilter(bool filter) {
+    if (filter != _filterEnabled()) {
+      throw const VideoDataException(
+        '过滤设置已变更',
+        healthReason: SourceFailureReason.cancelled,
+      );
+    }
   }
 
   String _key(VodSource source, List<Object?> query) => jsonEncode([
@@ -115,16 +263,12 @@ class HomeVodBrowseRepository {
     ...query,
   ]);
 
-  Future<HomeVodBrowseResult<T>> _load<T extends Object>(
-    VodSource source, {
-    required String key,
+  T? _cached<T extends Object>(
+    String key,
+    T Function(Object) decode, {
     bool forceRefresh = false,
     void Function(T)? onStale,
-    required Future<T> Function() fetch,
-    required Object Function(T) encode,
-    required T Function(Object) decode,
-  }) async {
-    await (_reading ??= _read());
+  }) {
     final snapshot = _snapshots[key];
     if (snapshot != null) {
       T? cached;
@@ -136,35 +280,73 @@ class HomeVodBrowseRepository {
       if (cached != null) {
         final age = _now().difference(snapshot.fetchedAt);
         if (!forceRefresh && !age.isNegative && age < _freshness) {
-          return (value: cached, fromCache: true);
+          return cached;
         }
         onStale?.call(cached);
       }
     }
+    return null;
+  }
 
-    final value = await _requests.run(key, () async {
-      final value = await _request(source, fetch);
-      await _save(key, _BrowseSnapshot(_now(), encode(value)));
+  Future<HomeVodBrowseResult<T>> _load<T extends Object>({
+    required String key,
+    bool forceRefresh = false,
+    void Function(T)? onStale,
+    required Future<T> Function() fetch,
+    required Object Function(T) encode,
+    required T Function(Object) decode,
+  }) async {
+    final session = _health.networkSession;
+    final filter = _filterEnabled();
+    await (_reading ??= _read());
+    _checkFilter(filter);
+    final cached = _cached(
+      key,
+      decode,
+      forceRefresh: forceRefresh,
+      onStale: onStale,
+    );
+    if (cached != null) return (value: cached, fromCache: true);
+    final value = await _requests.run('$session:$key', () async {
+      final value = await fetch();
+      _checkFilter(filter);
+      if (_health.networkSession != session) {
+        throw const VideoDataException('网络已切换，请重试');
+      }
+      if (value is! VideoPage || value.items.isNotEmpty) {
+        await _save(key, _BrowseSnapshot(_now(), encode(value)));
+      }
       return value;
     });
     return (value: value as T, fromCache: false);
   }
 
-  Future<T> _request<T>(VodSource source, Future<T> Function() fetch) {
+  Future<T> _request<T>(
+    VodSource source,
+    Future<T> Function() fetch, {
+    bool Function()? active,
+  }) {
+    final session = _health.networkSession;
+    final filter = _filterEnabled();
     final queue = _sourceQueues.putIfAbsent(
       jsonEncode([source.id, connectionFingerprint(source)]),
       AsyncMutex.new,
     );
     return queue.synchronize(() async {
       await _health.ready;
+      _checkFilter(filter);
       const capability = SourceCapability.list;
-      if (!_health.tryAcquireTrial(source, capability)) {
+      if (session != _health.networkSession ||
+          active?.call() == false ||
+          !_health.tryAcquireTrial(source, capability)) {
         throw const VideoDataException('当前来源暂不可用，请稍后重试');
       }
       try {
         return await fetch();
       } finally {
-        _health.releaseTrial(source, capability);
+        if (session == _health.networkSession) {
+          _health.releaseTrial(source, capability);
+        }
       }
     });
   }
@@ -211,19 +393,46 @@ class HomeVodBrowseRepository {
       });
 
   static Map<String, Object?> _encodePage(VideoPage page) => {
+    'validatedTitles': true,
     'page': page.page,
     'pageCount': page.pageCount,
     'total': page.total,
     'items': [for (final video in page.items) video.toJson()],
   };
 
-  static VideoPage _decodePage(Object payload) {
+  // Older catalogue adapters generated titles from IDs. Only those ambiguous
+  // legacy cards need rechecking; a real numeric title can now be persisted.
+  static bool _legacyPlaceholder(VodSource source, Video item) =>
+      switch (source.adapterType) {
+        AgeAdapter.adapterTypeName ||
+        OlevodAdapter.adapterTypeName => item.title == item.sourceVideoId,
+        SyncnextPluginAdapter.adapterTypeName =>
+          item.title == pluginFallbackTitle(item.sourceVideoId),
+        _ => false,
+      };
+
+  static VideoPage _decodePage(VodSource source, Object payload) {
     final data = payload as Map<String, dynamic>;
+    final items = <Video>[];
+    // Video.fromJson fills missing identities for legacy watch history.
+    // The home cache only accepts identities saved by the list API.
+    for (final item
+        in (data['items'] as List).whereType<Map<String, dynamic>>()) {
+      if (item['sourceId'] != source.id ||
+          item['sourceVideoId'] is! String ||
+          (item['sourceVideoId'] as String).trim().isEmpty ||
+          item['title'] is! String) {
+        continue;
+      }
+      final video = Video.fromJson(item);
+      if (data['validatedTitles'] != true &&
+          _legacyPlaceholder(source, video)) {
+        continue;
+      }
+      items.add(video);
+    }
     return VideoPage(
-      items: [
-        for (final item in data['items'] as List)
-          Video.fromJson(item as Map<String, dynamic>),
-      ],
+      items: items,
       page: data['page'] as int,
       pageCount: data['pageCount'] as int,
       total: data['total'] as int?,
@@ -245,6 +454,25 @@ class HomeVodBrowseRepository {
         parentId: item['parentId'] as int,
       ),
   ];
+}
+
+class _PageFlight {
+  late final Future<VideoPage> result;
+  final abort = Completer<void>();
+  bool timedOut = false;
+  // Each subscription has its own deadline and visible home context.
+  // Ordinary readers wait for completion and have no cancellation predicate.
+  final readers = <({bool Function()? active, void Function()? onRequest})>[];
+  bool hasActiveReader() =>
+      readers.any((reader) => reader.active?.call() ?? true);
+
+  void recordDispatch() {
+    for (final reader in readers) {
+      if (reader.active?.call() == false) continue;
+      reader.onRequest?.call();
+      return;
+    }
+  }
 }
 
 class _BrowseSnapshot {

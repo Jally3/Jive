@@ -181,6 +181,7 @@ Video videoFromPluginMedia(
   VodSource source,
   Map<String, dynamic> item, {
   int typeId = 0,
+  bool useFallbackTitle = true,
 }) {
   final detailUrl = _httpsOrEmpty(
     _str(item['detailURLString'], fallback: _str(item['detailURL'])),
@@ -189,7 +190,10 @@ Video videoFromPluginMedia(
   final sourceVideoId = detailUrl.isNotEmpty ? detailUrl : id;
   return Video(
     id: id.isNotEmpty ? id : sourceVideoId,
-    title: _str(item['title'], fallback: _fallbackTitle(sourceVideoId)),
+    title: _str(
+      item['title'],
+      fallback: useFallbackTitle ? pluginFallbackTitle(sourceVideoId) : '',
+    ),
     sourceId: source.id,
     sourceVideoId: sourceVideoId,
     posterUrl: _httpsOrEmpty(_str(item['coverURLString'])),
@@ -400,7 +404,10 @@ String pluginEpisodeHandle(String value) {
   return text;
 }
 
-String _fallbackTitle(String sourceVideoId) {
+bool isPluginDetailUrl(String id) =>
+    id.startsWith('https://') && _httpsOrEmpty(id).isNotEmpty;
+
+String pluginFallbackTitle(String sourceVideoId) {
   final uri = Uri.tryParse(sourceVideoId);
   if (uri == null || uri.pathSegments.isEmpty) {
     return sourceVideoId.isEmpty ? '未命名视频' : sourceVideoId;

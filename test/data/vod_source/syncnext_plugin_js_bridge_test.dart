@@ -1,14 +1,105 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
+import 'package:jive/data/video_repository.dart';
+import 'package:jive/data/vod_source/adapters/syncnext_plugin_adapter.dart';
 import 'package:jive/data/vod_source/adapters/syncnext_plugin_models.dart';
 import 'package:jive/data/vod_source/adapters/syncnext_plugin_runtime.dart';
+import 'package:jive/data/vod_source/vod_source_health_service.dart';
+import 'package:jive/domain/vod_source.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+
+  test(
+    'cancelled catalog work stays cancelled when a busy JS session drains',
+    () async {
+      final urls = <String>[];
+      final ready = Completer<void>();
+      final response = Completer<http.Response>();
+      final client = MockClient((request) async {
+        urls.add(request.url.path);
+        if (!ready.isCompleted) ready.complete();
+        return response.future;
+      });
+      final session = await JsPluginSession.fromBundle(
+        client: client,
+        bundle: SyncnextPluginBundle(
+          config: SyncnextPluginConfig.fromJson({
+            'name': 'test',
+            'host': 'https://site.test',
+            'files': ['app.js'],
+            'pages': [
+              {
+                'title': 'test',
+                'key': 'index',
+                'url': 'https://site.test/catalog',
+                'javascript': 'load',
+              },
+            ],
+          }),
+          scripts: [
+            (
+              name: 'app.js',
+              source: r'''
+        function load(url) {
+          $http.fetch({url: url}).then(function () { $next.toMedias("[]"); });
+        }
+      ''',
+            ),
+          ],
+        ),
+      );
+      addTearDown(session.dispose);
+      final adapter = SyncnextPluginAdapter(
+        client,
+        sessionFactory: ({required client, required pluginConfigUri}) async =>
+            session,
+      );
+      final health = SourceHealthService();
+      addTearDown(health.dispose);
+      final repo = VideoRepositoryImpl(
+        adapterResolver: (_) => adapter,
+        healthService: health,
+      );
+      addTearDown(repo.dispose);
+      final source = VodSource(
+        id: 'test',
+        name: 'test',
+        baseUri: Uri.https('site.test'),
+        adapterType: adapter.adapterType,
+        pluginConfigUri: Uri.https('site.test', 'config.json'),
+      );
+      await adapter.fetchCategories(source);
+      final busy = session.invoke('load', url: 'https://site.test/busy');
+      await ready.future;
+      final stop = Completer<void>();
+      var dispatches = 0;
+      final pending = repo.fetchPageWithHealth(
+        source,
+        abortTrigger: stop.future,
+        timedOut: () => true,
+        onDispatch: () => dispatches++,
+      );
+      await Future<void>.delayed(Duration.zero);
+      stop.complete();
+      await expectLater(pending, throwsA(isA<http.RequestAbortedException>()));
+      response.complete(http.Response('done', 200));
+      await busy;
+      await session.invoke('load', url: 'https://site.test/after');
+      expect(urls, ['/busy', '/after']);
+      expect(dispatches, 0);
+      expect(
+        health.stateFor(source, SourceCapability.list).samples.single.outcome,
+        SourceHealthOutcome.neutral,
+      );
+    },
+    skip: !(Platform.isMacOS || Platform.isIOS),
+  );
 
   test(
     'js http fetch delivers html without going through Promise evaluate',

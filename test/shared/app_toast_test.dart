@@ -62,6 +62,25 @@ void main() {
     expect(find.text('第二条'), findsOneWidget);
   });
 
+  testWidgets('a long source alias fits in the toast and remains actionable', (
+    tester,
+  ) async {
+    await tester.pumpWidget(const MaterialApp(home: Scaffold()));
+    final label = '切回${'很长的来源别名' * 10}';
+    var tapped = false;
+    showAppToast(
+      tester.element(find.byType(Scaffold)),
+      '首页已临时切换到备用源',
+      actionLabel: label,
+      onAction: () => tapped = true,
+    );
+    await tester.pump();
+    expect(tester.takeException(), isNull);
+    await tester.tap(find.text(label));
+    await tester.pump();
+    expect(tapped, isTrue);
+  });
+
   testWidgets('action label invokes callback and dismisses', (tester) async {
     late BuildContext hostContext;
     var tapped = false;

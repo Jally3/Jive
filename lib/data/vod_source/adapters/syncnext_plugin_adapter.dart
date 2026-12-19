@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:http/http.dart' as http;
 import '../../../domain/playback_source.dart';
 import '../../../domain/video.dart';
@@ -7,11 +9,12 @@ import '../vod_source_adapter.dart';
 import './syncnext_plugin_models.dart';
 import './syncnext_plugin_runtime.dart';
 
-class SyncnextPluginAdapter implements EpisodePlaybackResolver {
+class SyncnextPluginAdapter
+    implements EpisodePlaybackResolver, CancellableVodSourceAdapter {
   SyncnextPluginAdapter(
     this.client, {
     SyncnextPluginSessionFactory? sessionFactory,
-  }) : _sessionFactory = sessionFactory ?? JsPluginSession.open;
+  }) : _sessionFactory = sessionFactory;
 
   static const adapterTypeName = 'syncnext_plugin';
 
@@ -19,11 +22,11 @@ class SyncnextPluginAdapter implements EpisodePlaybackResolver {
   /// this adapter derives from the requested detail URL.
   static bool hasFallbackTitle(Video detail) =>
       detail.sourceVideoId.isNotEmpty &&
-      detail.title == _fallbackTitle(detail.sourceVideoId);
+      detail.title == pluginFallbackTitle(detail.sourceVideoId);
 
   final http.Client client;
-  final SyncnextPluginSessionFactory _sessionFactory;
-  final Map<String, Future<SyncnextPluginSession>> _sessions = {};
+  final SyncnextPluginSessionFactory? _sessionFactory;
+  final _sessions = <(String, Uri), _PluginSessionEntry>{};
 
   @override
   String get adapterType => adapterTypeName;
@@ -40,13 +43,44 @@ class SyncnextPluginAdapter implements EpisodePlaybackResolver {
     int page = 1,
     int? categoryId,
     String? keyword,
+  }) => fetchPageCancellable(
+    source,
+    page: page,
+    categoryId: categoryId,
+    keyword: keyword,
+  );
+
+  @override
+  Future<VideoPage> fetchPageCancellable(
+    VodSource source, {
+    int page = 1,
+    int? categoryId,
+    String? keyword,
+    Future<void>? abortTrigger,
+    void Function()? onDispatch,
   }) async {
-    final session = await _sessionFor(source);
+    final request = abortTrigger == null
+        ? null
+        : PluginRequest(abortTrigger, onDispatch: onDispatch);
+    final session = await _sessionFor(source, request: request);
+    request?.checkActive();
     final trimmed = keyword?.trim() ?? '';
     if (trimmed.isNotEmpty) {
-      return _search(source, session, page: page, keyword: trimmed);
+      return _search(
+        source,
+        session,
+        page: page,
+        keyword: trimmed,
+        request: request,
+      );
     }
-    return _catalog(source, session, page: page, categoryId: categoryId);
+    return _catalog(
+      source,
+      session,
+      page: page,
+      categoryId: categoryId,
+      request: request,
+    );
   }
 
   @override
@@ -96,6 +130,7 @@ class SyncnextPluginAdapter implements EpisodePlaybackResolver {
     SyncnextPluginSession session, {
     required int page,
     int? categoryId,
+    PluginRequest? request,
   }) async {
     final spec = session.config.pageFor(categoryId);
     if (spec == null) {
@@ -109,6 +144,7 @@ class SyncnextPluginAdapter implements EpisodePlaybackResolver {
       spec.javascript,
       url: url,
       timeout: spec.timeout,
+      request: request,
     );
     if (result.isEmptyView) {
       throw VideoDataException(_emptyMessage(result.payload));
@@ -117,12 +153,18 @@ class SyncnextPluginAdapter implements EpisodePlaybackResolver {
       source,
       result.payload,
       typeId: categoryId ?? 1,
+      catalog: true,
     );
     if (items.isEmpty && page <= 1) {
       throw const VideoDataException('没有解析到内容，站点可能开启了访问验证');
     }
     return VideoPage(
-      items: items,
+      items: items
+          .where(
+            (item) =>
+                item.title.isNotEmpty && isPluginDetailUrl(item.sourceVideoId),
+          )
+          .toList(),
       page: page,
       pageCount: pluginPageCount(
         hasPager: spec.hasPageNumber,
@@ -137,6 +179,7 @@ class SyncnextPluginAdapter implements EpisodePlaybackResolver {
     SyncnextPluginSession session, {
     required int page,
     required String keyword,
+    PluginRequest? request,
   }) async {
     final spec = session.config.search;
     if (spec == null) {
@@ -156,6 +199,7 @@ class SyncnextPluginAdapter implements EpisodePlaybackResolver {
       url: url,
       pluginKey: '${source.pluginConfigUri}',
       timeout: spec.timeout,
+      request: request,
     );
     if (result.isEmptyView) {
       throw VideoDataException(_emptyMessage(result.payload));
@@ -186,7 +230,7 @@ class SyncnextPluginAdapter implements EpisodePlaybackResolver {
       throw const VideoDataException('插件未提供剧集入口');
     }
     final detailUrl = session.config.catalogUrl(ref.sourceVideoId);
-    if (!detailUrl.startsWith('https://')) {
+    if (!isPluginDetailUrl(detailUrl)) {
       throw const VideoDataException('视频详情地址无效');
     }
     final result = await session.invoke(
@@ -204,7 +248,7 @@ class SyncnextPluginAdapter implements EpisodePlaybackResolver {
     final defaultLine = lines.isEmpty ? null : lines.first;
     return Video(
       id: ref.sourceVideoId,
-      title: _fallbackTitle(ref.sourceVideoId),
+      title: pluginFallbackTitle(ref.sourceVideoId),
       sourceId: source.id,
       sourceVideoId: ref.sourceVideoId,
       posterUrl: '',
@@ -217,6 +261,7 @@ class SyncnextPluginAdapter implements EpisodePlaybackResolver {
     VodSource source,
     Object? payload, {
     int typeId = 0,
+    bool catalog = false,
   }) {
     final decoded = decodePluginJson(payload);
     if (decoded is! List) return const [];
@@ -227,52 +272,83 @@ class SyncnextPluginAdapter implements EpisodePlaybackResolver {
             source,
             Map<String, dynamic>.from(item),
             typeId: typeId,
+            useFallbackTitle: !catalog,
           ),
     ].where((item) => item.sourceVideoId.isNotEmpty).toList();
   }
 
-  Future<SyncnextPluginSession> _sessionFor(VodSource source) {
+  Future<SyncnextPluginSession> _sessionFor(
+    VodSource source, {
+    PluginRequest? request,
+  }) async {
     final configUri = source.pluginConfigUri;
     if (configUri == null) {
       throw const VideoDataException('插件配置地址无效');
     }
-    return _sessions.putIfAbsent(source.id, () async {
-      try {
-        return await _sessionFactory(
-          client: client,
-          pluginConfigUri: configUri,
-        );
-      } catch (error) {
-        _sessions.remove(source.id);
-        if (error is VideoDataException) rethrow;
-        final text = error.toString().toLowerCase();
-        if (text.contains('certificate') ||
-            text.contains('handshake') ||
-            text.contains('ssl')) {
-          throw const VideoDataException('插件脚本下载失败（证书校验）');
-        }
-        throw const VideoDataException('插件加载失败');
-      }
+    final key = (source.id, configUri);
+    final entry = _sessions.putIfAbsent(key, () {
+      final opening = _PluginSessionEntry();
+      opening.result = _open(configUri, opening);
+      return opening;
     });
+    entry.readers++;
+    try {
+      if (request == null || entry.ready) return await entry.result;
+      return await Future.any([
+        entry.result,
+        request.abortTrigger.then<SyncnextPluginSession>(
+          (_) => throw http.RequestAbortedException(),
+        ),
+      ]);
+    } finally {
+      // A category, detail or another list reader may still need the bundle.
+      if (--entry.readers == 0 && !entry.ready) {
+        _sessions.remove(key);
+        entry.stop.complete();
+      }
+    }
   }
+
+  Future<SyncnextPluginSession> _open(
+    Uri uri,
+    _PluginSessionEntry entry,
+  ) async {
+    try {
+      final factory = _sessionFactory;
+      final session = factory == null
+          ? await JsPluginSession.open(
+              client: client,
+              pluginConfigUri: uri,
+              request: PluginRequest(entry.stop.future),
+            )
+          : await factory(client: client, pluginConfigUri: uri);
+      entry.ready = true;
+      return session;
+    } catch (error) {
+      if (error is VideoDataException ||
+          error is http.RequestAbortedException) {
+        rethrow;
+      }
+      final text = error.toString().toLowerCase();
+      if (text.contains('certificate') ||
+          text.contains('handshake') ||
+          text.contains('ssl')) {
+        throw const VideoDataException('插件脚本下载失败（证书校验）');
+      }
+      throw const VideoDataException('插件加载失败');
+    }
+  }
+}
+
+class _PluginSessionEntry {
+  late final Future<SyncnextPluginSession> result;
+  final stop = Completer<void>();
+  bool ready = false;
+  int readers = 0;
 }
 
 String _emptyMessage(Object? payload) {
   final text = '$payload'.trim();
   if (text.isEmpty || text == 'null') return '没有找到内容';
   return text;
-}
-
-String _fallbackTitle(String sourceVideoId) {
-  final uri = Uri.tryParse(sourceVideoId);
-  if (uri == null || uri.pathSegments.isEmpty) {
-    return sourceVideoId.isEmpty ? '未命名视频' : sourceVideoId;
-  }
-  final last = uri.pathSegments.last.replaceAll(RegExp(r'\.html?$'), '');
-  if (last.isEmpty) return sourceVideoId;
-  try {
-    return Uri.decodeComponent(last);
-  } catch (_) {
-    return last;
-  }
 }

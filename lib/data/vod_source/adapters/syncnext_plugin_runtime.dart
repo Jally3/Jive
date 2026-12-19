@@ -2,8 +2,24 @@ import 'dart:async';
 import 'dart:convert';
 import 'package:flutter_js/flutter_js.dart';
 import 'package:http/http.dart' as http;
+import '../../cache/single_flight.dart';
 import '../../video_repository.dart';
 import './syncnext_plugin_models.dart';
+
+/// The same cancellation applies to a queued invocation and its HTTP calls.
+class PluginRequest {
+  PluginRequest(this.abortTrigger, {this.onDispatch}) {
+    abortTrigger.then((_) => _aborted = true);
+  }
+
+  final Future<void> abortTrigger;
+  final void Function()? onDispatch;
+  bool _aborted = false;
+
+  void checkActive() {
+    if (_aborted) throw http.RequestAbortedException();
+  }
+}
 
 abstract class SyncnextPluginSession {
   SyncnextPluginConfig get config;
@@ -13,6 +29,7 @@ abstract class SyncnextPluginSession {
     String? url,
     String? pluginKey,
     Duration? timeout,
+    PluginRequest? request,
   });
 }
 
@@ -30,8 +47,9 @@ class SyncnextPluginBundle {
 
   static Future<SyncnextPluginBundle> load(
     http.Client client,
-    Uri configUri,
-  ) async {
+    Uri configUri, {
+    PluginRequest? request,
+  }) async {
     if (configUri.scheme != 'https' || configUri.host.isEmpty) {
       throw const VideoDataException('插件配置地址无效');
     }
@@ -43,6 +61,7 @@ class SyncnextPluginBundle {
       client,
       configUri,
       headers,
+      request: request,
       missingMessage: (code) => '插件配置加载失败（$code）',
     );
     late final Object decoded;
@@ -71,6 +90,7 @@ class SyncnextPluginBundle {
         client,
         fileUri,
         headers,
+        request: request,
         missingMessage: (_) => '插件脚本加载失败（$file）',
       );
       scripts.add((name: file, source: utf8.decode(fileResponse.bodyBytes)));
@@ -111,19 +131,30 @@ Future<http.Response> _getPluginResource(
   Uri uri,
   Map<String, String> headers, {
   required String Function(int statusCode) missingMessage,
+  PluginRequest? request,
 }) async {
   Object? lastError;
   var sawCertFailure = false;
   var sawTimeout = false;
   for (final candidate in pluginResourceCandidates(uri)) {
+    request?.checkActive();
     try {
       final response = await client
-          .get(candidate, headers: headers)
+          .send(
+            http.AbortableRequest(
+              'GET',
+              candidate,
+              abortTrigger: request?.abortTrigger,
+            )..headers.addAll(headers),
+          )
+          .then(http.Response.fromStream)
           .timeout(const Duration(seconds: 8));
       if (response.statusCode == 200 && response.bodyBytes.isNotEmpty) {
         return response;
       }
       lastError = VideoDataException(missingMessage(response.statusCode));
+    } on http.RequestAbortedException {
+      rethrow;
     } on TimeoutException {
       sawTimeout = true;
       lastError = const VideoDataException('插件资源下载超时');
@@ -158,7 +189,8 @@ class JsPluginSession implements SyncnextPluginSession {
   final http.Client _client;
   final _CookieJar _cookies;
   Completer<PluginInvokeResult>? _pending;
-  Future<void> _chain = Future.value();
+  final _invocations = AsyncMutex();
+  PluginRequest? _activeRequest;
   bool _disposed = false;
   int _httpSeq = 0;
   final Set<int> _httpInFlight = {};
@@ -167,8 +199,14 @@ class JsPluginSession implements SyncnextPluginSession {
   static Future<JsPluginSession> open({
     required http.Client client,
     required Uri pluginConfigUri,
+    PluginRequest? request,
   }) async {
-    final bundle = await SyncnextPluginBundle.load(client, pluginConfigUri);
+    final bundle = await SyncnextPluginBundle.load(
+      client,
+      pluginConfigUri,
+      request: request,
+    );
+    request?.checkActive();
     return fromBundle(client: client, bundle: bundle);
   }
 
@@ -211,26 +249,22 @@ class JsPluginSession implements SyncnextPluginSession {
     String? url,
     String? pluginKey,
     Duration? timeout,
-  }) {
-    final wait = timeout ?? const Duration(seconds: 20);
-    final done = Completer<PluginInvokeResult>();
-    final next = _chain.catchError((_) {}).then((_) async {
-      try {
-        done.complete(
-          await _invokeUnlocked(
-            functionName,
-            url: url,
-            pluginKey: pluginKey,
-            timeout: wait,
-          ),
-        );
-      } catch (error, stack) {
-        done.completeError(error, stack);
-      }
-    });
-    _chain = next.catchError((_) {});
-    return done.future;
-  }
+    PluginRequest? request,
+  }) => _invocations.synchronize(() async {
+    request?.checkActive();
+    _activeRequest = request;
+    try {
+      request?.onDispatch?.call();
+      return await _invokeUnlocked(
+        functionName,
+        url: url,
+        pluginKey: pluginKey,
+        timeout: timeout ?? const Duration(seconds: 20),
+      );
+    } finally {
+      _activeRequest = null;
+    }
+  });
 
   Future<PluginInvokeResult> _invokeUnlocked(
     String functionName, {
@@ -329,6 +363,8 @@ class JsPluginSession implements SyncnextPluginSession {
   }
 
   Future<Map<String, Object?>> _fetch(Object? args) async {
+    final invocation = _activeRequest;
+    invocation?.checkActive();
     final req = _asMap(args);
     final url = Uri.tryParse('${req['url'] ?? ''}');
     if (url == null || url.scheme != 'https' || url.host.isEmpty) {
@@ -355,25 +391,23 @@ class JsPluginSession implements SyncnextPluginSession {
       headers['Cookie'] = cookie;
     }
     final body = req['body'];
-    late http.Response response;
-    switch (method) {
-      case 'POST':
-        if (!headers.keys.any((key) => key.toLowerCase() == 'content-type') &&
-            body != null) {
-          headers['Content-Type'] = 'application/x-www-form-urlencoded';
-        }
-        response = await _client
-            .post(url, headers: headers, body: body?.toString())
-            .timeout(const Duration(seconds: 20));
-      case 'HEAD':
-        response = await _client
-            .head(url, headers: headers)
-            .timeout(const Duration(seconds: 15));
-      default:
-        response = await _client
-            .get(url, headers: headers)
-            .timeout(const Duration(seconds: 20));
+    final request = http.AbortableRequest(
+      method == 'HEAD' || method == 'POST' ? method : 'GET',
+      url,
+      abortTrigger: invocation?.abortTrigger,
+    )..headers.addAll(headers);
+    if (method == 'POST' && body != null) {
+      request.headers.putIfAbsent(
+        'Content-Type',
+        () => 'application/x-www-form-urlencoded',
+      );
+      request.body = body.toString();
     }
+    final response = await _client
+        .send(request)
+        .then(http.Response.fromStream)
+        .timeout(Duration(seconds: method == 'HEAD' ? 15 : 20));
+    invocation?.checkActive();
     _cookies.store(url, response.headers);
     var text = utf8.decode(response.bodyBytes, allowMalformed: true);
     const maxBytes = 4 * 1024 * 1024;

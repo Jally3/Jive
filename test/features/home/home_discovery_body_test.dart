@@ -612,7 +612,7 @@ class _Adapter implements VodSourceAdapter {
     return VideoPage(
       items: [
         for (var index = 0; index < videoCount; index++)
-          Video(id: 'demo-$index', title: '演示视频'),
+          Video(id: 'demo-$index', sourceId: source.id, title: '演示视频'),
       ],
       page: 1,
       pageCount: 1,

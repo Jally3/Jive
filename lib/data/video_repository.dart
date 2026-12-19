@@ -6,6 +6,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:http/http.dart' as http;
 import 'network/diagnostic_http_client.dart';
 import '../domain/search_identity.dart';
+import 'playback/trace/playback_trace_config.dart';
 import '../domain/video.dart';
 import '../domain/video_feed.dart';
 import '../domain/vod_source.dart';
@@ -207,6 +208,8 @@ abstract interface class HealthAwareVideoRepository {
     int? pageSize,
     Duration? timeout,
     Future<void>? abortTrigger,
+    bool Function()? timedOut,
+    void Function()? onDispatch,
     bool automatic = false,
   });
 }
@@ -368,6 +371,8 @@ class VideoRepositoryImpl
     int? pageSize,
     Duration? timeout,
     Future<void>? abortTrigger,
+    bool Function()? timedOut,
+    void Function()? onDispatch,
     bool automatic = false,
   }) {
     final key = jsonEncode([
@@ -394,6 +399,7 @@ class VideoRepositoryImpl
             pageSize: pageSize,
             timeout: timeout,
             request: request,
+            onDispatch: onDispatch,
           );
           request.result.complete(result);
         } catch (error, stack) {
@@ -427,7 +433,11 @@ class VideoRepositoryImpl
         if (!automatic) request.manual--;
         if (request.subscribers == 0 && !request.result.isCompleted) {
           if (identical(_pageRequests[key], request)) _pageRequests.remove(key);
-          if (!request.abort.isCompleted) request.abort.complete();
+          if (!request.abort.isCompleted) {
+            // Only the last subscriber can terminate the physical request.
+            request.timedOut = timedOut?.call() ?? false;
+            request.abort.complete();
+          }
         }
       }
     }
@@ -443,19 +453,37 @@ class VideoRepositoryImpl
     int? pageSize,
     Duration? timeout,
     required _PageRequest request,
+    void Function()? onDispatch,
   }) async {
     final adapter = _adapterFor(source);
-    final abort = request.abort;
-    final abortTrigger = abort.future;
+    final abortTrigger = request.abort.future;
+    var dispatched = false;
+    void markDispatched() {
+      dispatched = true;
+      onDispatch?.call();
+    }
+
     final result = await _observe(
       source,
       keyword?.trim().isNotEmpty == true
           ? SourceCapability.search
           : SourceCapability.list,
       () {
-        if (abort.isCompleted || _disposed) {
+        if (request.abort.isCompleted || _disposed) {
           throw http.RequestAbortedException();
         }
+        if (adapter is SyncnextPluginAdapter) {
+          // The JS session has another queue after the browse queue.
+          return adapter.fetchPageCancellable(
+            source,
+            page: page,
+            categoryId: categoryId,
+            keyword: keyword,
+            abortTrigger: abortTrigger,
+            onDispatch: markDispatched,
+          );
+        }
+        markDispatched();
         if (pageSize != null && adapter is MacCmsV10Adapter) {
           return adapter.fetchPageCancellable(
             source,
@@ -484,17 +512,33 @@ class VideoRepositoryImpl
       },
       automatic: request.startedAutomatically,
       automaticAtCompletion: request.isAutomatic,
-      abortTrigger: abortTrigger,
+      // The adapter always receives an ordinary abort signal. Only health
+      // accounting treats an exclusive, dispatched deadline as a timeout.
+      abortTrigger: abortTrigger.then((_) {
+        if (dispatched && request.timedOut) throw TimeoutException('列表请求超时');
+      }),
       timeout: timeout,
     );
-    return _filterPage(result);
+    return _filterPage(
+      result,
+      listSource: keyword?.trim().isNotEmpty == true ? null : source.id,
+    );
   }
 
-  VideoPage _filterPage(VideoPage result) {
-    if (!contentFilterEnabled) return result;
-    final items = result.items
-        .where((item) => !isBlockedVideo(item))
-        .toList(growable: false);
+  VideoPage _filterPage(VideoPage result, {String? listSource}) {
+    final items = !contentFilterEnabled
+        ? result.items
+        : result.items
+              .where((item) => !isBlockedVideo(item))
+              .toList(growable: false);
+    if (PlaybackTraceConfig.enabled && listSource != null) {
+      writeDiagnostic('JIVE_LIST_FILTER', {
+        'sourceId': listSource,
+        'page': result.page,
+        'before': result.items.length,
+        'after': items.length,
+      });
+    }
     if (items.length == result.items.length) return result;
     return VideoPage(
       items: items,
@@ -534,17 +578,7 @@ class VideoRepositoryImpl
           ? await adapter.fetchPage(source, page: page, categoryId: categoryId)
           : throw const VideoDataException('当前来源暂不支持此排序'),
     );
-    if (!contentFilterEnabled) return result;
-    final items = result.items
-        .where((item) => !isBlockedVideo(item))
-        .toList(growable: false);
-    if (items.length == result.items.length) return result;
-    return VideoPage(
-      items: items,
-      page: result.page,
-      pageCount: result.pageCount,
-      total: result.total,
-    );
+    return _filterPage(result, listSource: source.id);
   }
 
   @override
@@ -711,6 +745,7 @@ class _PageRequest {
   final bool startedAutomatically;
   final result = Completer<VideoPage>();
   final abort = Completer<void>();
+  bool timedOut = false;
   int subscribers = 0;
   int manual = 0;
 

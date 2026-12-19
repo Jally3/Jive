@@ -1054,7 +1054,7 @@ void main() {
         vodSourceRegistryProvider.overrideWith(
           (ref) async => VodSourceRegistry([
             VodSource(
-              id: 'tree',
+              id: _FakeRepository.video.sourceId,
               name: '树形源',
               baseUri: Uri.parse(
                 'https://tree.example.com/api.php/provide/vod',

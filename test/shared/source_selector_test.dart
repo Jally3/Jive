@@ -166,6 +166,8 @@ class _ProbeRepository extends _CheckRepository
     int? pageSize,
     Duration? timeout,
     Future<void>? abortTrigger,
+    bool Function()? timedOut,
+    void Function()? onDispatch,
     bool automatic = false,
   }) {
     requestedSizes.add(pageSize);

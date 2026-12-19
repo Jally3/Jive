@@ -3,11 +3,25 @@ import 'dart:async';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../../domain/vod_source.dart';
+import '../cache/single_flight.dart';
+import '../network/diagnostic_http_client.dart';
 import './vod_source_registry.dart';
 
 const _selectedSourceKey = 'selected_vod_source_id';
 
+/// Manual intent is meaningful even when the global ID stays the same.
+final manualSourceSelectionProvider =
+    NotifierProvider<ManualSourceSelection, int>(ManualSourceSelection.new);
+
+class ManualSourceSelection extends Notifier<int> {
+  @override
+  int build() => 0;
+
+  void _record() => state++;
+}
+
 class SelectedVodSourceNotifier extends Notifier<AsyncValue<VodSource>> {
+  final _writes = AsyncMutex();
   int _generation = 0;
   SharedPreferences? _prefs;
   String? _currentId;
@@ -62,8 +76,15 @@ class SelectedVodSourceNotifier extends Notifier<AsyncValue<VodSource>> {
         : AsyncData(next);
   }
 
-  Future<void> select(VodSource source) async {
-    final registry = ref.read(vodSourceRegistryProvider).value;
+  Future<void> select(VodSource source) =>
+      _writes.synchronize(() => _select(source));
+
+  Future<void> _select(VodSource source) async {
+    final prefs = await SharedPreferences.getInstance();
+    if (!ref.mounted) return;
+    final registry = ref
+        .read(vodSourceRegistryProvider)
+        .maybeWhen(data: (r) => r, orElse: () => null);
     final known = registry?.findById(source.id);
     if (known == null) {
       throw ArgumentError('内容源不在可用来源列表中：${source.id}');
@@ -71,24 +92,23 @@ class SelectedVodSourceNotifier extends Notifier<AsyncValue<VodSource>> {
     if (!known.enabled || !known.isHttps) {
       throw ArgumentError('只能选择已启用的 HTTPS 内容源');
     }
-    final generation = ++_generation;
-    _currentId = known.id;
-    state = AsyncValue.data(known);
-    final prefs = await SharedPreferences.getInstance();
-    if (!ref.mounted || _currentId != known.id) return;
+    final revision = _generation;
+    try {
+      if (!await prefs.setString(_selectedSourceKey, known.id)) {
+        throw StateError('来源偏好保存失败');
+      }
+    } catch (_) {
+      // Legacy SharedPreferences mutates its memory cache before the write.
+      await prefs.reload();
+      rethrow;
+    }
+    if (!ref.mounted || revision != _generation) return;
+    _generation++;
     _prefs = prefs;
-    if (generation != _generation &&
-        ref
-                .read(vodSourceRegistryProvider)
-                .value
-                ?.findById(known.id)
-                ?.enabled !=
-            true) {
-      return;
-    }
-    if (!await prefs.setString(_selectedSourceKey, known.id)) {
-      throw StateError('来源选择保存失败，请重试');
-    }
+    _currentId = known.id;
+    ref.read(manualSourceSelectionProvider.notifier)._record();
+    state = AsyncValue.data(known);
+    writeDiagnostic('JIVE_MANUAL_SOURCE', {'sourceId': known.id});
   }
 }
 
