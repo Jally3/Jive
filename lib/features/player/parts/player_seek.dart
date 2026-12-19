@@ -36,6 +36,7 @@ mixin PlayerSeekCoordinator on PlayerStateBase {
     controlsTimer?.cancel();
     final current = controller;
     if (current == null || isSeeking || seekCommitting.value) return;
+    if (_rightKeyHold != null) _stopSpeedBoost(current);
     // 先记下起点和尺子，再 pause：广告乱 PTS 时 pause 可能把 position 打成 0。
     _notePlaybackDuration(current.value.duration);
     final clock = freezeSeekClock(
@@ -157,7 +158,6 @@ mixin PlayerSeekCoordinator on PlayerStateBase {
   bool _isCurrentSeek(VideoPlayerController? target, int generation) =>
       mounted && identical(controller, target) && seekGeneration == generation;
 
-  @override
   Duration _clampSeekTarget(Duration target, Duration duration) {
     if (duration <= Duration.zero || target <= Duration.zero) {
       return Duration.zero;

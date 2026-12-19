@@ -4045,6 +4045,144 @@ void main() {
     await _unmountPlayerPage(tester);
   });
 
+  group('macOS player shortcuts', () {
+    final macOS = TargetPlatformVariant.only(TargetPlatform.macOS);
+
+    Future<void> startPlayer(WidgetTester tester) async {
+      final video = _playableVideo('https://example.com/1.mp4');
+      await _pumpPlayerPage(
+        tester,
+        video: video,
+        repository: _FakeVideoRepository(video),
+      );
+      await _pumpUntil(tester, () => videoPlatform.playing[0] == true);
+    }
+
+    testWidgets('space toggles once and arrows seek 15s while paused', (
+      tester,
+    ) async {
+      await startPlayer(tester);
+      await tester.pump(const Duration(seconds: 4));
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.space);
+      await tester.pump();
+      await tester.sendKeyRepeatEvent(LogicalKeyboardKey.space);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.space);
+      await tester.pump();
+      expect(videoPlatform.playing[0], isFalse);
+      expect(_controlsBarOpacity(tester), 1);
+
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+      await tester.pump();
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
+      await tester.pump();
+      expect(videoPlatform.seekPositions, [
+        const Duration(seconds: 15),
+        Duration.zero,
+      ]);
+      expect(videoPlatform.playing[0], isFalse);
+
+      await tester.sendKeyEvent(LogicalKeyboardKey.space);
+      await tester.pump();
+      expect(videoPlatform.playing[0], isTrue);
+      await _unmountPlayerPage(tester);
+    }, variant: macOS);
+
+    testWidgets('short right press seeks only on release', (tester) async {
+      await startPlayer(tester);
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.arrowRight);
+      await tester.pump(const Duration(milliseconds: 200));
+      expect(videoPlatform.seekPositions, isEmpty);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.arrowRight);
+      await tester.pump(const Duration(milliseconds: 500));
+      expect(videoPlatform.seekPositions, [const Duration(seconds: 15)]);
+      expect(videoPlatform.playing[0], isTrue);
+      expect(videoPlatform.calls, isNot(contains('setPlaybackSpeed:0:2.0')));
+      await _unmountPlayerPage(tester);
+    }, variant: macOS);
+
+    testWidgets(
+      'holding right boosts and restores the chosen speed without seeking',
+      (tester) async {
+        await startPlayer(tester);
+        await tester.tap(find.byKey(const ValueKey('playback-speed-menu')));
+        await tester.pumpAndSettle();
+        await tester.ensureVisible(find.text('1.5×'));
+        await tester.tap(find.text('1.5×'));
+        await tester.pumpAndSettle();
+        await tester.sendKeyDownEvent(LogicalKeyboardKey.arrowRight);
+        await tester.pump(const Duration(milliseconds: 450));
+        await tester.sendKeyRepeatEvent(LogicalKeyboardKey.arrowRight);
+        await tester.pump();
+        expect(videoPlatform.calls.last, 'setPlaybackSpeed:0:2.0');
+        expect(
+          find.byKey(const ValueKey('speed-boost-indicator')),
+          findsOneWidget,
+        );
+        await tester.sendKeyUpEvent(LogicalKeyboardKey.arrowRight);
+        await tester.pump();
+        expect(videoPlatform.calls.last, 'setPlaybackSpeed:0:1.5');
+        expect(videoPlatform.seekPositions, isEmpty);
+        await _unmountPlayerPage(tester);
+      },
+      variant: macOS,
+    );
+
+    testWidgets('losing window focus cancels a pending right press', (
+      tester,
+    ) async {
+      await startPlayer(tester);
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.arrowRight);
+      await tester.pump(const Duration(milliseconds: 100));
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      await tester.pump();
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pump(const Duration(milliseconds: 500));
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.arrowRight);
+      await tester.pump();
+      expect(videoPlatform.calls, isNot(contains('setPlaybackSpeed:0:2.0')));
+      expect(videoPlatform.seekPositions, isEmpty);
+      expect(videoPlatform.playing[0], isTrue);
+      await _unmountPlayerPage(tester);
+    }, variant: macOS);
+
+    testWidgets('screen lock blocks shortcuts', (tester) async {
+      await startPlayer(tester);
+      await tester.tap(find.byKey(const ValueKey('player-screen-lock-button')));
+      await tester.pump();
+      await tester.sendKeyEvent(LogicalKeyboardKey.space);
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+      await tester.pump();
+      expect(videoPlatform.playing[0], isTrue);
+      expect(videoPlatform.seekPositions, isEmpty);
+      await _unmountPlayerPage(tester);
+    }, variant: macOS);
+
+    testWidgets('modified keys are ignored and opening a menu ends a hold', (
+      tester,
+    ) async {
+      await startPlayer(tester);
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.metaLeft);
+      await tester.sendKeyEvent(LogicalKeyboardKey.space);
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.metaLeft);
+      await tester.pump();
+      expect(videoPlatform.playing[0], isTrue);
+      expect(videoPlatform.seekPositions, isEmpty);
+
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.arrowRight);
+      await tester.pump(const Duration(milliseconds: 450));
+      expect(videoPlatform.calls.last, 'setPlaybackSpeed:0:2.0');
+      await tester.tap(find.byKey(const ValueKey('playback-speed-menu')));
+      await tester.pumpAndSettle();
+      expect(videoPlatform.calls.last, 'setPlaybackSpeed:0:1.0');
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.arrowRight);
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pumpAndSettle();
+      expect(videoPlatform.seekPositions, isEmpty);
+      await _unmountPlayerPage(tester);
+    }, variant: macOS);
+  });
+
   group('remote control key mapping (TV)', () {
     testWidgets('OK reveals hidden controls first, then toggles playback', (
       tester,

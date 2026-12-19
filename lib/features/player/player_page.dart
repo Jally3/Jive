@@ -225,7 +225,7 @@ class _PlayerPageState extends PlayerStateBase
     speedBoosting.dispose();
     speedBoostFallback.dispose();
     verticalDrag.dispose();
-    _remoteKeyFocusNode.dispose();
+    _playerFocusNode.dispose();
     unawaited(() async {
       try {
         await _systemUiTransition;
@@ -270,9 +270,12 @@ class _PlayerPageState extends PlayerStateBase
           unawaited(_saveAndPop());
         },
         child: Focus(
-          focusNode: _remoteKeyFocusNode,
+          focusNode: _playerFocusNode,
           autofocus: true,
-          onKeyEvent: _handleRemoteKeyEvent,
+          onKeyEvent: _isMacOS ? _handleMacKeyEvent : _handleRemoteKeyEvent,
+          onFocusChange: (focused) {
+            if (!focused) _cancelRightKeyHold();
+          },
           child: Scaffold(
             backgroundColor: overlayLayout ? Colors.black : colors.background,
             appBar: overlayLayout

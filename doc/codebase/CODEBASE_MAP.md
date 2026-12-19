@@ -274,7 +274,7 @@ lib/features/
 │   ├── parts/player_state.dart              # 播放页共享状态基类 PlayerStateBase：全部可变字段（含启动追踪）与跨职责接缝的抽象声明
 │   ├── parts/player_session_lifecycle.dart  # 会话建立与降级 mixin：缓存优先→代理 HLS→直链回退、控制器安装、切集/重试释放、状态总泵与启动分段追踪
 │   ├── parts/player_persistence.dart        # 进度与生命周期 mixin：定时保存观看/离线进度、前后台暂停恢复、播放器常亮请求同步
-│   ├── parts/player_controls_state.dart     # 控制栏与全屏 mixin：控制条显隐、屏幕锁、TV 遥控器按键映射、全屏方向与系统 UI
+│   ├── parts/player_controls_state.dart     # 控制栏与全屏 mixin：控制条显隐、屏幕锁、TV 遥控器、macOS 快捷键、全屏方向与系统 UI
 │   ├── parts/player_episodes.dart           # 剧集切换 mixin：选集/上下集、线路降级重解析、AGE 会话头绑定、下载键同步
 │   ├── parts/player_playback_commands.dart  # 播放命令 mixin：播放/暂停/静音/倍速、当前集下载、片头片尾跳过策略执行
 │   ├── parts/player_gestures.dart           # 屏幕手势 mixin：横滑快进、纵滑亮度/音量、双侧长按 2 倍速（含缓冲回退重试）

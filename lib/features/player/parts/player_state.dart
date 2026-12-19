@@ -32,7 +32,6 @@ abstract class PlayerStateBase extends ConsumerState<PlayerPage>
   Future<void> _seekEnd(Duration target);
   Future<void> _seekCancel();
   void _seekToAbsolute(Duration target, {bool automatic = false});
-  Duration _clampSeekTarget(Duration target, Duration duration);
   void _resetSeekState();
   void _notePlaybackDuration(Duration playerDuration);
 
@@ -64,7 +63,8 @@ abstract class PlayerStateBase extends ConsumerState<PlayerPage>
   void _cancelOutro();
   void _suspendSkipForBackground();
 
-  // ── 屏幕手势（player_gestures.dart）─────────────────────────────
+  // ── 屏幕手势与临时倍速（player_gestures.dart）────────────────────
+  void _startSpeedBoost();
   void _stopSpeedBoost(VideoPlayerController? current);
   void _handleSpeedBoostBuffering(VideoPlayerController current);
 
@@ -168,9 +168,9 @@ abstract class PlayerStateBase extends ConsumerState<PlayerPage>
   int seekGeneration = 0;
   String errorMessage = '视频加载失败，请检查网络后重试';
 
-  /// TV 遥控器/D-pad 按键处理的焦点节点，以 autofocus 挂在页面根部，
-  /// 保证遥控器事件始终落到播放页。
-  final FocusNode _remoteKeyFocusNode = FocusNode();
+  /// TV 遥控器和 macOS 键盘共用的播放页焦点。
+  final FocusNode _playerFocusNode = FocusNode();
+  Timer? _rightKeyHold;
 
   /// 选集/倍速菜单的 GlobalKey，供遥控器菜单键程序化打开；
   /// 按钮本身仍由原 ValueKey 定位。

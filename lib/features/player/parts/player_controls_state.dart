@@ -1,6 +1,6 @@
 part of '../player_page.dart';
 
-/// 控制栏显隐、屏幕锁、TV 遥控器按键与全屏/系统 UI。
+/// 控制栏显隐、屏幕锁、TV 遥控器、macOS 快捷键与全屏/系统 UI。
 mixin PlayerControlsState on PlayerStateBase {
   @override
   void _showControls() {
@@ -91,7 +91,7 @@ mixin PlayerControlsState on PlayerStateBase {
   }
 
   /// 收起控制条（遥控器下/返回键，也是自动隐藏计时器的收尾）。
-  /// TV 上顺带把焦点收回到页面根节点，保证后续遥控器按键仍被接管。
+  /// 收回即将隐藏的按钮焦点，让遥控器和键盘继续控制播放。
   void _hideControls() {
     controlsTimer?.cancel();
     if (!controlsVisible) return;
@@ -99,7 +99,73 @@ mixin PlayerControlsState on PlayerStateBase {
       controlsVisible = false;
       volumeSliderVisible = false;
     });
-    if (_isTv) _remoteKeyFocusNode.requestFocus();
+    if (_isTv || (_isMacOS && _playerFocusNode.hasFocus)) {
+      _playerFocusNode.requestFocus();
+    }
+  }
+
+  bool get _isMacOS => !kIsWeb && defaultTargetPlatform == TargetPlatform.macOS;
+
+  bool get _canUseMacShortcuts {
+    final keyboard = HardwareKeyboard.instance;
+    return _playerFocusNode.hasPrimaryFocus &&
+        _isAppForeground &&
+        !_screenLocked &&
+        !_popupMenuOpen &&
+        !initializing &&
+        !failed &&
+        !isSeeking &&
+        !seekCommitting.value &&
+        controller?.value.isInitialized == true &&
+        !keyboard.isMetaPressed &&
+        !keyboard.isControlPressed &&
+        !keyboard.isAltPressed &&
+        !keyboard.isShiftPressed;
+  }
+
+  void _cancelRightKeyHold() {
+    if (_rightKeyHold == null) return;
+    _stopSpeedBoost(controller);
+    _scheduleControlsHide();
+  }
+
+  KeyEventResult _handleMacKeyEvent(FocusNode node, KeyEvent event) {
+    final key = event.logicalKey;
+    // 先处理松键，即使中途按下修饰键，也要恢复原速。
+    if (key == LogicalKeyboardKey.arrowRight &&
+        event is KeyUpEvent &&
+        _rightKeyHold != null) {
+      final shortPress = _rightKeyHold!.isActive;
+      _cancelRightKeyHold();
+      if (shortPress && !event.synthesized && _canUseMacShortcuts) {
+        _seekByKey(const Duration(seconds: 15));
+      }
+      return KeyEventResult.handled;
+    }
+    if (event.synthesized ||
+        !_canUseMacShortcuts ||
+        (key != LogicalKeyboardKey.space &&
+            key != LogicalKeyboardKey.arrowLeft &&
+            key != LogicalKeyboardKey.arrowRight)) {
+      return KeyEventResult.ignored;
+    }
+    // 吞掉系统自动连发，避免重复切换播放或触发默认焦点导航。
+    if (event is! KeyDownEvent) return KeyEventResult.handled;
+    if (key == LogicalKeyboardKey.space) {
+      _cancelRightKeyHold();
+      unawaited(_togglePlayback());
+    } else if (key == LogicalKeyboardKey.arrowLeft) {
+      _cancelRightKeyHold();
+      _seekByKey(const Duration(seconds: -15));
+    } else if (!controller!.value.isPlaying) {
+      _seekByKey(const Duration(seconds: 15));
+    } else if (!speedBoosting.value) {
+      // 播放时等松键再快进，长按只临时加速。计时器触发后保留到松键。
+      _rightKeyHold = Timer(const Duration(milliseconds: 400), () {
+        if (_canUseMacShortcuts) _startSpeedBoost();
+      });
+    }
+    return KeyEventResult.handled;
   }
 
   /// TV 遥控器/D-pad 按键映射（仅 TV 生效，手机端不拦截任何按键）：
@@ -139,7 +205,7 @@ mixin PlayerControlsState on PlayerStateBase {
     }
     // OK 与左右仅在焦点停留在播放层时接管；焦点移到控制条按钮等控件上时
     // 交还默认的焦点导航与控件激活，不抢焦点。
-    if (FocusManager.instance.primaryFocus != _remoteKeyFocusNode) {
+    if (FocusManager.instance.primaryFocus != _playerFocusNode) {
       return KeyEventResult.ignored;
     }
     if (key == LogicalKeyboardKey.select ||
@@ -154,38 +220,20 @@ mixin PlayerControlsState on PlayerStateBase {
       return KeyEventResult.handled;
     }
     if (key == LogicalKeyboardKey.arrowLeft) {
-      _seekByRemote(const Duration(seconds: -10));
+      _seekByKey(const Duration(seconds: -10));
       return KeyEventResult.handled;
     }
     if (key == LogicalKeyboardKey.arrowRight) {
-      _seekByRemote(const Duration(seconds: 10));
+      _seekByKey(const Duration(seconds: 10));
       return KeyEventResult.handled;
     }
     return KeyEventResult.ignored;
   }
 
-  /// 遥控器左右键：以当前播放位置为基准快退/快进 [delta]，
-  /// 复用 scrubber 的 seek 管线（暂停-跳转-恢复-保存-预取重锚定），
-  /// 并唤出控制条让进度变化可见（自动隐藏计时照旧）。
-  void _seekByRemote(Duration delta) {
+  /// 遥控器与键盘都复用进度条的跳转、边界裁剪与播放状态恢复。
+  void _seekByKey(Duration delta) {
     final current = controller;
-    if (current == null ||
-        !current.value.isInitialized ||
-        failed ||
-        isSeeking ||
-        seekCommitting.value ||
-        current.value.duration <= Duration.zero) {
-      return;
-    }
-    _notePlaybackDuration(current.value.duration);
-    final clock = freezeSeekClock(
-      playerDuration: current.value.duration,
-      observedDuration: _observedDuration,
-    );
-    final target = _clampSeekTarget(current.value.position + delta, clock);
-    _showControls();
-    _seekStart(target);
-    unawaited(_seekEnd(target));
+    if (current != null) _seekToAbsolute(current.value.position + delta);
   }
 
   /// 遥控器菜单键：唤出控制条并直接打开选集菜单；
