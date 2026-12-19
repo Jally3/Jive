@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -54,8 +56,9 @@ WatchRecord _record({
 );
 
 class _Repository implements VideoRepository {
-  _Repository(this.video);
+  _Repository(this.video, this.gate);
   final Video video;
+  final Completer<void>? gate;
   int resolves = 0;
 
   @override
@@ -65,6 +68,7 @@ class _Repository implements VideoRepository {
     bool forceRefresh = false,
   }) async {
     resolves++;
+    await gate?.future;
     return video;
   }
 
@@ -132,9 +136,11 @@ _resume(
   required Video detail,
   required WatchRecord record,
   List<DownloadTask> tasks = const [],
+  Future<void> Function()? whileResolving,
 }) async {
   PlayerPage? player;
-  final repository = _Repository(detail);
+  final gate = whileResolving == null ? null : Completer<void>();
+  final repository = _Repository(detail, gate);
   final downloads = _Downloads(tasks);
   final container = ProviderContainer(
     overrides: [
@@ -172,6 +178,12 @@ _resume(
     ),
   );
   await tester.tap(find.text('继续观看'));
+  if (whileResolving != null) {
+    await tester.pump();
+    expect(repository.resolves, 1);
+    await whileResolving();
+    gate!.complete();
+  }
   await tester.pumpAndSettle();
   return (player: player, repository: repository, downloads: downloads);
 }
@@ -197,6 +209,36 @@ DownloadTask _task(
 );
 
 void main() {
+  testWidgets('续播解析期间还原播放器只移除加载框，保留新路由', (tester) async {
+    final episode = _episode('1', '第2集', 'old-second');
+    final result = await _resume(
+      tester,
+      detail: _video.copyWith(episodes: [episode]),
+      record: _record(line: ''),
+      whileResolving: () async {
+        final loader = tester.element(find.byType(CircularProgressIndicator));
+        unawaited(
+          Navigator.of(loader).push(
+            MaterialPageRoute<void>(
+              builder: (_) => const Scaffold(body: Text('已还原')),
+            ),
+          ),
+        );
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 400));
+      },
+    );
+    expect(result.player, isNull);
+    expect(find.text('已还原'), findsOneWidget);
+    expect(
+      find.byType(CircularProgressIndicator, skipOffstage: false),
+      findsNothing,
+    );
+    Navigator.pop(tester.element(find.text('已还原')));
+    await tester.pumpAndSettle();
+    expect(find.text('继续观看').hitTestable(), findsOneWidget);
+  });
+
   testWidgets('reordered episodes match the name before a reused position ID', (
     tester,
   ) async {

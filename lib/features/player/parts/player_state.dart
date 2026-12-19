@@ -123,6 +123,11 @@ abstract class PlayerStateBase extends ConsumerState<PlayerPage>
   bool _screenLocked = false;
   bool _lockButtonVisible = true;
   bool _isAppForeground = true;
+  bool _systemPip = false;
+  bool get _inSmallWindow;
+  AppLifecycleState? _appLifecycle;
+  void _applyPlaybackLifecycle(AppLifecycleState state);
+  void _syncPipAction();
   bool _playbackDesired = true;
   bool _completionHandled = false;
   bool _fullScreenTransitionInFlight = false;

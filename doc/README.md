@@ -32,6 +32,7 @@ doc/
 │   └── BOTTOM_TAB_SHATTER_IMPLEMENTATION_PLAN.md # 底栏抛球、彩色碎片与图标回弹实施方案
 ├── player/
 │   ├── ANDROID_DEVICE_DEBUG.md             # 安卓真机来源/播放失败日志开关、抓取步骤与分类说明
+│   ├── PLAYER_WINDOWS.md               # 应用内小窗和系统画中画的实现与验收
 │   ├── PLAYER_GESTURES_AND_ORIENTATION_REQUIREMENTS.md # 双侧长按二倍速与横屏自动翻转需求
 │   ├── PLAYER_GESTURES_AND_ORIENTATION_IMPLEMENTATION.md # 实施计划、验证与待真机验收记录
 │   ├── SKIP_SEGMENTS_USABILITY_REQUIREMENTS.md # 当前位置标记、跳过撤销与自动连播开关需求
@@ -123,6 +124,7 @@ doc/
 | [`hot-update/PGYER_PUBLIC_PAGE_MIGRATION_PLAN.md`](hot-update/PGYER_PUBLIC_PAGE_MIGRATION_PLAN.md) | 已实施，生产待迁移 | 手机 WebView 公开页获取下载链接、复用站内下载器，以及后端更新接口清理与旧客户端迁移 |
 | [`design/DESIGN_SYSTEM.md`](design/DESIGN_SYSTEM.md) | 持续生效 | 「夜幕影院」深色主题设计规范（颜色/字号/组件 Token），UI 改动须遵守 |
 | [`design/BOTTOM_TAB_SHATTER_IMPLEMENTATION_PLAN.md`](design/BOTTOM_TAB_SHATTER_IMPLEMENTATION_PLAN.md) | 已实施，经模拟器验证 | 底栏抛球、九片翻转彩色碎片与图标回弹 |
+| [`player/PLAYER_WINDOWS.md`](player/PLAYER_WINDOWS.md) | 已实现，待真机验收 | 应用内悬浮播放、Android 和 iOS 画中画、生命周期及验证清单 |
 | [`player/PLAYER_GESTURES_AND_ORIENTATION_REQUIREMENTS.md`](player/PLAYER_GESTURES_AND_ORIENTATION_REQUIREMENTS.md) | 核心代码已实现，待真机验收 | 左右侧长按临时 2×、横屏 180° 自动翻转、旋转锁策略及交叉场景验收 |
 | [`player/PLAYER_GESTURES_AND_ORIENTATION_IMPLEMENTATION.md`](player/PLAYER_GESTURES_AND_ORIENTATION_IMPLEMENTATION.md) | 实施与验证记录 | 速度队列、转向拖动清理、自动化回归与既有测试问题 |
 | [`player/SKIP_SEGMENTS_USABILITY_REQUIREMENTS.md`](player/SKIP_SEGMENTS_USABILITY_REQUIREMENTS.md) | 核心代码与自动化验证完成，待真机验收 | P1：当前位置标记片头/片尾、设置撤销、自动片头撤销、片尾执行前取消窗口与自动连播开关 |

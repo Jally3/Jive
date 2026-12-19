@@ -294,6 +294,8 @@ mixin PlayerSessionLifecycle on PlayerStateBase {
       );
       var next = VideoPlayerController.networkUrl(
         Uri.parse(proxyUrl ?? directUrl),
+        // 由 PlayerProgressPersistence 统一处理后台暂停和系统画中画。
+        videoPlayerOptions: VideoPlayerOptions(allowBackgroundPlayback: true),
         formatHint:
             (proxyUrl != null ||
                 isHls ||
@@ -390,6 +392,9 @@ mixin PlayerSessionLifecycle on PlayerStateBase {
           );
           next = VideoPlayerController.networkUrl(
             Uri.parse(directUrl),
+            videoPlayerOptions: VideoPlayerOptions(
+              allowBackgroundPlayback: true,
+            ),
             formatHint: (isHls || directUrl.toLowerCase().contains('.m3u8'))
                 ? VideoFormat.hls
                 : null,
@@ -613,6 +618,10 @@ mixin PlayerSessionLifecycle on PlayerStateBase {
     }
     _activeSession = session;
     controller = next;
+    // play 等待平台返回时可能已退到后台，生命周期回调当时还拿不到 next。
+    if (!_isAppForeground) {
+      unawaited(next.pause().catchError((_) {}));
+    }
     _lastBuffering = next.value.isBuffering;
     _notePlaybackDuration(next.value.duration);
     _completionHandled = false;
@@ -848,7 +857,8 @@ mixin PlayerSessionLifecycle on PlayerStateBase {
         initializing = false;
         errorMessage = '播放已中断，请重新获取播放地址后重试';
       });
-      _recoverAfterFailure();
+      _syncPipAction();
+      if (!_systemPip) _recoverAfterFailure();
       unawaited(_syncWakelock());
       return;
     }
@@ -861,6 +871,7 @@ mixin PlayerSessionLifecycle on PlayerStateBase {
         !isSeeking &&
         !seekCommitting.value &&
         value.isPlaying &&
+        !_inSmallWindow &&
         !_outroSkipped &&
         _isAppForeground &&
         _skipFitsDuration(value.duration) &&
@@ -871,7 +882,9 @@ mixin PlayerSessionLifecycle on PlayerStateBase {
         )) {
       _outroSkipped = true;
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (!mounted || !identical(controller, current)) return;
+        if (!mounted || _inSmallWindow || !identical(controller, current)) {
+          return;
+        }
         unawaited(_beginOutroCountdown());
       });
       return;
@@ -880,7 +893,8 @@ mixin PlayerSessionLifecycle on PlayerStateBase {
       _completionHandled = true;
       _stopSpeedBoost(current);
       final nextEpisode = _adjacentEpisode(1);
-      if (_isAppForeground &&
+      if (!_systemPip &&
+          _isAppForeground &&
           nextEpisode != null &&
           (ref.read(autoPlayNextProvider).value ?? true)) {
         // video_player 在 completed 事件里会同步通知 listener；
@@ -888,7 +902,8 @@ mixin PlayerSessionLifecycle on PlayerStateBase {
         // pause/event subscription 互相等待。
         WidgetsBinding.instance.addPostFrameCallback((_) {
           if (!mounted || !identical(controller, current)) return;
-          if (!_isAppForeground ||
+          if (_systemPip ||
+              !_isAppForeground ||
               !(ref.read(autoPlayNextProvider).value ?? true)) {
             _playbackDesired = false;
             unawaited(_save());
@@ -897,9 +912,12 @@ mixin PlayerSessionLifecycle on PlayerStateBase {
           }
           unawaited(_switchEpisode(nextEpisode));
         });
+        // 小窗控件隐藏后没有进度条驱动重绘，确保完播回调有下一帧可执行。
+        WidgetsBinding.instance.ensureVisualUpdate();
         return;
       }
       _playbackDesired = false;
+      _syncPipAction();
       saveTimer?.cancel();
       saveTimer = null;
       controlsTimer?.cancel();

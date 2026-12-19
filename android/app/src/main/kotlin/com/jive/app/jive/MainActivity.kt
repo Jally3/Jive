@@ -16,6 +16,7 @@ import io.flutter.plugins.videoplayer.VideoPlayerPlugin
 import io.flutter.plugin.common.MethodChannel
 
 class MainActivity : FlutterActivity() {
+    private var pictureInPicture: PlayerPictureInPicture? = null
     private lateinit var playbackCompatibility: PlaybackCompatibility
     private var appUpdateInstaller: AppUpdateInstaller? = null
     private var pgyerPublicDownload: PgyerPublicDownloadBridge? = null
@@ -58,6 +59,9 @@ class MainActivity : FlutterActivity() {
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         DownloadHost.attach(this, flutterEngine)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !isTelevision) {
+            pictureInPicture = PlayerPictureInPicture(this, flutterEngine.dartExecutor.binaryMessenger)
+        }
         pgyerPublicDownload = PgyerPublicDownloadBridge(this)
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "jive/pgyer_public_download")
             .setMethodCallHandler(pgyerPublicDownload!!::handle)
@@ -77,7 +81,16 @@ class MainActivity : FlutterActivity() {
         registerDiskSpace(applicationContext, flutterEngine)
     }
 
+    override fun onPictureInPictureModeChanged(active: Boolean, newConfig: Configuration) {
+        super.onPictureInPictureModeChanged(active, newConfig)
+        if (!active && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) pictureInPicture?.exit()
+    }
+
     override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            pictureInPicture?.dispose()
+            pictureInPicture = null
+        }
         DownloadHost.detach(this)
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "jive/device")
             .setMethodCallHandler(null)

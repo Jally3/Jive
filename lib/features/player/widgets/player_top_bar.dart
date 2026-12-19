@@ -46,6 +46,7 @@ class PlayerTopBar extends StatelessWidget {
     required this.onShowControls,
     this.isTv = false,
     this.onSkipSettings,
+    this.windowMenu,
   });
 
   final bool visible;
@@ -55,6 +56,7 @@ class PlayerTopBar extends StatelessWidget {
   final VoidCallback onShowControls;
   final bool isTv;
   final VoidCallback? onSkipSettings;
+  final Widget? windowMenu;
 
   @override
   Widget build(BuildContext context) {
@@ -116,6 +118,7 @@ class PlayerTopBar extends StatelessWidget {
                                   style: _titleStyle,
                                 ),
                               ),
+                              ?windowMenu,
                               if (onSkipSettings != null)
                                 IconButton(
                                   tooltip: '跳过设置',

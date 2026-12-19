@@ -267,6 +267,9 @@ class _FakeHistoryRepository extends HistoryRepository {
 }
 
 class _FakeVideoPlayerPlatform extends VideoPlayerPlatform {
+  @override
+  Future<void> setMixWithOthers(bool mixWithOthers) async {}
+
   final List<DataSource> dataSources = [];
   final Map<int, StreamController<VideoEvent>> _streams = {};
   int _nextPlayerId = 0;

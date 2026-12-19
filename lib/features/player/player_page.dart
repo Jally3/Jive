@@ -65,6 +65,7 @@ import 'widgets/player_indicators.dart';
 import 'widgets/player_info_panel.dart';
 import 'widgets/player_overlays.dart';
 import 'playback_seek_clock.dart';
+import 'widgets/mini_player_window.dart';
 import 'widgets/player_top_bar.dart';
 
 export 'widgets/playback_status_indicator.dart';
@@ -74,6 +75,7 @@ export 'widgets/player_info_panel.dart';
 // 多个职责 mixin（见 player_state.dart 顶部的接缝说明）。
 // 本文件保留：页面参数壳、生命周期装配、UI 组装。
 part 'parts/player_state.dart';
+part 'parts/player_windows.dart';
 part 'parts/player_session_lifecycle.dart';
 part 'parts/player_persistence.dart';
 part 'parts/player_controls_state.dart';
@@ -108,6 +110,20 @@ class PlayerPage extends ConsumerStatefulWidget {
   final bool offlineOnly;
   final bool rememberSource;
   final PlaybackStartupTrace? startupTrace;
+
+  Future<PlayerExitResult?> open(BuildContext context) {
+    // 解析期间用户可能已经还原小窗或进入其他页面。旧请求不能覆盖新页面。
+    if (ModalRoute.of(context)?.isCurrent == false) {
+      startupTrace?.cancel();
+      return Future.value();
+    }
+    final navigator = Navigator.of(context);
+    _floatingPlayers[navigator]?._closeMini();
+    return navigator.push(
+      _PlayerRoute(KeyedSubtree(key: GlobalKey(), child: this)),
+    );
+  }
+
   @override
   ConsumerState<PlayerPage> createState() => _PlayerPageState();
 }
@@ -124,7 +140,8 @@ class _PlayerPageState extends PlayerStateBase
         PlayerSkipActions,
         PlayerSourceHealth,
         PlayerSourceSwitch,
-        PlayerAutoRecovery {
+        PlayerAutoRecovery,
+        PlayerWindows {
   @override
   void initState() {
     super.initState();
@@ -192,6 +209,7 @@ class _PlayerPageState extends PlayerStateBase
 
   @override
   void dispose() {
+    _disposeWindows();
     _stopRecovery(rebuild: false);
     _cancelSourceAttempt(false);
     _sourceController?.dispose();
@@ -252,6 +270,8 @@ class _PlayerPageState extends PlayerStateBase
 
   @override
   Widget build(BuildContext context) {
+    if (_miniEntry != null) return _miniPlayer();
+    if (_systemPip) return _pipSurface();
     // 沉浸式 overlay：全屏，或设备本身是横屏（iPad 横屏未全屏）。
     // 退出横屏全屏时旋转动画有几帧延迟，期间 MediaQuery 仍可能是横屏尺寸，
     // 用 overlay 避免竖屏 Column 在横屏尺寸下溢出。
@@ -274,7 +294,7 @@ class _PlayerPageState extends PlayerStateBase
       child: PopScope(
         canPop: false,
         onPopInvokedWithResult: (didPop, _) {
-          if (didPop) return;
+          if (didPop || _systemPip) return;
           if (fullScreen) {
             unawaited(_toggleFullScreen());
             return;
@@ -297,6 +317,7 @@ class _PlayerPageState extends PlayerStateBase
                       onPressed: () => unawaited(_saveAndPop()),
                       icon: const Icon(Icons.arrow_back),
                     ),
+                    actions: [if (_canWindow) _windowMenu()],
                     toolbarHeight:
                         56 +
                         12 *
@@ -373,7 +394,7 @@ class _PlayerPageState extends PlayerStateBase
 
   @override
   Future<void> _saveAndPop() async {
-    if (_savedBeforePop) return;
+    if (_savedBeforePop || _systemPip) return;
     _stopRecovery();
     _sourceController?.cancelSwitch();
     _cancelSourceAttempt(true);
@@ -426,6 +447,7 @@ class _PlayerPageState extends PlayerStateBase
             fullScreen: fullScreen,
             title: '${_activeVideo.title} · ${episode.name}',
             onShowControls: _showControls,
+            windowMenu: _canWindow ? _windowMenu() : null,
             onSkipSettings: _showSkipSettings,
             isTv: _isTv,
             onBack: fullScreen
@@ -593,6 +615,7 @@ class _PlayerPageState extends PlayerStateBase
         MediaQuery.textScalerOf(context).scale(1) > 1.2;
     final showEpisodeNav = overlayLayout && _lineEpisodes.length > 1;
     final stack = Stack(
+      key: _surfaceKey,
       alignment: Alignment.center,
       children: [
         if (cover)
@@ -754,7 +777,10 @@ class _PlayerPageState extends PlayerStateBase
           ),
       ],
     );
-    if (cover) return SizedBox.expand(child: stack);
+    // 横屏观看竖向视频时，让控件使用整个窗口，画面仍由内部 AspectRatio 居中。
+    if (cover || (overlayLayout && _isPortraitVideo)) {
+      return SizedBox.expand(child: stack);
+    }
     return AspectRatio(
       aspectRatio: portrait ? 16 / 9 : aspectRatio,
       child: stack,

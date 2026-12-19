@@ -115,8 +115,18 @@ class PlayerControlsBar extends StatelessWidget {
   final GlobalKey<PopupMenuButtonState<double>>? speedMenuKey;
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => LayoutBuilder(builder: _buildBar);
+
+  Widget _buildBar(BuildContext context, BoxConstraints constraints) {
     final mediaQuery = MediaQuery.of(context);
+    // 控制条宽度可能小于屏幕宽度。优先保留播放、倍速、选集菜单和全屏。
+    final width = constraints.maxWidth;
+    final compact = compactControls || width < (showEpisodeNav ? 560 : 430);
+    final showEpisodeSteps =
+        showEpisodeNav &&
+        width >= (fullScreen ? 390 : 460) &&
+        mediaQuery.textScaler.scale(1) <= 1.2;
+    final showDownload = !fullScreen && (!showEpisodeNav || width >= 360);
     final speedMenuMaxHeight =
         (mediaQuery.size.height - mediaQuery.viewPadding.vertical - 32)
             .clamp(160.0, 320.0)
@@ -225,7 +235,7 @@ class PlayerControlsBar extends StatelessWidget {
                               padding: const EdgeInsets.fromLTRB(16, 0, 16, 6),
                               child: Row(
                                 children: [
-                                  if (showEpisodeNav)
+                                  if (showEpisodeSteps)
                                     IconButton(
                                       key: const ValueKey(
                                         'player-previous-episode',
@@ -268,7 +278,7 @@ class PlayerControlsBar extends StatelessWidget {
                                                 : Icons.play_arrow,
                                           ),
                                   ),
-                                  if (showEpisodeNav)
+                                  if (showEpisodeSteps)
                                     IconButton(
                                       key: const ValueKey(
                                         'player-next-episode',
@@ -277,7 +287,7 @@ class PlayerControlsBar extends StatelessWidget {
                                       onPressed: onNextEpisode,
                                       icon: const Icon(Icons.skip_next),
                                     ),
-                                  if (!compactControls)
+                                  if (!compact)
                                     IconButton(
                                       onPressed: onVolumeButton,
                                       onLongPress: onVolumeLongPress,
@@ -308,7 +318,7 @@ class PlayerControlsBar extends StatelessWidget {
                                     status: playbackStatus,
                                     onLongPress: onStatusLongPress,
                                   ),
-                                  if (!fullScreen)
+                                  if (showDownload)
                                     IconButton(
                                       key: const ValueKey(
                                         'player-download-button',
@@ -493,7 +503,7 @@ class PlayerControlsBar extends StatelessWidget {
                                     ),
                                   // 铺满只给平板/横窗用；手机全屏已经铺满屏幕，不再给这个入口。
                                   if (overlayLayout &&
-                                      !compactControls &&
+                                      !compact &&
                                       !(fullScreen && isPortraitVideo) &&
                                       !(fullScreen && isPhone))
                                     IconButton(

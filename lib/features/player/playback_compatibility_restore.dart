@@ -88,18 +88,14 @@ class _PlaybackCompatibilityRestoreState
       loader = null;
       final restoredSelection = selection;
       if (restoredSelection == null) throw StateError('episode unavailable');
-      await Navigator.of(context).push(
-        MaterialPageRoute<void>(
-          builder: (_) => PlayerPage(
-            video: video,
-            episode: restoredSelection.episode,
-            selection: restoredSelection,
-            resumePosition: Duration(milliseconds: saved.positionMs),
-            offlineOnly: saved.offlineOnly,
-            rememberSource: false,
-          ),
-        ),
-      );
+      await PlayerPage(
+        video: video,
+        episode: restoredSelection.episode,
+        selection: restoredSelection,
+        resumePosition: Duration(milliseconds: saved.positionMs),
+        offlineOnly: saved.offlineOnly,
+        rememberSource: false,
+      ).open(context);
     } catch (_) {
       if (!mounted) return;
       if (loader?.isActive == true) navigator?.removeRoute(loader!);

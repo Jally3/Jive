@@ -75,6 +75,21 @@ mixin PlayerProgressPersistence on PlayerStateBase {
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    _appLifecycle = state;
+    // Android 画中画仍可见时是 inactive，iOS 则会进入 paused。
+    if (_systemPip &&
+        state != AppLifecycleState.detached &&
+        (defaultTargetPlatform == TargetPlatform.iOS ||
+            state == AppLifecycleState.inactive ||
+            state == AppLifecycleState.resumed)) {
+      if (!_isAppForeground) _applyPlaybackLifecycle(AppLifecycleState.resumed);
+      return;
+    }
+    _applyPlaybackLifecycle(state);
+  }
+
+  @override
+  void _applyPlaybackLifecycle(AppLifecycleState state) {
     if (state == AppLifecycleState.inactive ||
         state == AppLifecycleState.paused ||
         state == AppLifecycleState.hidden ||
@@ -91,12 +106,13 @@ mixin PlayerProgressPersistence on PlayerStateBase {
       saveTimer = null;
       controlsTimer?.cancel();
       _activeSession?.prefetcher?.pause();
-      if (current?.value.isPlaying == true) {
+      // 缓冲时 isPlaying 可能为 false，仍需撤销原生播放器的待播放请求。
+      if (current != null && current.value.isInitialized) {
         unawaited(() async {
           try {
-            await current!.pause();
+            await current.pause();
           } catch (_) {}
-          if (!mounted) return;
+          if (!mounted || !identical(controller, current)) return;
           if (generation != _lifecycleGeneration &&
               _isAppForeground &&
               _playbackDesired) {

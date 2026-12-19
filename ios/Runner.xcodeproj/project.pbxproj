@@ -23,6 +23,7 @@
 		A9D17D17EC6D42BE9FD1F9D8 /* Foundation.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = C8C2258AD3C8B6A25FD1C31F /* Foundation.framework */; };
 		B49C9DF1586B49D1B7533A46 /* DownloadAttributes.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1FBC874BF7A7905FA0D1DF47 /* DownloadAttributes.swift */; };
 		D1D210151E2BC542003F6D11 /* BackgroundDownloads.swift in Sources */ = {isa = PBXBuildFile; fileRef = D1D210141E2BC542003F6D11 /* BackgroundDownloads.swift */; };
+		DB035CA51E2BC542003F6D11 /* PlayerPictureInPicture.swift in Sources */ = {isa = PBXBuildFile; fileRef = DB035CA41E2BC542003F6D11 /* PlayerPictureInPicture.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -97,6 +98,7 @@
 		C1D4F48C5FB80A9535FAC7A9 /* Pods_RunnerTests.framework */ = {isa = PBXFileReference; explicitFileType = wrapper.framework; includeInIndex = 0; path = Pods_RunnerTests.framework; sourceTree = BUILT_PRODUCTS_DIR; };
 		C8C2258AD3C8B6A25FD1C31F /* Foundation.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = Foundation.framework; path = System/Library/Frameworks/Foundation.framework; sourceTree = SDKROOT; };
 		D1D210141E2BC542003F6D11 /* BackgroundDownloads.swift */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.swift; path = BackgroundDownloads.swift; sourceTree = "<group>"; };
+		DB035CA41E2BC542003F6D11 /* PlayerPictureInPicture.swift */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.swift; path = PlayerPictureInPicture.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -193,6 +195,7 @@
 				1498D2321E8E86230040F4C2 /* GeneratedPluginRegistrant.h */,
 				1498D2331E8E89220040F4C2 /* GeneratedPluginRegistrant.m */,
 				74858FAE1ED2DC5600515810 /* AppDelegate.swift */,
+				DB035CA41E2BC542003F6D11 /* PlayerPictureInPicture.swift */,
 				D1D210141E2BC542003F6D11 /* BackgroundDownloads.swift */,
 				74858FAD1ED2DC5600515810 /* Runner-Bridging-Header.h */,
 				4AD8D17F84B95397EF528F04 /* DownloadPresentation.swift */,
@@ -469,6 +472,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				74858FAF1ED2DC5600515810 /* AppDelegate.swift in Sources */,
+				DB035CA51E2BC542003F6D11 /* PlayerPictureInPicture.swift in Sources */,
 				D1D210151E2BC542003F6D11 /* BackgroundDownloads.swift in Sources */,
 				1498D2341E8E89220040F4C2 /* GeneratedPluginRegistrant.m in Sources */,
 				001E6C3125210AAE7E6E0C05 /* DownloadPresentation.swift in Sources */,

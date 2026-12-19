@@ -859,22 +859,18 @@ class _DownloadManagementPageState extends ConsumerState<DownloadManagementPage>
         ),
       ],
     );
-    await Navigator.of(context).push(
-      MaterialPageRoute(
-        builder: (_) => PlayerPage(
-          video: video,
-          episode: episode,
-          selection: selection,
-          resumePosition:
-              resumePositions[selection.episodeIdentity] ?? Duration.zero,
-          episodeSelections: {
-            for (final item in selections) item.episodeIdentity: item,
-          },
-          episodeResumePositions: resumePositions,
-          offlineOnly: true,
-        ),
-      ),
-    );
+    await PlayerPage(
+      video: video,
+      episode: episode,
+      selection: selection,
+      resumePosition:
+          resumePositions[selection.episodeIdentity] ?? Duration.zero,
+      episodeSelections: {
+        for (final item in selections) item.episodeIdentity: item,
+      },
+      episodeResumePositions: resumePositions,
+      offlineOnly: true,
+    ).open(context);
   }
 
   Future<DownloadTaskManager> _manager(WidgetRef ref) =>

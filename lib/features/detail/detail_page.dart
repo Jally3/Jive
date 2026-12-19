@@ -258,17 +258,13 @@ class _VideoDetailPageState extends ConsumerState<VideoDetailPage> {
           cachedSelection.episode,
           cachedSelection,
         );
-        final played = await Navigator.of(context).push<PlayerExitResult>(
-          MaterialPageRoute(
-            builder: (_) => PlayerPage(
-              video: sc!.activeVideo,
-              episode: cachedSelection.episode,
-              selection: cachedSelection,
-              resumePosition: resume,
-              startupTrace: startupTrace,
-            ),
-          ),
-        );
+        final played = await PlayerPage(
+          video: sc!.activeVideo,
+          episode: cachedSelection.episode,
+          selection: cachedSelection,
+          resumePosition: resume,
+          startupTrace: startupTrace,
+        ).open(context);
         if (mounted) _syncSelectedFromPlayer(played);
         return;
       }
@@ -301,17 +297,13 @@ class _VideoDetailPageState extends ConsumerState<VideoDetailPage> {
       final resume = _resumePositionFor(fresh, ep, selection);
       setState(() => detail = fresh);
       _finishPlaybackPreparation();
-      final played = await Navigator.of(context).push<PlayerExitResult>(
-        MaterialPageRoute(
-          builder: (_) => PlayerPage(
-            video: fresh,
-            episode: ep,
-            selection: selection,
-            resumePosition: resume,
-            startupTrace: startupTrace,
-          ),
-        ),
-      );
+      final played = await PlayerPage(
+        video: fresh,
+        episode: ep,
+        selection: selection,
+        resumePosition: resume,
+        startupTrace: startupTrace,
+      ).open(context);
       if (mounted) _syncSelectedFromPlayer(played);
     } catch (e) {
       startupTrace?.fail(e);

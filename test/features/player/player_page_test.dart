@@ -70,6 +70,9 @@ class _FakeCacheDiskSpace implements DiskSpaceProvider {
 class _RealHttpOverrides extends HttpOverrides {}
 
 class _FakeVideoPlayerPlatform extends VideoPlayerPlatform {
+  @override
+  Future<void> setMixWithOthers(bool mixWithOthers) async {}
+
   final List<DataSource> dataSources = [];
   final List<String> calls = [];
   final List<Duration> seekPositions = [];
@@ -93,7 +96,7 @@ class _FakeVideoPlayerPlatform extends VideoPlayerPlatform {
   @override
   Future<int?> createWithOptions(VideoCreationOptions options) async {
     final playerId = _nextPlayerId++;
-    final stream = StreamController<VideoEvent>();
+    final stream = StreamController<VideoEvent>(onCancel: () async {});
     _streams[playerId] = stream;
     playing[playerId] = false;
     positions[playerId] = Duration.zero;
@@ -386,6 +389,7 @@ Future<ProviderContainer> _pumpPlayerPage(
   Duration resumePosition = Duration.zero,
   double textScale = 1,
   bool isTv = false,
+  bool fromRoute = false,
   bool offlineOnly = false,
   bool rememberSource = true,
   ThemeData? theme,
@@ -436,19 +440,37 @@ Future<ProviderContainer> _pumpPlayerPage(
           ).copyWith(textScaler: TextScaler.linear(textScale)),
           child: child!,
         ),
-        home: PlayerPage(
-          video: video,
-          episode: episode ?? video.episodes.first,
-          resumePosition: resumePosition,
-          episodeResumePositions: episodeResumePositions,
-          startupTrace: startupTrace,
-          offlineOnly: offlineOnly,
-          rememberSource: rememberSource,
-        ),
+        home: fromRoute
+            ? Scaffold(
+                body: Builder(
+                  builder: (context) => ElevatedButton(
+                    onPressed: () => PlayerPage(
+                      video: video,
+                      episode: video.episodes.first,
+                    ).open(context),
+                    child: const Text('打开影片'),
+                  ),
+                ),
+              )
+            : PlayerPage(
+                video: video,
+                episode: episode ?? video.episodes.first,
+                resumePosition: resumePosition,
+                episodeResumePositions: episodeResumePositions,
+                startupTrace: startupTrace,
+                offlineOnly: offlineOnly,
+                rememberSource: rememberSource,
+              ),
       ),
     ),
   );
   await tester.pump();
+  if (fromRoute) {
+    await tester.tap(find.text('打开影片'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    await tester.pump();
+  }
   return container;
 }
 
@@ -550,6 +572,470 @@ void main() {
     WakelockPlusPlatformInterface.instance = originalWakelockPlatform;
     wakelockPlusPlatformInstance = originalWakelockPlusPlatformInstance;
   });
+
+  Future<void> openWindow(WidgetTester tester, String label) async {
+    await _pumpUntil(
+      tester,
+      () => find.byType(VideoPlayer).evaluate().isNotEmpty,
+    );
+    await tester.tap(find.byTooltip('小窗播放'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 350));
+    await tester.tap(find.text(label));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 350));
+    await tester.pump();
+  }
+
+  final miniWindow = find.byKey(const ValueKey('mini-player'));
+
+  Future<void> startMini(WidgetTester tester) async {
+    final video = _playableSeries('https://example.com/window');
+    await _pumpPlayerPage(
+      tester,
+      video: video,
+      repository: _FakeVideoRepository(video),
+      fromRoute: true,
+    );
+    await openWindow(tester, '应用内小窗');
+  }
+
+  Future<void> finishWindowAnimation(WidgetTester tester) async {
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 250));
+  }
+
+  Future<void> doubleTapWindow(WidgetTester tester) async {
+    final point = tester.getTopLeft(miniWindow) + const Offset(24, 20);
+    await tester.tapAt(point);
+    await tester.pump(const Duration(milliseconds: 80));
+    await tester.tapAt(point);
+    await finishWindowAnimation(tester);
+  }
+
+  testWidgets('小窗双指缩放按比例围绕触点，双击放大再恢复自选尺寸', (tester) async {
+    await startMini(tester);
+    final initial = tester.getRect(miniWindow);
+    final center = initial.center - const Offset(0, 36);
+    final a = await tester.startGesture(center - const Offset(60, 0));
+    final b = await tester.startGesture(center + const Offset(60, 0));
+    await a.moveBy(const Offset(-30, 0));
+    await b.moveBy(const Offset(30, 0));
+    await tester.pump();
+    final scaled = tester.getRect(miniWindow);
+    expect(scaled.width, closeTo(initial.width * 1.5, 0.1));
+    expect(scaled.height, closeTo(initial.height * 1.5, 0.1));
+    expect(
+      scaled.top,
+      closeTo(center.dy - (center.dy - initial.top) * 1.5, 0.1),
+    );
+    await a.up();
+    await b.up();
+    await finishWindowAnimation(tester);
+    expect(tester.getRect(miniWindow).right, initial.right);
+    await doubleTapWindow(tester);
+    expect(tester.getSize(miniWindow).width, greaterThan(scaled.width));
+    await doubleTapWindow(tester);
+    expect(tester.getSize(miniWindow), scaled.size);
+    expect(videoPlatform.playing[0], isTrue);
+    expect(videoPlatform.lastPlayerId, 0);
+    await _unmountPlayerPage(tester);
+  });
+
+  testWidgets('小窗松手吸附最近的左右边缘，切换手指数时不提前吸附', (tester) async {
+    await startMini(tester);
+    final initial = tester.getRect(miniWindow);
+    final first = await tester.startGesture(initial.center);
+    await first.moveBy(const Offset(-380, -60));
+    await tester.pump();
+    final before = tester.getRect(miniWindow);
+    expect(before.left, greaterThan(12));
+    final second = await tester.startGesture(
+      before.center + const Offset(40, 0),
+    );
+    await second.moveBy(const Offset(10, 0));
+    await tester.pump();
+    final intermediate = tester.getRect(miniWindow);
+    await second.up();
+    await finishWindowAnimation(tester);
+    expect(tester.getRect(miniWindow), intermediate);
+    await first.up();
+    await finishWindowAnimation(tester);
+    expect(tester.getRect(miniWindow).left, 12);
+    expect(tester.getRect(miniWindow).top, closeTo(intermediate.top, 0.1));
+    await tester.drag(miniWindow, const Offset(400, 0));
+    await finishWindowAnimation(tester);
+    expect(tester.getRect(miniWindow).right, initial.right);
+    expect(videoPlatform.playing[0], isTrue);
+    await _unmountPlayerPage(tester);
+  });
+
+  testWidgets('横向窄窗播放竖向剧集时保留画面比例、选集和全屏入口', (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(480, 320);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPhysicalSize);
+    videoPlatform.videoSize = const Size(90, 160);
+    final video = _playableSeries('https://example.com/portrait');
+    await _pumpPlayerPage(
+      tester,
+      video: video,
+      repository: _FakeVideoRepository(video),
+      fromRoute: true,
+    );
+    for (final width in [480.0, 360.0]) {
+      tester.view.physicalSize = Size(width, 320);
+      await tester.pump();
+      expect(tester.takeException(), isNull);
+      expect(tester.getSize(find.byType(VideoPlayer)), const Size(180, 320));
+      expect(find.byTooltip('选集').hitTestable(), findsOneWidget);
+      expect(find.byTooltip('进入全屏').hitTestable(), findsOneWidget);
+    }
+    await _unmountPlayerPage(tester);
+  });
+
+  testWidgets('竖向小窗可捏小，放大后避让键盘且收起键盘恢复尺寸', (tester) async {
+    videoPlatform.videoSize = const Size(90, 160);
+    await startMini(tester);
+    final initial = tester.getRect(miniWindow);
+    final a = await tester.startGesture(initial.center - const Offset(0, 96));
+    final b = await tester.startGesture(initial.center + const Offset(0, 96));
+    await a.moveBy(const Offset(0, 80));
+    await b.moveBy(const Offset(0, -80));
+    await a.up();
+    await b.up();
+    await finishWindowAnimation(tester);
+    final small = tester.getRect(miniWindow);
+    expect(small.width, lessThan(initial.width));
+    expect(small.width, greaterThanOrEqualTo(108));
+    expect(small.width / small.height, closeTo(9 / 16, 0.001));
+    await doubleTapWindow(tester);
+    final large = tester.getRect(miniWindow);
+    expect(large.width, greaterThan(initial.width));
+    tester.view.viewInsets = FakeViewPadding(
+      bottom: 300 * tester.view.devicePixelRatio,
+    );
+    addTearDown(tester.view.resetViewInsets);
+    await tester.pump();
+    final avoided = tester.getRect(miniWindow);
+    expect(avoided.bottom, lessThanOrEqualTo(288));
+    expect(avoided.top, greaterThanOrEqualTo(12));
+    tester.view.resetViewInsets();
+    await tester.pump();
+    expect(tester.getRect(miniWindow), large);
+    await _unmountPlayerPage(tester);
+  });
+
+  testWidgets('小窗拖动、跨路由还原和关闭始终复用同一播放会话', (tester) async {
+    final video = _playableSeries('https://example.com/window');
+    await _pumpPlayerPage(
+      tester,
+      video: video,
+      repository: _FakeVideoRepository(video),
+      fromRoute: true,
+    );
+    await openWindow(tester, '应用内小窗');
+    final mini = find.byKey(const ValueKey('mini-player'));
+    expect(mini, findsOneWidget);
+    expect(find.text('打开影片'), findsOneWidget);
+    final before = tester.getTopLeft(mini);
+    await tester.drag(mini, const Offset(-130, -50));
+    await tester.pump();
+    expect(tester.getTopLeft(mini).dx, lessThan(before.dx));
+    await tester.tap(find.byTooltip('暂停'));
+    await tester.pump();
+    expect(videoPlatform.playing[0], isFalse);
+    final navigator = Navigator.of(tester.element(find.text('打开影片')));
+    navigator.push(
+      MaterialPageRoute<void>(
+        builder: (_) => const Scaffold(body: Text('其他页面')),
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    await tester.tap(find.byTooltip('还原播放器'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(mini, findsNothing);
+    expect(videoPlatform.playing[0], isFalse);
+    expect(videoPlatform.lastPlayerId, 0);
+    expect(videoPlatform.calls, isNot(contains('dispose:0')));
+    await openWindow(tester, '应用内小窗');
+    expect(find.text('其他页面'), findsOneWidget);
+    await tester.tap(find.byTooltip('关闭小窗'));
+    await tester.pump();
+    await tester.pump();
+    expect(videoPlatform.calls.where((e) => e == 'dispose:0'), hasLength(1));
+    expect(find.text('其他页面'), findsOneWidget);
+    await _unmountPlayerPage(tester);
+  });
+
+  testWidgets('重新点播前关闭旧小窗', (tester) async {
+    final video = _playableSeries('https://example.com/window');
+    await _pumpPlayerPage(
+      tester,
+      video: video,
+      repository: _FakeVideoRepository(video),
+      fromRoute: true,
+    );
+    await openWindow(tester, '应用内小窗');
+    expect(videoPlatform.playing[0], isTrue);
+    await tester.tap(find.text('打开影片'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    await tester.pump();
+    expect(videoPlatform.playing, {0: false, 1: true});
+    expect(videoPlatform.calls, contains('dispose:0'));
+    expect(find.byKey(const ValueKey('mini-player')), findsNothing);
+    await _unmountPlayerPage(tester);
+  });
+
+  testWidgets('小窗还原后忽略原页面尚未完成的点播请求', (tester) async {
+    await startMini(tester);
+    final origin = tester.element(find.text('打开影片'));
+    final pending = Completer<Video>();
+    final result = pending.future.then((video) {
+      if (!origin.mounted) return null;
+      return PlayerPage(
+        video: video,
+        episode: video.episodes.last,
+      ).open(origin);
+    });
+    await tester.tap(find.byTooltip('还原播放器'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    pending.complete(_playableSeries('https://example.com/other'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(videoPlatform.playing, {0: true});
+    expect(find.byType(PlayerPage, skipOffstage: false), findsOneWidget);
+    expect(await result, isNull);
+    await _unmountPlayerPage(tester);
+  });
+
+  testWidgets('应用内小窗播放片尾时不触发隐藏的倒计时，完播后正常连播', (tester) async {
+    SharedPreferences.setMockInitialValues({
+      skipPolicyStoreKey:
+          '{"test-source:1":{"introSeconds":0,"outroSeconds":60}}',
+    });
+    await startMini(tester);
+    videoPlatform.positions[0] = const Duration(minutes: 9, seconds: 10);
+    await tester.pump(const Duration(milliseconds: 600));
+    await tester.pump();
+    expect(videoPlatform.playing[0], isTrue);
+    await tester.tap(find.byTooltip('暂停'));
+    await tester.pump();
+    expect(videoPlatform.playing[0], isFalse);
+    await tester.tap(find.byTooltip('播放'));
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 6));
+    expect(videoPlatform.playing, {0: true});
+    videoPlatform.emitCompleted(0);
+    await _pumpUntil(tester, () => videoPlatform.playing[1] == true);
+    expect(miniWindow, findsOneWidget);
+    expect(videoPlatform.dataSources.last.uri, endsWith('/2.mp4'));
+    await _unmountPlayerPage(tester);
+  });
+
+  for (final mini in [false, true]) {
+    testWidgets('缓冲期间切到后台仍发送暂停指令，回到前台恢复播放 (小窗 $mini)', (tester) async {
+      if (mini) {
+        await startMini(tester);
+      } else {
+        final video = _playableSeries('https://example.com/window');
+        await _pumpPlayerPage(
+          tester,
+          video: video,
+          repository: _FakeVideoRepository(video),
+          fromRoute: true,
+        );
+      }
+      videoPlatform.emitBuffering(0, buffering: true);
+      await tester.pump();
+      videoPlatform.calls.clear();
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+      await tester.pump();
+      expect(videoPlatform.calls, contains('pause:0'));
+      expect(videoPlatform.calls, isNot(contains('play:0')));
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pump();
+      expect(videoPlatform.playing[0], isTrue);
+      await _unmountPlayerPage(tester);
+    });
+  }
+
+  const pip = MethodChannel('jive/picture_in_picture');
+  for (final accepted in [true, false]) {
+    testWidgets('系统画中画仅在开启时允许失焦播放，退出恢复后台暂停 ($accepted)', (tester) async {
+      final messenger = tester.binding.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(
+        pip,
+        (call) async => call.method == 'enter' ? accepted : null,
+      );
+      addTearDown(() => messenger.setMockMethodCallHandler(pip, null));
+      final video = _playableSeries('https://example.com/window');
+      await _pumpPlayerPage(
+        tester,
+        video: video,
+        repository: _FakeVideoRepository(video),
+        fromRoute: true,
+      );
+      await openWindow(tester, '系统画中画');
+      expect(find.byTooltip('小窗播放'), accepted ? findsNothing : findsOneWidget);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      await tester.pump();
+      expect(videoPlatform.playing[0], accepted);
+      if (accepted) {
+        await messenger.handlePlatformMessage(
+          pip.name,
+          pip.codec.encodeMethodCall(const MethodCall('exit')),
+          (_) {},
+        );
+        await tester.pump();
+        expect(videoPlatform.playing[0], isFalse);
+      }
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pump();
+      expect(videoPlatform.playing[0], isTrue);
+      expect(videoPlatform.lastPlayerId, 0);
+      await _unmountPlayerPage(tester);
+    });
+  }
+
+  testWidgets('Android 画中画响应暂停和继续，完播更新按钮且不会换集', (tester) async {
+    final messenger = tester.binding.defaultBinaryMessenger;
+    final actions = <bool>[];
+    messenger.setMockMethodCallHandler(pip, (call) async {
+      if (call.method == 'playing') actions.add(call.arguments as bool);
+      return call.method == 'enter' ? true : null;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(pip, null));
+    final video = _playableSeries('https://example.com/window');
+    await _pumpPlayerPage(
+      tester,
+      video: video,
+      repository: _FakeVideoRepository(video),
+      fromRoute: true,
+    );
+    await openWindow(tester, '系统画中画');
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    for (final expected in [false, true]) {
+      await messenger.handlePlatformMessage(
+        pip.name,
+        pip.codec.encodeMethodCall(const MethodCall('toggle')),
+        (_) {},
+      );
+      await tester.pump();
+      expect(videoPlatform.playing[0], expected);
+    }
+    videoPlatform.emitCompleted(0);
+    await tester.pump();
+    await tester.pump();
+    expect(actions, [false, true, false]);
+    expect(videoPlatform.lastPlayerId, 0);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await _unmountPlayerPage(tester);
+  });
+
+  testWidgets(
+    'iOS 画中画在 paused 继续，关闭后回到前台保持暂停',
+    (tester) async {
+      final messenger = tester.binding.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(
+        pip,
+        (call) async => call.method == 'enter' ? true : null,
+      );
+      addTearDown(() => messenger.setMockMethodCallHandler(pip, null));
+      final video = _playableSeries('https://example.com/window');
+      await _pumpPlayerPage(
+        tester,
+        video: video,
+        repository: _FakeVideoRepository(video),
+        fromRoute: true,
+      );
+      await openWindow(tester, '系统画中画');
+      expect(find.text('返回播放器'), findsOneWidget);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+      await tester.pump();
+      expect(videoPlatform.playing[0], isTrue);
+      await messenger.handlePlatformMessage(
+        pip.name,
+        pip.codec.encodeMethodCall(const MethodCall('exit', false)),
+        (_) {},
+      );
+      await tester.pump();
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pump();
+      expect(videoPlatform.playing[0], isFalse);
+      expect(find.byType(VideoPlayer), findsOneWidget);
+      await _unmountPlayerPage(tester);
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.iOS),
+  );
+
+  for (final restore in [false, true]) {
+    testWidgets(
+      'iOS 暂停后从系统画中画播放，退出时同步原生进度 (还原 $restore)',
+      (tester) async {
+        final messenger = tester.binding.defaultBinaryMessenger;
+        messenger.setMockMethodCallHandler(
+          pip,
+          (call) async => call.method == 'enter' ? true : null,
+        );
+        addTearDown(() => messenger.setMockMethodCallHandler(pip, null));
+        final video = _playableSeries('https://example.com/window');
+        final container = await _pumpPlayerPage(
+          tester,
+          video: video,
+          repository: _FakeVideoRepository(video),
+          fromRoute: true,
+        );
+        final history =
+            container.read(historyRepositoryProvider) as _FakeHistoryRepository;
+        await tester.tap(find.byTooltip('暂停').hitTestable());
+        await tester.pump();
+        await openWindow(tester, '系统画中画');
+        tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+        await tester.pump();
+        // AVKit 改变原生播放状态，不经过 Dart 的 play()，轮询仍处于暂停。
+        videoPlatform._streams[0]!.add(
+          VideoEvent(
+            eventType: VideoEventType.isPlayingStateUpdate,
+            isPlaying: true,
+          ),
+        );
+        videoPlatform.positions[0] = const Duration(seconds: 20);
+        await tester.pump(const Duration(seconds: 20));
+        if (restore) {
+          tester.binding.handleAppLifecycleStateChanged(
+            AppLifecycleState.resumed,
+          );
+          await tester.pump();
+        }
+        await messenger.handlePlatformMessage(
+          pip.name,
+          pip.codec.encodeMethodCall(MethodCall('exit', restore)),
+          (_) {},
+        );
+        await tester.pump();
+        tester.binding.handleAppLifecycleStateChanged(
+          AppLifecycleState.resumed,
+        );
+        await tester.pump();
+        expect(history.records.last.positionMs, 20000);
+        expect(videoPlatform.playing[0], restore);
+        expect(videoPlatform.seekPositions, isEmpty);
+        if (restore) {
+          videoPlatform.positions[0] = const Duration(seconds: 35);
+          await tester.pump(const Duration(seconds: 1));
+          await tester.pump(const Duration(seconds: 15));
+          expect(history.records.last.positionMs, 35000);
+        }
+        await _unmountPlayerPage(tester);
+      },
+      variant: TargetPlatformVariant.only(TargetPlatform.iOS),
+    );
+  }
 
   for (final rememberSource in [true, false]) {
     testWidgets(

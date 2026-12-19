@@ -279,6 +279,7 @@ lib/features/
 │   ├── playback_compatibility_restore.dart # 消费一次性快照、重新解析地址并恢复源时间轴位置；独立管理加载弹窗
 │   ├── parts/player_state.dart              # 播放页共享状态基类 PlayerStateBase：全部可变字段（含启动追踪）与跨职责接缝的抽象声明
 │   ├── parts/player_session_lifecycle.dart  # 会话建立与降级 mixin：缓存优先→代理 HLS→直链回退、控制器安装、切集/重试释放、状态总泵与启动分段追踪
+│   ├── parts/player_windows.dart            # 播放页与小窗的同帧交接、浮窗拖动与控制、系统画中画通道及退出恢复
 │   ├── parts/player_persistence.dart        # 进度与生命周期 mixin：定时保存观看/离线进度、前后台暂停恢复、播放器常亮请求同步
 │   ├── parts/player_controls_state.dart     # 控制栏与全屏 mixin：控制条显隐、屏幕锁、TV 遥控器按键映射、全屏方向与系统 UI
 │   ├── parts/player_episodes.dart           # 剧集切换 mixin：选集/上下集、线路降级重解析、AGE 会话头绑定、下载键同步
@@ -366,6 +367,12 @@ test/
 `test/data/download/download_resume_test.dart` 覆盖换签后重启、连续过期、错误页拦截、密钥轮换和并发下载次序。
 
 续播回归测试：`test/features/watch_history/resume_watch_test.dart` 覆盖剧集重排、名称/身份匹配、失效拒绝、历史线路保留及完播续集。
+
+## 系统画中画
+
+- `android/app/src/main/kotlin/com/jive/app/jive/PlayerPictureInPicture.kt` 处理 Android 系统能力检测、画中画比例和播放按钮，由 `MainActivity.kt` 转发退出事件。
+- `ios/Runner/PlayerPictureInPicture.swift` 使用 AVKit 接管当前播放器图层，在退出、超时或失败时复原图层。由 `AppDelegate.swift` 注册。
+- `test/features/player/player_page_test.dart` 覆盖小窗会话复用、跨页还原、关闭、替换播放、画中画拒绝和平台生命周期。
 
 ## iOS 后台下载 P0
 

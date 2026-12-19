@@ -3,6 +3,8 @@ import UIKit
 
 @main
 @objc class AppDelegate: FlutterAppDelegate, FlutterImplicitEngineDelegate {
+  private var pictureInPicture: PlayerPictureInPicture?
+
   override func application(
     _ application: UIApplication,
     didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?
@@ -26,6 +28,9 @@ import UIKit
 
   func didInitializeImplicitFlutterEngine(_ engineBridge: FlutterImplicitEngineBridge) {
     GeneratedPluginRegistrant.register(with: engineBridge.pluginRegistry)
+    if let registrar = engineBridge.pluginRegistry.registrar(forPlugin: "JivePictureInPicture") {
+      pictureInPicture = PlayerPictureInPicture(registrar: registrar)
+    }
 
     DownloadPresentation.shared.register(engineBridge.applicationRegistrar.messenger())
     BackgroundDownloads.shared.register(engineBridge.applicationRegistrar.messenger())

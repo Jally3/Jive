@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -56,36 +58,34 @@ Future<void> resumeWatchRecord({
   required WidgetRef ref,
   required WatchRecord record,
 }) async {
-  final overlay = Overlay.of(context);
-  var dialogOpen = true;
-  showDialog<void>(
+  final navigator = Navigator.of(context);
+  final loader = DialogRoute<void>(
     context: context,
     barrierDismissible: false,
     builder: (_) => const Center(child: CircularProgressIndicator()),
   );
+  unawaited(navigator.push(loader));
+  // 还原小窗会在加载框上方打开播放器，只能移除本次请求自己的路由。
   try {
     final downloadManager = await ref.read(downloadManagerProvider.future);
+    if (!context.mounted || !loader.isCurrent) return;
     final downloadedTask = _downloadForRecord(downloadManager.tasks, record);
     if (downloadedTask != null) {
       final selection = await downloadManager.selectionForTask(downloadedTask);
-      if (selection != null && context.mounted) {
-        Navigator.pop(context);
-        dialogOpen = false;
-        await Navigator.of(context).push(
-          MaterialPageRoute(
-            builder: (_) => PlayerPage(
-              video: record.video,
-              episode: selection.episode,
-              selection: selection,
-              offlineOnly: true,
-              resumePosition: PlaybackProgress(
-                positionMs: record.positionMs,
-                durationMs: record.durationMs,
-                completed: record.completed,
-              ).resumePosition(),
-            ),
-          ),
-        );
+      if (!context.mounted || !loader.isCurrent) return;
+      if (selection != null) {
+        navigator.removeRoute(loader);
+        await PlayerPage(
+          video: record.video,
+          episode: selection.episode,
+          selection: selection,
+          offlineOnly: true,
+          resumePosition: PlaybackProgress(
+            positionMs: record.positionMs,
+            durationMs: record.durationMs,
+            completed: record.completed,
+          ).resumePosition(),
+        ).open(context);
         return;
       }
     }
@@ -100,9 +100,7 @@ Future<void> resumeWatchRecord({
     final detail = await ref
         .read(videoRepositoryProvider)
         .resolvePlayback(source, record.video.ref);
-    if (!context.mounted) return;
-    Navigator.pop(context);
-    dialogOpen = false;
+    if (!context.mounted || !loader.isCurrent) return;
     final line = record.playbackLineIdentity.isEmpty
         ? preferredPlaybackLine(detail)
         : detail.playbackLines
@@ -127,26 +125,22 @@ Future<void> resumeWatchRecord({
             completed: record.completed,
           ).resumePosition()
         : Duration.zero;
-    await Navigator.of(context).push(
-      MaterialPageRoute(
-        builder: (_) => PlayerPage(
-          video: detail,
-          episode: episode,
-          selection: selectionFor(
-            line == null ? detail : detail.copyWith(playbackLines: [line]),
-            episode,
-          ),
-          resumePosition: resumePosition,
-        ),
+    navigator.removeRoute(loader);
+    await PlayerPage(
+      video: detail,
+      episode: episode,
+      selection: selectionFor(
+        line == null ? detail : detail.copyWith(playbackLines: [line]),
+        episode,
       ),
-    );
+      resumePosition: resumePosition,
+    ).open(context);
   } catch (error) {
-    if (context.mounted && dialogOpen && Navigator.canPop(context)) {
-      Navigator.pop(context);
+    if (context.mounted && loader.isCurrent) {
+      showAppToast(context, error.toString());
     }
-    if (context.mounted) {
-      showAppToastVia(overlay, error.toString());
-    }
+  } finally {
+    if (loader.isActive) navigator.removeRoute(loader);
   }
 }
 

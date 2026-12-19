@@ -158,13 +158,10 @@ class _ScenarioHome extends StatelessWidget {
         const SizedBox(height: 12),
         FilledButton(
           onPressed: fileReady
-              ? () => Navigator.push(
-                  context,
-                  MaterialPageRoute<void>(
-                    builder: (_) =>
-                        PlayerPage(video: video, episode: video.episodes.first),
-                  ),
-                )
+              ? () => PlayerPage(
+                  video: video,
+                  episode: video.episodes.first,
+                ).open(context)
               : null,
           child: const Text('播放器场景'),
         ),
