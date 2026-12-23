@@ -5,6 +5,7 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:jive/data/vod_source/vod_source_config.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:jive/domain/vod_settings.dart';
 
 const _remoteJson = '''
 {
@@ -40,6 +41,22 @@ void main() {
   setUp(() {
     SharedPreferences.setMockInitialValues({});
   });
+
+  test(
+    'no configured catalog skips HTTP and leaves fallback available',
+    () async {
+      final original = VodSettings.current;
+      addTearDown(() => VodSettings.current = original);
+      VodSettings.current = VodSettings.fromJson('{}');
+      var requests = 0;
+      final client = MockClient((request) async {
+        requests++;
+        return http.Response('failed', 500);
+      });
+      await VodSourceConfig().load(client: client);
+      expect(requests, 0);
+    },
+  );
 
   test('loads and sorts remote sources, filtering non-HTTPS ones', () async {
     final client = MockClient(

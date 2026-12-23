@@ -50,6 +50,7 @@ lib/domain/
 ├── video_feed.dart                    # 首页内容维度：默认 / 猜你喜欢 / 最新 / 最热 / 高分
 ├── tmdb_catalog.dart                  # TMDB Catalog 模型：条目、媒体类型、五种筛选范围与快照解析
 ├── video_search_target.dart           # 跨源搜索目标：脱离 VideoRef 统一承载标题/别名/年份/媒体类型/季数
+├── vod_settings.dart                  # 构建时提供的目录地址、兼容规则与来源策略
 ├── vod_source.dart                    # VOD 源模型 VodSource：JSON 解析、HTTPS 与启用状态校验
 ├── vod_source_customization.dart      # 来源个人设置：显示名/标签/备注、互斥的置顶与置底序列及版本化 JSON 容错
 ├── library.dart                       # 统一内容库记录 FavoriteRecord：收藏/追更状态、剧集版本、未读更新与兼容解析
@@ -100,8 +101,8 @@ lib/data/vod_source/
 ├── vod_source_presentation.dart       # 组合原源与个人显示信息：置顶/普通/置底统一排序及个人内容标签筛选
 └── adapters/
     ├── mac_cms_v10_adapter.dart       # MacCMS v10：详情保留播放线路，列表不保留线路，播放投影复用解析结果
-    ├── age_adapter.dart               # AGE 动漫站适配器（age_v2）：自研协议、线路优选与 m3u8 解析器
-    ├── olevod_adapter.dart            # Olevod 高清站适配器（olevod_v1）：HTML 抓取、带签名的详情/搜索请求
+    ├── age_adapter.dart               # 动画接口适配器（age_v2）：自研协议、线路优选与 m3u8 解析器
+    ├── olevod_adapter.dart            # 签名接口适配器（olevod_v1）：HTML 抓取、带签名的详情/搜索请求
     ├── syncnext_plugin_adapter.dart   # Syncnext 插件源适配器：按源缓存 JS 会话，实现 EpisodePlaybackResolver
     ├── syncnext_plugin_models.dart    # 插件配置模型：SyncnextPluginConfig / 页面 / 端点的 JSON 解析
     └── syncnext_plugin_runtime.dart   # 通用 JS 插件运行时：JsPluginSession 经 flutter_js 执行插件脚本，桥接 HTTP 与 Cookie
@@ -245,7 +246,7 @@ lib/features/
 │   ├── parts/player_session_lifecycle.dart  # 会话建立与降级 mixin：缓存优先→代理 HLS→直链回退、控制器安装、切集/重试释放、状态总泵与启动分段追踪
 │   ├── parts/player_persistence.dart        # 进度与生命周期 mixin：定时保存观看/离线进度、前后台暂停恢复、播放器常亮请求同步
 │   ├── parts/player_controls_state.dart     # 控制栏与全屏 mixin：控制条显隐、屏幕锁、TV 遥控器按键映射、全屏方向与系统 UI
-│   ├── parts/player_episodes.dart           # 剧集切换 mixin：选集/上下集、线路降级重解析、AGE 会话头绑定、下载键同步
+│   ├── parts/player_episodes.dart           # 剧集切换 mixin：选集/上下集、线路降级重解析、动画接口 会话头绑定、下载键同步
 │   ├── parts/player_playback_commands.dart  # 播放命令 mixin：播放/暂停/静音/倍速、当前集下载、片头片尾跳过策略执行
 │   ├── parts/player_gestures.dart           # 屏幕手势 mixin：横滑快进、纵滑亮度/音量、长按 2 倍速（含缓冲回退重试）
 │   ├── parts/player_seek.dart               # 拖动快进状态机 mixin：seek 开始/预览/提交/取消、绝对位置跳转与时长记忆

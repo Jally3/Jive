@@ -10,11 +10,11 @@ import 'package:jive/domain/video_feed.dart';
 import 'package:jive/domain/vod_source.dart';
 
 final _source = VodSource(
-  id: 'age',
-  name: '新 AGE',
-  baseUri: Uri.parse('https://ageapi.omwjhz.com:18888'),
+  id: 'demo05',
+  name: '示例动画',
+  baseUri: Uri.parse('https://catalog.example.invalid:9443'),
   adapterType: AgeAdapter.adapterTypeName,
-  notification: 'AGE 动漫',
+  notification: '动画示例',
 );
 
 void main() {
@@ -63,7 +63,7 @@ void main() {
     expect(page.total, 64);
     expect(page.pageCount, 2);
     expect(page.items.single.title, '测试番');
-    expect(page.items.single.sourceId, 'age');
+    expect(page.items.single.sourceId, 'demo05');
     expect(page.items.single.remarks, '第09集');
   });
 
@@ -123,7 +123,7 @@ void main() {
     expect(page.items.single.title, '转生骑士');
   });
 
-  test('resolvePlayback drops VIP lines and prefers ffm3u8', () async {
+  test('resolvePlayback drops VIP lines and prefers line1', () async {
     final adapter = AgeAdapter(
       MockClient(
         (_) async => http.Response.bytes(
@@ -133,8 +133,8 @@ void main() {
               'player_vip': 'xigua,qq',
               'player_label_arr': {
                 'xigua': '西瓜',
-                'wjm3u8': '无尽',
-                'ffm3u8': '非凡',
+                'line3': '线路三',
+                'line1': '线路一',
               },
               'video': {
                 'id': 9,
@@ -149,11 +149,11 @@ void main() {
                   'xigua': [
                     ['第01集', 'age_vip'],
                   ],
-                  'wjm3u8': [
+                  'line3': [
                     ['第01集', 'age_wj'],
                     ['第02集', 'age_wj2'],
                   ],
-                  'ffm3u8': [
+                  'line1': [
                     ['第01集', 'age_ff'],
                     ['第02集', 'age_ff2'],
                   ],
@@ -167,7 +167,7 @@ void main() {
     );
     final detail = await adapter.fetchDetail(
       _source,
-      const VideoRef(sourceId: 'age', sourceVideoId: '9'),
+      const VideoRef(sourceId: 'demo05', sourceVideoId: '9'),
     );
     expect(detail.episodes, hasLength(2));
     expect(detail.episodes.first.url, isEmpty);
@@ -175,9 +175,9 @@ void main() {
 
     final playable = await adapter.resolvePlayback(
       _source,
-      const VideoRef(sourceId: 'age', sourceVideoId: '9'),
+      const VideoRef(sourceId: 'demo05', sourceVideoId: '9'),
     );
-    expect(playable.playbackLines.map((line) => line.name), ['非凡', '无尽']);
+    expect(playable.playbackLines.map((line) => line.name), ['线路一', '线路三']);
     expect(
       playable.episodes.first.url,
       'https://jx.example.com/m3u8/?url=age_ff',
@@ -196,7 +196,7 @@ void main() {
       await expectLater(
         adapter.resolvePlayback(
           _source,
-          const VideoRef(sourceId: 'age', sourceVideoId: '1'),
+          const VideoRef(sourceId: 'demo05', sourceVideoId: '1'),
         ),
         throwsA(isA<VideoDataException>()),
       );
@@ -204,12 +204,12 @@ void main() {
 
     await expectFailure({'video': {}});
     await expectFailure({
-      'player_vip': 'ffm3u8',
+      'player_vip': 'line1',
       'video': {
         'id': 1,
         'name': '只有VIP',
         'playlists': {
-          'ffm3u8': [
+          'line1': [
             ['第01集', 'age_x'],
           ],
         },

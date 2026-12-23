@@ -28,14 +28,14 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../../support/navigation_frames.dart';
 
 final _testSource = VodSource(
-  id: 'storm',
+  id: 'legacy',
   name: '测试源',
   baseUri: Uri.parse('https://test.example.com/api.php/provide/vod'),
   adapterType: 'mac_cms_v10',
 );
 
 final _secondTestSource = VodSource(
-  id: 'storm-2',
+  id: 'legacy-2',
   name: '测试源 2',
   baseUri: Uri.parse('https://test-2.example.com/api.php/provide/vod'),
   adapterType: 'mac_cms_v10',
@@ -319,7 +319,7 @@ ScrollableState _rootTabScrollState(WidgetTester tester) => tester
     .stateList<ScrollableState>(
       find.descendant(
         of: find.byKey(
-          const PageStorageKey<String>('home-root-category-tabs-storm'),
+          const PageStorageKey<String>('home-root-category-tabs-legacy'),
         ),
         matching: find.byType(Scrollable),
       ),
@@ -650,7 +650,7 @@ void main() {
     );
 
     final rootTabs = find.byKey(
-      const PageStorageKey<String>('home-root-category-tabs-storm'),
+      const PageStorageKey<String>('home-root-category-tabs-legacy'),
     );
     final rootTabsState = _rootTabScrollState(tester);
     rootTabsState.position.jumpTo(rootTabsState.position.maxScrollExtent);
@@ -729,7 +729,7 @@ void main() {
       await _pumpHome(tester);
 
       final tabs = find.byKey(
-        const PageStorageKey<String>('home-feed-tabs-storm'),
+        const PageStorageKey<String>('home-feed-tabs-legacy'),
       );
       expect(tabs, findsOneWidget);
       expect(tester.widget<ListView>(tabs).scrollDirection, Axis.horizontal);
@@ -976,7 +976,7 @@ void main() {
     );
     expect(firstChild.selected, isTrue);
     final childTabs = find.byKey(
-      const PageStorageKey<String>('home-child-category-tabs-storm-100'),
+      const PageStorageKey<String>('home-child-category-tabs-legacy-100'),
     );
     expect(childTabs, findsOneWidget);
     await tester.drag(childTabs, const Offset(-500, 0));
@@ -1131,7 +1131,7 @@ void main() {
     expect(chip.selected, isTrue);
     expect(
       find.byKey(
-        const PageStorageKey<String>('home-child-category-tabs-storm-100'),
+        const PageStorageKey<String>('home-child-category-tabs-legacy-100'),
       ),
       findsOneWidget,
     );
@@ -1179,14 +1179,17 @@ void main() {
     // tab 行的 chip 消失。
     expect(find.widgetWithText(ChoiceChip, '分类0'), findsNothing);
     final prefs = await SharedPreferences.getInstance();
-    expect(prefs.getStringList('home_my_channels_storm'), isNot(contains('1')));
+    expect(
+      prefs.getStringList('home_my_channels_legacy'),
+      isNot(contains('1')),
+    );
   });
 
   testWidgets('edit mode adds a hidden channel back to the tab row', (
     tester,
   ) async {
     SharedPreferences.setMockInitialValues({
-      'home_my_channels_storm': ['1', '2', '3'],
+      'home_my_channels_legacy': ['1', '2', '3'],
     });
     await _pumpHome(tester, repository: _ManyCategoryRepository());
     // 定制生效：tab 行只保留前三个分类。
@@ -1208,14 +1211,14 @@ void main() {
 
     expect(find.widgetWithText(ChoiceChip, '分类3'), findsOneWidget);
     final prefs = await SharedPreferences.getInstance();
-    expect(prefs.getStringList('home_my_channels_storm'), contains('4'));
+    expect(prefs.getStringList('home_my_channels_legacy'), contains('4'));
   });
 
   testWidgets('edit mode drag reorders my channels and persists the order', (
     tester,
   ) async {
     SharedPreferences.setMockInitialValues({
-      'home_my_channels_storm': ['1', '2', '3', '4'],
+      'home_my_channels_legacy': ['1', '2', '3', '4'],
     });
     await _pumpHome(tester, repository: _ManyCategoryRepository());
     await _openChannelsPage(tester);
@@ -1239,7 +1242,7 @@ void main() {
 
     // 顺序持久化：「分类0」被移到了「分类1」「分类2」之后。
     final prefs = await SharedPreferences.getInstance();
-    final ids = prefs.getStringList('home_my_channels_storm');
+    final ids = prefs.getStringList('home_my_channels_legacy');
     expect(ids, isNotNull);
     expect(ids!.length, 4);
     expect(ids.indexOf('1'), greaterThan(ids.indexOf('3')));
@@ -1249,7 +1252,7 @@ void main() {
     tester,
   ) async {
     SharedPreferences.setMockInitialValues({
-      'home_my_channels_storm': ['1', '2'],
+      'home_my_channels_legacy': ['1', '2'],
     });
     await _pumpHome(tester, repository: _ManyCategoryRepository());
     // 定制后「分类2」（id 3）不在 tab 行。
@@ -1268,7 +1271,7 @@ void main() {
     // 恢复后回到 tab 行（用靠前的分类断言：横滑列表是懒构建，屏幕外的不在树里）。
     expect(find.widgetWithText(ChoiceChip, '分类2'), findsOneWidget);
     final prefs = await SharedPreferences.getInstance();
-    expect(prefs.getStringList('home_my_channels_storm'), isNull);
+    expect(prefs.getStringList('home_my_channels_legacy'), isNull);
   });
 
   testWidgets('close button pops the page', (tester) async {

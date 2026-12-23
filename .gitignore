@@ -70,3 +70,12 @@ ohos/build-profile.json5.pre-signing
 
 # ZCode session state
 /.zcode/
+
+# Private VOD deployment settings
+/assets/vod/*
+!/assets/vod/example.json
+
+# Locally captured screens may show provider names
+/doc/website/screenshots/01-home.png
+/doc/website/screenshots/02-detail.png
+/doc/website/screenshots/04-profile.png

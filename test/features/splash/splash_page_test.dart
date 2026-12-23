@@ -16,7 +16,7 @@ import 'package:jive/features/splash/splash_page.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 final _testSource = VodSource(
-  id: 'storm',
+  id: 'legacy',
   name: '测试源',
   baseUri: Uri.parse('https://test.example.com/api.php/provide/vod'),
   adapterType: 'mac_cms_v10',

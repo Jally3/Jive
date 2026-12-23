@@ -126,7 +126,7 @@ void main() {
     );
     final video = await adapter.resolvePlayback(
       _source,
-      const VideoRef(sourceId: 'storm', sourceVideoId: '7'),
+      const VideoRef(sourceId: 'legacy', sourceVideoId: '7'),
     );
     expect(video.playbackLines, hasLength(2));
     expect(video.playbackLines.first.identity, 'macv10:line:0:线路a');
@@ -277,7 +277,7 @@ void main() {
       identity: 'ep:1',
     );
     final previous = PlaybackSelection(
-      sourceId: 'storm',
+      sourceId: 'legacy',
       sourceVideoId: '7',
       title: '测试片',
       playbackLineIdentity: 'line:b',
@@ -297,7 +297,7 @@ void main() {
     final fresh = Video(
       id: '7',
       title: '测试片',
-      sourceId: 'storm',
+      sourceId: 'legacy',
       playbackLines: const [
         PlaybackLine(
           id: '0',
@@ -346,7 +346,7 @@ void main() {
         identity: 'old-identity',
       );
       final previous = PlaybackSelection(
-        sourceId: 'storm',
+        sourceId: 'legacy',
         sourceVideoId: '7',
         title: '测试片',
         playbackLineIdentity: 'line:b',
@@ -366,7 +366,7 @@ void main() {
       final fresh = Video(
         id: '7',
         title: '测试片',
-        sourceId: 'storm',
+        sourceId: 'legacy',
         playbackLines: const [
           PlaybackLine(
             id: '0',
@@ -413,7 +413,7 @@ void main() {
         identity: 'ep:1',
       );
       final previous = PlaybackSelection(
-        sourceId: 'storm',
+        sourceId: 'legacy',
         sourceVideoId: '7',
         title: '测试片',
         playbackLineIdentity: 'line:b',
@@ -427,7 +427,7 @@ void main() {
       final fresh = Video(
         id: '7',
         title: '测试片',
-        sourceId: 'storm',
+        sourceId: 'legacy',
         playbackLines: const [
           PlaybackLine(
             id: '0',
@@ -474,7 +474,7 @@ void main() {
       final fresh = Video(
         id: '7',
         title: '测试片',
-        sourceId: 'storm',
+        sourceId: 'legacy',
         playbackLines: const [
           PlaybackLine(
             id: '0',
@@ -529,7 +529,7 @@ void main() {
 }
 
 final _source = VodSource(
-  id: 'storm',
+  id: 'legacy',
   name: '测试源',
   baseUri: Uri.parse('https://test.example.com/api.php/provide/vod'),
   adapterType: 'mac_cms_v10',

@@ -344,7 +344,7 @@ String _httpsOrEmpty(String value) {
 }
 
 /// Episode handles consumed by plugin `Player()`. HTTPS play pages are kept;
-/// Syncnext private payloads such as `youknow-episode:` are kept too.
+/// Syncnext private payloads such as `sample-episode:` are kept too.
 String pluginEpisodeHandle(String value) {
   final text = value.trim();
   if (text.isEmpty) return '';

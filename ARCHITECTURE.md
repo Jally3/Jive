@@ -130,8 +130,8 @@ lib/data/
     ├── vod_source_preferences.dart   # selectedVodSourceProvider（持久化全局源）
     └── adapters/
         ├── mac_cms_v10_adapter.dart  # Mac CMS V10 解析实现
-        ├── age_adapter.dart          # AGE JSON API（age_v2）；剧集 URL 为 resolver 句柄
-        ├── olevod_adapter.dart       # 欧乐 JSON API（olevod_v1）；_vv 签名 + 直链 HLS
+        ├── age_adapter.dart          # 动画 JSON 接口 API（age_v2）；剧集 URL 为 resolver 句柄
+        ├── olevod_adapter.dart       # 签名 JSON API（olevod_v1）；_vv 签名 + 直链 HLS
         ├── syncnext_plugin_adapter.dart  # Syncnext JS 插件（syncnext_plugin）
         ├── syncnext_plugin_models.dart
         └── syncnext_plugin_runtime.dart  # flutter_js + $http/$next 桥
@@ -331,13 +331,13 @@ VideoRef
 ```
 
 - 所有资源键（缓存、收藏、历史、Widget Key）使用 `globalId`，不同源的相同 `vod_id` 互不覆盖。
-- 旧本地数据缺少 `sourceId` 时，`Video.fromJson` 迁移为默认值 `storm`。
+- 旧本地数据缺少 `sourceId` 时，`Video.fromJson` 迁移为默认值 `legacy`。
 - 收藏仍保存具体来源资源；详情页切源不会自动改变收藏。
 - 观看历史记录实际播放的来源和资源 ID，继续播放时从该来源刷新地址。
 
 ### 6.1.2 内容源与播放线路分离
 
-- `VodSource`：内容源（"暴风资源 / 来源 A / 来源 B"）。
+- `VodSource`：内容源（"示例资源 / 来源 A / 来源 B"）。
 - `PlaybackLine`：同一资源 `vod_play_url` 中以 `$$$` 分隔的线路。解析模型保留全部有效线路，第一期界面只实现内容源切换。
 
 ### 6.2 播放地址接口

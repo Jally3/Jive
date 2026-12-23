@@ -7,7 +7,7 @@ import 'package:jive/domain/vod_source.dart';
 import 'package:jive/features/home/controllers/paged_video_controller.dart';
 
 final _source = VodSource(
-  id: 'storm',
+  id: 'legacy',
   name: '测试源',
   baseUri: Uri.parse('https://test.example.com/api.php/provide/vod'),
   adapterType: 'mac_cms_v10',
@@ -53,8 +53,8 @@ void main() {
     await controller.loadMore();
     expect(controller.error, isNull);
     expect(controller.items.map((item) => item.globalId), [
-      'storm:1',
-      'storm:2',
+      'legacy:1',
+      'legacy:2',
     ]);
     expect(controller.hasMore, isFalse);
   });

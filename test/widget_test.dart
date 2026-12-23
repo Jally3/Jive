@@ -25,7 +25,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'support/navigation_frames.dart';
 
 final _testSource = VodSource(
-  id: 'storm',
+  id: 'legacy',
   name: '测试源',
   baseUri: Uri.parse('https://test.example.com/api.php/provide/vod'),
   adapterType: 'mac_cms_v10',
@@ -263,7 +263,7 @@ void main() {
       video: const Video(
         id: '1',
         title: '追更剧集',
-        sourceId: 'storm',
+        sourceId: 'legacy',
         category: '连续剧',
       ),
       createdAt: now,
@@ -343,7 +343,7 @@ void main() {
     await tester.pump(const Duration(milliseconds: 500));
     expect(find.byTooltip(RegExp('上次检测：成功')), findsNWidgets(2));
     final prefs = await SharedPreferences.getInstance();
-    expect(prefs.getString('source_health_storm'), contains('"ok":true'));
+    expect(prefs.getString('source_health_legacy'), contains('"ok":true'));
     expect(prefs.getString('source_health_alt'), contains('"ok":true'));
   });
 
@@ -378,7 +378,7 @@ void main() {
       await tester.pumpAndSettle();
       final prefs = await SharedPreferences.getInstance();
       expect(prefs.getString('source_health_alt'), contains('"ok":true'));
-      expect(prefs.getString('source_health_storm'), isNull);
+      expect(prefs.getString('source_health_legacy'), isNull);
       expect(container.read(selectedVodSourceProvider).value!.id, originalId);
       expect(find.text('尚未检测'), findsOneWidget);
       expect(find.byTooltip(RegExp('上次检测：成功')), findsOneWidget);
@@ -506,13 +506,13 @@ void main() {
           VodSourceCustomizationStore.storageKey: jsonEncode({
             'schemaVersion': 1,
             'sources': {
-              'storm': {
+              'legacy': {
                 'displayName': '名字很长的个人专属高清电影综艺资源站',
                 'tags': ['movie', 'series', 'animation', 'variety'],
                 'note': '这里是一段很长的个人备注，需要截断而不能挤出屏幕',
               },
             },
-            'pinnedSourceIds': ['storm'],
+            'pinnedSourceIds': ['legacy'],
           }),
         });
         final container = ProviderContainer(overrides: _testOverrides);
@@ -537,7 +537,7 @@ void main() {
         );
         await tester.pumpAndSettle();
         expect(tester.takeException(), isNull);
-        await tester.tap(find.byKey(const ValueKey('source-menu-storm')));
+        await tester.tap(find.byKey(const ValueKey('source-menu-legacy')));
         await tester.pumpAndSettle();
         expect(find.text('检测').hitTestable(), findsOneWidget);
         expect(find.text('编辑').hitTestable(), findsOneWidget);

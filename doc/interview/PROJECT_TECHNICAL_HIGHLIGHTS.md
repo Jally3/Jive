@@ -12,7 +12,7 @@ Jive 是一个 Flutter 跨平台视频点播客户端。它不依赖自建业务
 
 ### 2.1 30 秒版本
 
-> 我做的是一个 Flutter 视频点播客户端，采用 Feature-first、轻量 Clean Architecture 和 Riverpod。项目支持 Mac CMS、AGE JSON 和 Syncnext JavaScript 插件等多种数据源，通过 Adapter 和 Repository 统一成相同领域模型。播放侧我实现了一个只监听 loopback 的本地 HTTP 代理：解析并改写 HLS 清单，把播放器请求收敛到代理层，再统一做缓存命中、回源、Range、预取、广告过滤和离线播放。项目里重点处理了异步竞态、缓存一致性、磁盘配额、崩溃恢复和失败降级。
+> 我做的是一个 Flutter 视频点播客户端，采用 Feature-first、轻量 Clean Architecture 和 Riverpod。项目支持 Mac CMS、动画 JSON 接口 和 Syncnext JavaScript 插件等多种数据源，通过 Adapter 和 Repository 统一成相同领域模型。播放侧我实现了一个只监听 loopback 的本地 HTTP 代理：解析并改写 HLS 清单，把播放器请求收敛到代理层，再统一做缓存命中、回源、Range、预取、广告过滤和离线播放。项目里重点处理了异步竞态、缓存一致性、磁盘配额、崩溃恢复和失败降级。
 
 ### 2.2 2 分钟版本
 

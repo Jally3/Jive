@@ -16,7 +16,7 @@ Flutter Android/iOS 视频点播 MVP。列表、搜索和详情直连配置的 V
 - 本地保存最近观看、当前剧集和播放进度，支持继续播放
 - 封面图片缓存和两分钟详情请求缓存（最多 32 条、估算 8 MiB，LRU 与到期自动淘汰）
 - 第三方接口不可用时自动回退到官方演示视频
-- **多 VOD 源架构**：`VodSourceRegistry` + `VodSourceAdapter`（Mac CMS V10、AGE JSON、Syncnext 插件）按源发起请求，源列表优先从在线 JSON 加载并缓存最近一次成功结果
+- **多 VOD 源架构**：`VodSourceRegistry` + `VodSourceAdapter`按源发起请求，源列表优先从在线 JSON 加载并缓存最近一次成功结果
 - **全局内容源切换**：首页标题区可切换全局浏览源，切换后首页分类与列表重建，新搜索默认使用新源
 - **来源个性化**：首页弹窗内切换选择/管理，设置默认管理态；支持互斥置顶/置底、显示名、内容标签、备注与健康检测；本机设置独立保存，搜索/详情的来源列表同步排序和别名，置底不等于停用
 - **搜索页局部切源**：1 个当前源 + 最多 3 个备用源自动探测，来源标签展示准确数量/估算数量/失败状态，"更多"按需请求
@@ -60,50 +60,36 @@ fvm dart run tool/generate_tmdb_catalog.dart \
 
 ## VOD 源配置
 
+### 构建配置
+
+从 [配置示例](assets/vod/example.json) 复制一份到 `assets/vod/local.json`，填入获授权的 HTTPS 目录地址 `catalogUrl`，根据需要设置解析、图片、插件迁移和来源策略。删除不适用的示例字段。更换工作树或在 CI 打包时，需在构建前单独提供此文件。缺少文件时不请求在线目录。
+
+`local.json` 已由 Git 忽略，但会随应用打包。此目录仅存放构建所需的公开客户端参数，切勿放入密钥、令牌或其他私密文件。更新已有应用时应保留原有的 `legacyId` 和来源 ID，确保历史记录和收藏仍能匹配。
+
 应用启动时从在线 JSON 加载 VOD 源列表，并在本地缓存最近一次成功结果。`config/vod_sources.json` 不再声明为 Flutter asset，因此干净 checkout、CI 或新工作树即使没有该文件也可以正常构建。在线配置和缓存都不可用时，启动页会显示“没有可用的来源”，用户可检查网络后重试。
 
-在线配置使用以下字段格式：
+### JSON 示例
+
+以下名称、ID 和地址均为占位示例，`example.invalid` 不提供实际服务。使用前请替换为已获授权的 HTTPS 接口，并选择与接口匹配的适配器。请勿在公开文档中填写真实来源或访问凭据。
 
 ```json
 {
   "sources": [
     {
-      "id": "storm",
-      "name": "暴风资源",
-      "baseUri": "https://bfzyapi.com/api.php/provide/vod",
+      "id": "demo_source",
+      "name": "示例来源",
+      "baseUri": "https://example.invalid/api/vod",
       "adapterType": "mac_cms_v10",
       "search": true,
       "enabled": true,
-      "priority": 1
-    },
-    {
-      "id": "age",
-      "name": "新 AGE",
-      "baseUri": "https://ageapi.omwjhz.com:18888",
-      "adapterType": "age_v2",
-      "search": true,
-      "enabled": true,
-      "priority": 31,
-      "notification": "AGE 动漫；部分网络可能拦截 18888 端口"
-    },
-    {
-      "id": "dbku",
-      "name": "独播库",
-      "baseUri": "https://www.dbku.tv",
-      "adapterType": "syncnext_plugin",
-      "pluginConfigUri": "https://raw.githubusercontent.com/qoli/syncnextPlugin/main/plugin_dbku/config.json",
-      "search": true,
-      "enabled": true,
-      "priority": 38,
-      "notification": "dbku.tv 线上看"
+      "priority": 1,
+      "notification": "仅用于演示配置格式"
     }
   ]
 }
 ```
 
-`age_v2` 为 AGE 动漫 JSON 源。`olevod_v1` 为欧乐 JSON 源（`_vv` 签名直链，官方阻挡中国 IP）。`syncnext_plugin` 加载官方 Syncnext 插件 `config.json` + `files`，在设备上跑 JS（`$http` / `$next`）。AGE 与插件源暂不支持下载。`Syncnext://MDD`（埋堆堆）无公开契约，不会接入。未知 `adapterType` 会被忽略，不会让整张源列表失效。插件脚本默认从 GitHub raw 拉取，网络不可达时该源会加载失败。
-
-> 仅允许 HTTPS 源；HTTP 源会被标记但需要人工确认授权后使用。
+每个来源需使用 HTTPS。脚本插件还需配置 HTTPS 地址 `pluginConfigUri`，脚本不可达时该来源会加载失败。
 
 > 第三方 VOD 内容和播放源在正式发布前必须完成授权与平台合规确认。
 

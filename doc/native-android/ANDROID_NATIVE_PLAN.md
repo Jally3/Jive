@@ -132,7 +132,7 @@ B: P0 P1  P4──────  P5──  P6── P7── P8
 | P1-4 | 源注册表 | 远端 JSON 拉取（10s 超时）→ 失败回退本地缓存 → 内置源兜底；`adapterType` 未知源丢弃；选中源持久化 | NAVIGATION_MAP §1；ARCHITECTURE §3.1 | 断网冷启动仍可用 | 1.5 |
 | P1-5 | MacCmsV10 Adapter | 分类树/分页/详情/搜索、`vod_play_url` 的 `$$$` 多线路与剧集分隔解析、HTTPS 过滤、`sourceId` 回填 | ARCHITECTURE §3.1/§4.4 | 用真实源样本与 Dart 输出 diff 一致 | 2 |
 | P1-6 | 统一仓储 + 内容过滤 | `VideoRepository`（fetchPage/fetchCategories/fetchDetail/search）、详情缓存（globalId 键）、黑名单分类/敏感片名过滤 + 长按开关 | USER_FLOWS §1.1 | 调试页可浏览/搜索/看详情 | 1.5 |
-| P1-7 | AGE + Olevod Adapter | AGE JSON API（剧集 URL 为 resolver 句柄）、欧乐 `_vv` 签名 + 直链 HLS | ARCHITECTURE §3.1 | 各自真实源样本对照 | 1.5 |
+| P1-7 | 动画接口 + 签名接口 Adapter | 动画 JSON 接口 API（剧集 URL 为 resolver 句柄）、示例影院 `_vv` 签名 + 直链 HLS | ARCHITECTURE §3.1 | 各自真实源样本对照 | 1.5 |
 
 ### P2 播放链路深水区（16 人日）——全项目技术风险中心
 

@@ -7,12 +7,12 @@ void main() {
   setUp(() => SharedPreferences.setMockInitialValues({}));
 
   test('returns null when nothing was saved', () async {
-    expect(await MyChannelsStore.load('storm'), isNull);
+    expect(await MyChannelsStore.load('legacy'), isNull);
   });
 
   test('save then load round-trips ids in order', () async {
-    await MyChannelsStore.save('storm', [3, 1, 7]);
-    expect(await MyChannelsStore.load('storm'), [3, 1, 7]);
+    await MyChannelsStore.save('legacy', [3, 1, 7]);
+    expect(await MyChannelsStore.load('legacy'), [3, 1, 7]);
   });
 
   test('stores channels per source independently', () async {
@@ -23,8 +23,8 @@ void main() {
   });
 
   test('reset removes the saved record', () async {
-    await MyChannelsStore.save('storm', [1, 2]);
-    await MyChannelsStore.reset('storm');
-    expect(await MyChannelsStore.load('storm'), isNull);
+    await MyChannelsStore.save('legacy', [1, 2]);
+    await MyChannelsStore.reset('legacy');
+    expect(await MyChannelsStore.load('legacy'), isNull);
   });
 }

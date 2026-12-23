@@ -104,7 +104,7 @@ void main() {
       final repository = LibraryRepository(preferences: prefs);
       final videos = _ChangingVideoRepository();
       final source = VodSource(
-        id: 'storm',
+        id: 'legacy',
         name: '测试源',
         baseUri: Uri.parse('https://example.com/api'),
         adapterType: 'test',
