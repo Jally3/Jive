@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'package:http/http.dart' as http;
+import '../../../domain/vod_settings.dart';
 import '../../../domain/video.dart';
 import '../../../domain/vod_source.dart';
 import '../../video_repository.dart';
@@ -14,15 +15,6 @@ class AgeAdapter implements VodSourceAdapter {
   static const playerUserAgent =
       'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) '
       'AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15';
-  static const _defaultZjResolver = 'https://jx.ejtsyc.com:8443/m3u8/?url=';
-  static const _preferredLineKeys = [
-    'ffm3u8',
-    'bfzym3u8',
-    'wjm3u8',
-    'lzm3u8',
-    'hnm3u8',
-  ];
-
   static const categories = <VideoCategory>[
     VideoCategory(id: 1, name: '热门'),
     VideoCategory(id: 2, name: '连载'),
@@ -288,7 +280,7 @@ class AgeAdapter implements VodSourceAdapter {
   List<String> _orderedLineKeys(List<String> keys, Set<String> vip) {
     final nonVip = keys.where((key) => !vip.contains(key)).toList();
     final ordered = <String>[];
-    for (final preferred in _preferredLineKeys) {
+    for (final preferred in VodSettings.current.lineOrder) {
       if (nonVip.contains(preferred)) ordered.add(preferred);
     }
     for (final key in nonVip) {
@@ -313,7 +305,7 @@ class AgeAdapter implements VodSourceAdapter {
       final zj = _str(playerJx['zj']);
       if (zj.startsWith('https://')) return zj;
     }
-    return _defaultZjResolver;
+    return VodSettings.current.resolver;
   }
 
   int _episodeNumber(String title) {

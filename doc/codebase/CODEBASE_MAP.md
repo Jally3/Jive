@@ -47,6 +47,7 @@ lib/tv/
 ```text
 lib/domain/
 ├── video.dart                         # 核心模型：Video / VideoRef / Episode / PlaybackLine / VideoCategory / VideoPage
+├── vod_settings.dart                  # 构建时提供的目录地址、兼容规则与来源策略
 ├── vod_source.dart                    # VOD 源模型 VodSource：JSON 解析、HTTPS 与启用状态校验
 ├── library.dart                       # 收藏记录 FavoriteRecord（含 JSON 反序列化容错）
 ├── watch_record.dart                  # 观看历史 WatchRecord：进度、完播标记、时间线/manifest 版本指纹
@@ -78,8 +79,8 @@ lib/data/vod_source/
 ├── vod_source_preferences.dart        # 全局当前源 selectedVodSourceProvider：持久化选择、白名单与 HTTPS 校验
 └── adapters/
     ├── mac_cms_v10_adapter.dart       # MacCMS v10 JSON API 通用适配器（默认 adapterType）
-    ├── age_adapter.dart               # AGE 动漫站适配器（age_v2）：自研协议、线路优选与 m3u8 解析器
-    ├── olevod_adapter.dart            # Olevod 高清站适配器（olevod_v1）：HTML 抓取、带签名的详情/搜索请求
+    ├── age_adapter.dart               # 动画接口适配器（age_v2）：自研协议、线路优选与 m3u8 解析器
+    ├── olevod_adapter.dart            # 签名接口适配器（olevod_v1）：HTML 抓取、带签名的详情/搜索请求
     ├── syncnext_plugin_adapter.dart   # Syncnext 插件源适配器：按源缓存 JS 会话，实现 EpisodePlaybackResolver
     ├── syncnext_plugin_models.dart    # 插件配置模型：SyncnextPluginConfig / 页面 / 端点的 JSON 解析
     └── syncnext_plugin_runtime.dart   # 通用 JS 插件运行时：JsPluginSession 经 flutter_js 执行插件脚本，桥接 HTTP 与 Cookie

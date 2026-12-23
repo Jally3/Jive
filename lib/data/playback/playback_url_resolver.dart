@@ -74,12 +74,12 @@ class PlaybackUrlResolver {
     if (!_isAllowed(initial)) {
       throw const PlaybackUrlResolutionException('播放地址不安全或不受支持');
     }
-    // HTML 解析页（AGE jx 等）常用 chunked 传输。带 Range 在 iOS 上会一直等到超时。
+    // HTML 解析页（如二次跳转链接）常用 chunked 传输。带 Range 在 iOS 上会一直等到超时。
     // Range 只用于后面的媒体探测，见 _rangeGetMedia。
     final isAgeResolver = initial.toString().contains('/m3u8/?url=');
     final htmlHeaders = filterSessionHeaders(source.headers);
     if (isAgeResolver) {
-      // AGE 插件拉解析页时不带 Referer/Origin，避免解析站异常等待。
+      // 站点插件拉解析页时不带 Referer/Origin，避免解析站异常等待。
       htmlHeaders.removeWhere((key, _) {
         final name = key.toLowerCase();
         return name == 'referer' || name == 'origin';
@@ -114,7 +114,7 @@ class PlaybackUrlResolver {
     }
     final hintedFormat = _formatFrom(candidate, '', const []);
     if (hintedFormat != PlaybackFormat.unknown) {
-      // AGE 已抽出带扩展名的 m3u8，再 HEAD 容易被 CDN 卡住；直接交给播放器。
+      // 已抽出带扩展名的 m3u8，再 HEAD 容易被 CDN 卡住；直接交给播放器。
       if (isAgeResolver) {
         return _finalSource(source, candidate, hintedFormat);
       }

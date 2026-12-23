@@ -18,7 +18,7 @@ import 'package:jive/shared/is_tv.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 final _testSource = VodSource(
-  id: 'storm',
+  id: 'legacy',
   name: '测试源',
   baseUri: Uri.parse('https://test.example.com/api.php/provide/vod'),
   adapterType: 'mac_cms_v10',
@@ -372,7 +372,7 @@ void main() {
     await tester.pump(const Duration(milliseconds: 500));
     expect(find.textContaining('上次检测：成功'), findsNWidgets(2));
     final prefs = await SharedPreferences.getInstance();
-    expect(prefs.getString('source_health_storm'), contains('"ok":true'));
+    expect(prefs.getString('source_health_legacy'), contains('"ok":true'));
     expect(prefs.getString('source_health_alt'), contains('"ok":true'));
   });
 

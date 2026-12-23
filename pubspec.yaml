@@ -71,6 +71,7 @@ flutter:
   assets:
     - config/vod_sources.json
     - assets/branding/splash_logo.png
+    - assets/vod/
     - assets/certs/isrgrootx1.pem
 
   # To add assets to your application, add an assets section, like this:

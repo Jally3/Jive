@@ -1117,7 +1117,7 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
     if (selection == null) return null;
     if (selection.playbackSource.headers.isNotEmpty) return selection;
     final url = selection.episode.url;
-    // AGE resolver pages look like /m3u8/?url=age_…; Mac CMS direct URLs do not.
+    // Site resolver pages look like /m3u8/?url=age_…; Mac CMS direct URLs do not.
     if (!url.contains('/m3u8/?url=')) return selection;
     return selection.copyWith(
       playbackSource: selection.playbackSource.copyWith(

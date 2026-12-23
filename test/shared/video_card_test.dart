@@ -5,7 +5,7 @@ import 'package:jive/app/theme.dart';
 import 'package:jive/domain/video.dart';
 import 'package:jive/shared/video_card.dart';
 
-const _video = Video(id: '1', title: '测试影片', sourceId: 'storm');
+const _video = Video(id: '1', title: '测试影片', sourceId: 'legacy');
 
 Future<void> _pumpCard(WidgetTester tester, {VoidCallback? onTap}) async {
   await tester.pumpWidget(

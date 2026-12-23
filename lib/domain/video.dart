@@ -1,3 +1,5 @@
+import 'vod_settings.dart';
+
 class VideoCategory {
   const VideoCategory({
     required this.id,
@@ -75,7 +77,7 @@ class Video {
   const Video({
     required this.id,
     required this.title,
-    this.sourceId = defaultSourceId,
+    String? sourceId,
     String? sourceVideoId,
     this.posterUrl = '',
     this.typeId = 0,
@@ -89,13 +91,15 @@ class Video {
     this.director = '',
     this.episodes = const [],
     this.playbackLines = const [],
-  }) : sourceVideoId = sourceVideoId ?? id;
+  }) : _sourceId = sourceId,
+       sourceVideoId = sourceVideoId ?? id;
 
-  static const defaultSourceId = 'storm';
+  static String get defaultSourceId => VodSettings.current.legacyId;
 
   final String id;
   final String title;
-  final String sourceId;
+  final String? _sourceId;
+  String get sourceId => _sourceId ?? defaultSourceId;
   final String sourceVideoId;
   final String posterUrl;
   final int typeId;

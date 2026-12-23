@@ -3,11 +3,11 @@ import 'package:flutter/services.dart' show rootBundle;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
+import '../../domain/vod_settings.dart';
 import '../../domain/vod_source.dart';
 
 class VodSourceConfig {
   static const _assetPath = 'config/vod_sources.json';
-  static const _remoteUrl = 'https://hey-rickytse.com/data/vod_sources.json';
   static const _remoteTimeout = Duration(seconds: 10);
   static const _remoteCacheKey = 'vod_source_config_remote_cache';
 
@@ -49,10 +49,12 @@ class VodSourceConfig {
   }
 
   Future<List<VodSource>?> _loadRemote(http.Client? injected) async {
+    final catalogUrl = VodSettings.current.catalogUrl;
+    if (catalogUrl.isEmpty) return null;
     final client = injected ?? http.Client();
     try {
       final response = await client
-          .get(Uri.parse(_remoteUrl))
+          .get(Uri.parse(catalogUrl))
           .timeout(_remoteTimeout);
       if (response.statusCode != 200) return null;
       final raw = utf8.decode(response.bodyBytes);

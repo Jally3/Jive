@@ -30,14 +30,14 @@ VodSource _src(String id, String name) => VodSource(
 );
 
 final _sources = [
-  _src('storm', '暴风'),
+  _src('legacy', '示例'),
   _src('sa', '来源A'),
   _src('sb', '来源B'),
   _src('sc', '来源C'),
   _src('sd', '来源D'),
 ];
 
-const _entryVideo = Video(id: '1', title: '测试剧集', sourceId: 'storm');
+const _entryVideo = Video(id: '1', title: '测试剧集', sourceId: 'legacy');
 
 List<Episode> _episodes(int count) => List.generate(
   count,
@@ -324,7 +324,7 @@ void main() {
     await tester.pump();
     expect(tester.takeException(), isNull);
     expect(find.text('视频详情'), findsOneWidget);
-    expect(find.text('暴风 36集'), findsOneWidget);
+    expect(find.text('示例 36集'), findsOneWidget);
   });
 
   testWidgets('source chips distinguish all detection states', (tester) async {
@@ -334,7 +334,7 @@ void main() {
     await _pumpDetailPage(tester, container);
     await tester.pump();
     expect(tester.takeException(), isNull);
-    expect(find.text('暴风 36集'), findsOneWidget);
+    expect(find.text('示例 36集'), findsOneWidget);
     // A source only renders as a chip once it has a state; seed one via the
     // same ensureSourceState path the page uses before a manual detection.
     final registry = container.read(vodSourceRegistryProvider).value!;
@@ -362,7 +362,7 @@ void main() {
     await _pumpDetailPage(tester, container);
     await tester.pump();
     expect(tester.takeException(), isNull);
-    expect(find.text('暴风 正片'), findsOneWidget);
+    expect(find.text('示例 正片'), findsOneWidget);
   });
 
   testWidgets('download button label stays on one line on narrow screens', (
@@ -390,7 +390,9 @@ void main() {
   testWidgets('error view can finish switching to a detected source', (
     tester,
   ) async {
-    final container = _container(_FakeDetailRepository(failSources: {'storm'}));
+    final container = _container(
+      _FakeDetailRepository(failSources: {'legacy'}),
+    );
     await container.read(vodSourceRegistryProvider.future);
     addTearDown(container.dispose);
     await _pumpDetailPage(tester, container);

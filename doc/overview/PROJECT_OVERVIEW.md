@@ -11,7 +11,7 @@
 
 ## 1. 它是什么
 
-Jive 是一个面向移动端的影视聚合播放器。用户在一个 App 内浏览多个第三方资源站（MacCMS、AGE 动漫、欧乐高清、Syncnext 插件源等），完成搜索、选集、播放、缓存、下载、续播的完整闭环。首页常驻一个 Flutter 官方演示视频，保证播放链路在任何外部服务不可用时仍可独立验收。
+Jive 是一个面向移动端的影视聚合播放器。用户在一个 App 内浏览多个第三方资源站（MacCMS、动画示例、示例影院高清、Syncnext 插件源等），完成搜索、选集、播放、缓存、下载、续播的完整闭环。首页常驻一个 Flutter 官方演示视频，保证播放链路在任何外部服务不可用时仍可独立验收。
 
 典型使用路径：
 
@@ -26,7 +26,7 @@ Jive 是一个面向移动端的影视聚合播放器。用户在一个 App 内�
 
 ### 2.1 多 VOD 源聚合架构
 
-- **Adapter 协议抽象**：`VodSourceRegistry + VodSourceAdapter` 统一接入异构资源站，已支持 MacCMS V10 JSON、AGE 自研 JSON 协议（age_v2）、欧乐 HTML 抓取 + `_vv` 签名直链（olevod_v1）、Syncnext JS 插件（syncnext_plugin）四类协议。
+- **Adapter 协议抽象**：`VodSourceRegistry + VodSourceAdapter` 统一接入异构资源站，已支持 MacCMS V10 JSON、动画接口 自研 JSON 协议（age_v2）、示例影院 HTML 抓取 + `_vv` 签名直链（olevod_v1）、Syncnext JS 插件（syncnext_plugin）四类协议。
 - **在设备上跑第三方 JS 插件**：基于 `flutter_js` 实现通用 JS 插件运行时，桥接 `$http` / `$next` / Cookie，直接加载社区 Syncnext 插件的 `config.json + files`，无需为每个插件源写 Dart 代码。
 - **三级切源体验**：
   - 全局浏览源：首页标题区切换，持久化，分类与列表重建；

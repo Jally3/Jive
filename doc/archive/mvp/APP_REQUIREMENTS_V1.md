@@ -7,7 +7,7 @@
 当前计划接入的测试数据源：
 
 ```text
-https://bfzyapi.com/api.php/provide/vod
+https://vod.example.invalid/api.php/provide/vod
 ```
 
 > 正式上线前，必须确认视频内容、API 数据及播放地址具备合法授权，并确认符合目标平台的审核要求。
@@ -91,16 +91,16 @@ https://bfzyapi.com/api.php/provide/vod
 
 ```text
 列表：
-GET https://bfzyapi.com/api.php/provide/vod/?ac=list&pg=1
+GET https://vod.example.invalid/api.php/provide/vod/?ac=list&pg=1
 
 详情：
-GET https://bfzyapi.com/api.php/provide/vod/?ac=detail&ids={vod_id}
+GET https://vod.example.invalid/api.php/provide/vod/?ac=detail&ids={vod_id}
 
 搜索：
-GET https://bfzyapi.com/api.php/provide/vod/?ac=list&wd={keyword}&pg=1
+GET https://vod.example.invalid/api.php/provide/vod/?ac=list&wd={keyword}&pg=1
 
 分类：
-GET https://bfzyapi.com/api.php/provide/vod/?ac=list&t={type_id}&pg=1
+GET https://vod.example.invalid/api.php/provide/vod/?ac=list&t={type_id}&pg=1
 ```
 
 ### 5.2 需要解析的主要字段

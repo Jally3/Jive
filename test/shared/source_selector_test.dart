@@ -131,8 +131,8 @@ void main() {
       tester,
       sources: [
         ..._sources(2),
-        _site(id: 'age', name: '新 AGE', adapterType: 'age_v2'),
-        _site(id: 'dbku', name: '独播库'),
+        _site(id: 'demo05', name: '示例动画', adapterType: 'age_v2'),
+        _site(id: 'demo14', name: '示例站点'),
       ],
       selectedId: 's0',
     );
@@ -144,11 +144,11 @@ void main() {
 
     await tester.tap(find.text(SourceSelectorSheet.siteTabLabel));
     await tester.pumpAndSettle();
-    expect(find.text('独播库'), findsOneWidget);
-    expect(find.text('新 AGE'), findsOneWidget);
+    expect(find.text('示例站点'), findsOneWidget);
+    expect(find.text('示例动画'), findsOneWidget);
     expect(
-      tester.getTopLeft(find.text('独播库')).dy,
-      lessThan(tester.getTopLeft(find.text('新 AGE')).dy),
+      tester.getTopLeft(find.text('示例站点')).dy,
+      lessThan(tester.getTopLeft(find.text('示例动画')).dy),
     );
     expect(
       find.textContaining(SourceSelectorSheet.siteTabHint).hitTestable(),
@@ -163,12 +163,12 @@ void main() {
         tester,
         sources: [
           ..._sources(2),
-          _site(id: 'dbku', name: '独播库'),
+          _site(id: 'demo14', name: '示例站点'),
         ],
-        selectedId: 'dbku',
+        selectedId: 'demo14',
       );
 
-      expect(find.text('独播库'), findsOneWidget);
+      expect(find.text('示例站点'), findsOneWidget);
       expect(
         find.textContaining(SourceSelectorSheet.siteTabHint).hitTestable(),
         findsOneWidget,

@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import '../domain/vod_settings.dart';
 import '../app/theme.dart';
 import './app_states.dart';
 import '../data/vod_source/vod_source_preferences.dart';
@@ -14,8 +15,12 @@ class SourceSelectorSheet extends ConsumerStatefulWidget {
   static const siteTabHint = '画质更高、速度更快，但线路不一定稳定。失败时可切回资源站。';
 
   /// 高清站中固定置顶的源。
-  static bool isPinnedSite(VodSource source) =>
-      source.id == 'dbku' || source.name.contains('独播');
+  static bool isPinnedSite(VodSource source) {
+    final settings = VodSettings.current;
+    return source.id == settings.pinnedId ||
+        (settings.pinnedLabel.isNotEmpty &&
+            source.name.contains(settings.pinnedLabel));
+  }
 
   final String? selectedId;
 

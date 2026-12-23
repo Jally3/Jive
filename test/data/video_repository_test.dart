@@ -8,13 +8,13 @@ import 'package:jive/domain/video.dart';
 import 'package:jive/domain/vod_source.dart';
 
 final _testSource = VodSource(
-  id: 'storm',
+  id: 'legacy',
   name: '测试源',
   baseUri: Uri.parse('https://test.example.com/api.php/provide/vod'),
   adapterType: 'mac_cms_v10',
 );
 
-VideoRef _ref(String id) => VideoRef(sourceId: 'storm', sourceVideoId: id);
+VideoRef _ref(String id) => VideoRef(sourceId: 'legacy', sourceVideoId: id);
 
 void main() {
   test('parses paged videos and sends category parameters', () async {
@@ -59,7 +59,7 @@ void main() {
     expect(page.items.single.title, '测试片');
     expect(page.items.single.description, '简介');
     expect(page.items.single.year, '2026');
-    expect(page.items.single.sourceId, 'storm');
+    expect(page.items.single.sourceId, 'legacy');
     expect(page.items.single.episodes, isEmpty);
   });
 

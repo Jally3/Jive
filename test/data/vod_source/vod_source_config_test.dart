@@ -1,3 +1,4 @@
+import 'dart:typed_data';
 import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -5,6 +6,7 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:jive/data/vod_source/vod_source_config.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:jive/domain/vod_settings.dart';
 
 const _remoteJson = '''
 {
@@ -39,7 +41,60 @@ void main() {
 
   setUp(() {
     SharedPreferences.setMockInitialValues({});
+    // Exercise the asset fallback without depending on a private catalog.
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMessageHandler('flutter/assets', (message) async {
+      if (message == null ||
+          utf8.decode(Uint8List.sublistView(message)) !=
+              'config/vod_sources.json') {
+        return null;
+      }
+      final raw = jsonEncode({
+        'sources': [
+          for (final id in [
+            'demo05',
+            'demo13',
+            'demo26',
+            'demo25',
+            'demo36',
+            'demo35',
+            'demo22',
+            'demo14',
+          ])
+            {
+              'id': id,
+              'baseUri': 'https://$id.example.invalid',
+              'adapterType': id == 'demo05'
+                  ? 'age_v2'
+                  : id == 'demo26'
+                  ? 'olevod_v1'
+                  : 'syncnext_plugin',
+              'pluginConfigUri':
+                  'https://plugins.example.invalid/$id/config.json',
+            },
+        ],
+      });
+      return ByteData.sublistView(utf8.encode(raw));
+    });
+    addTearDown(() => messenger.setMockMessageHandler('flutter/assets', null));
   });
+
+  test(
+    'no configured catalog skips HTTP and leaves fallback available',
+    () async {
+      final original = VodSettings.current;
+      addTearDown(() => VodSettings.current = original);
+      VodSettings.current = VodSettings.fromJson('{}');
+      var requests = 0;
+      final client = MockClient((request) async {
+        requests++;
+        return http.Response('failed', 500);
+      });
+      await VodSourceConfig().load(client: client);
+      expect(requests, 0);
+    },
+  );
 
   test('loads and sorts remote sources, filtering non-HTTPS ones', () async {
     final client = MockClient(
@@ -108,28 +163,25 @@ void main() {
     expect(VodSourceConfig.forceLocalAsset, isFalse);
   });
 
-  test(
-    'bundled asset still includes age and plugin sources as fallback',
-    () async {
-      final client = MockClient((request) async => http.Response('oops', 500));
-      final sources = await VodSourceConfig().load(client: client);
-      expect(sources.map((s) => s.id), contains('age'));
-      expect(
-        sources.map((s) => s.id),
-        containsAll([
-          'ddys',
-          'olevod',
-          'czzy',
-          'youknow',
-          'libvio',
-          'thanju',
-          'dbku',
-        ]),
-      );
-      expect(
-        sources.firstWhere((s) => s.id == 'dbku').adapterType,
-        'syncnext_plugin',
-      );
-    },
-  );
+  test('bundled asset supports different adapter types as fallback', () async {
+    final client = MockClient((request) async => http.Response('oops', 500));
+    final sources = await VodSourceConfig().load(client: client);
+    expect(sources.map((s) => s.id), contains('demo05'));
+    expect(
+      sources.map((s) => s.id),
+      containsAll([
+        'demo13',
+        'demo26',
+        'demo25',
+        'demo36',
+        'demo35',
+        'demo22',
+        'demo14',
+      ]),
+    );
+    expect(
+      sources.firstWhere((s) => s.id == 'demo14').adapterType,
+      'syncnext_plugin',
+    );
+  });
 }

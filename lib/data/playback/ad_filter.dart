@@ -396,7 +396,7 @@ class AdFilter {
     return blocks;
   }
 
-  /// Dense-discontinuity packagers (电影天堂 etc.) stamp DISCONTINUITY on
+  /// Dense-discontinuity packagers (示例影库 etc.) stamp DISCONTINUITY on
   /// every ~5 content segments. Ads show up as runs of groups smaller than
   /// that cadence, typically 6–20s. Only fires when one group size owns
   /// ≥70% of groups, so mixed playlists are left alone.
