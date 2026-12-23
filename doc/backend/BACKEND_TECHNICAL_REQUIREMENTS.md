@@ -97,7 +97,7 @@ Jive Flutter App
 
 公开字段 `id` 是客户端使用的稳定源标识，对应当前 Dart `VodSource.id` 和业务数据中的 `sourceId`。
 
-- `id` 由业务分配，例如 `bfzy`，不是数据库生成 ID。
+- `id` 由业务分配，例如 `demo17`，不是数据库生成 ID。
 - `id` 创建后永久不可修改、不可复用，格式为 `^[a-z][a-z0-9_]{1,31}$`。
 - 收藏、历史、进度、下载任务和内容缓存继续使用 `id:sourceVideoId`。
 - 数据库可使用内部主键，但内部主键不得返回客户端。
@@ -106,7 +106,7 @@ Jive Flutter App
 
 ### 4.2 历史 ID
 
-`legacy_ids` 用于识别客户端历史版本曾经使用过的源 ID。例如旧数据中的 `storm` 可以映射到当前 `bfzy`。
+`legacy_ids` 用于识别客户端历史版本曾经使用过的源 ID。例如旧数据中的 `legacy` 可以映射到当前 `demo17`。
 
 - 历史 ID 同样全局唯一，不得成为另一个源的 `id` 或 `legacy_id`。
 - 客户端查找源时先匹配 `id`，再匹配 `legacy_ids`。
@@ -199,9 +199,9 @@ GET /api/v1/vod-sources
 {
   "data": [
     {
-      "id": "bfzy",
-      "legacy_ids": ["storm"],
-      "name": "暴风资源",
+      "id": "demo17",
+      "legacy_ids": ["legacy"],
+      "name": "示例资源",
       "base_url": "https://example.com/api.php/provide/vod",
       "adapter_type": "mac_cms_v10",
       "priority": 10,

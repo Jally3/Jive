@@ -56,15 +56,15 @@ void main() {
   test('VodSource parses from json with defaults', () {
     final source = VodSource.fromJson({
       'id': '2',
-      'name': 'U酷资源',
-      'baseUri': 'https://api.ukuapi.com/api.php/provide/vod',
+      'name': '示例资源丙',
+      'baseUri': 'https://vod.example.invalid/api.php/provide/vod',
       'adapterType': 'mac_cms_v10',
       'search': true,
       'enabled': true,
       'priority': 2,
     });
     expect(source.id, '2');
-    expect(source.name, 'U酷资源');
+    expect(source.name, '示例资源丙');
     expect(source.isHttps, isTrue);
     expect(source.search, isTrue);
     expect(source.enabled, isTrue);
@@ -75,34 +75,34 @@ void main() {
 
   test('VodSource round-trips notification', () {
     final source = VodSource.fromJson({
-      'id': 'age',
-      'name': '新 AGE',
-      'baseUri': 'https://ageapi.omwjhz.com:18888',
+      'id': 'demo05',
+      'name': '示例动画',
+      'baseUri': 'https://catalog.example.invalid:9443',
       'adapterType': 'age_v2',
-      'notification': 'AGE 动漫',
+      'notification': '动画示例',
     });
-    expect(source.notification, 'AGE 动漫');
-    expect(source.toJson()['notification'], 'AGE 动漫');
+    expect(source.notification, '动画示例');
+    expect(source.toJson()['notification'], '动画示例');
     expect(source.isSiteSource, isTrue);
     expect(source.disablesDownload, isTrue);
   });
 
   test('VodSource round-trips pluginConfigUri', () {
     final source = VodSource.fromJson({
-      'id': 'dbku',
-      'name': '独播库',
-      'baseUri': 'https://www.dbku.tv',
+      'id': 'demo14',
+      'name': '示例站点',
+      'baseUri': 'https://site.example.invalid',
       'adapterType': 'syncnext_plugin',
       'pluginConfigUri':
-          'https://raw.githubusercontent.com/example/plugin_dbku/config.json',
-      'notification': 'dbku.tv 线上看',
+          'https://raw.githubusercontent.com/example/sample-site/config.json',
+      'notification': '示例站点说明',
     });
     expect(source.pluginConfigUri?.host, 'raw.githubusercontent.com');
     expect(source.isSiteSource, isTrue);
     expect(source.disablesDownload, isTrue);
     expect(
       source.toJson()['pluginConfigUri'],
-      'https://raw.githubusercontent.com/example/plugin_dbku/config.json',
+      'https://raw.githubusercontent.com/example/sample-site/config.json',
     );
   });
 
@@ -191,11 +191,11 @@ void main() {
     expect(VideoRef.fromVideo(a).globalId, 's1:42');
   });
 
-  test('old json without sourceId migrates to default storm', () {
+  test('old json without sourceId migrates to default legacy', () {
     final video = Video.fromJson({'id': '1', 'title': '旧数据'});
-    expect(video.sourceId, 'storm');
+    expect(video.sourceId, 'legacy');
     expect(video.sourceVideoId, '1');
-    expect(video.globalId, 'storm:1');
+    expect(video.globalId, 'legacy:1');
   });
 
   test('json round-trips source identity and matching fields', () {
@@ -224,9 +224,9 @@ void main() {
       'sourceId': '',
       'sourceVideoId': '',
     });
-    expect(video.sourceId, 'storm');
+    expect(video.sourceId, 'legacy');
     expect(video.sourceVideoId, '7');
-    expect(video.globalId, 'storm:7');
+    expect(video.globalId, 'legacy:7');
   });
 
   test('config filter rejects http, disabled and empty-host sources', () {

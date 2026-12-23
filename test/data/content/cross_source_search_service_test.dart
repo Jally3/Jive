@@ -51,23 +51,23 @@ void main() {
     () async {
       final repository = _CrossSourceRepository();
       final catalog = [
-        _source('subo').effectiveAccess(null),
-        _source('dytt').effectiveAccess(false),
-        _source('maoyan').effectiveAccess(true),
-        _source('sdzy').effectiveAccess(true),
-        _source('ruyi').effectiveAccess(true),
+        _source('demo01').effectiveAccess(null),
+        _source('demo15').effectiveAccess(false),
+        _source('demo33').effectiveAccess(true),
+        _source('demo30').effectiveAccess(true),
+        _source('demo16').effectiveAccess(true),
       ];
       var enabled = true;
       final service = CrossSourceSearchService(
         repository: repository,
         registry: VodSourceRegistry(catalog, const {}),
-        isEnabled: (id) => id != 'ruyi' || enabled,
+        isEnabled: (id) => id != 'demo16' || enabled,
       );
       final matches = await service.search(
         const VideoSearchTarget(title: '测试影片', year: '2024'),
-        excludedSourceId: 'subo',
+        excludedSourceId: 'demo01',
       );
-      expect(repository.searchedSources, ['ruyi']);
+      expect(repository.searchedSources, ['demo16']);
       expect(matches.single.status, CrossSourceSearchStatus.matched);
 
       enabled = false;

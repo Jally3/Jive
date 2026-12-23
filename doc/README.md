@@ -62,7 +62,7 @@ doc/
 │   └── ANDROID_NATIVE_PLAN.md                # 安卓原生版重写工作规划（技术选型/模块映射/分期排期）
 ├── website/
 │   ├── WEBSITE_INTRO.md                      # 官网介绍文案与截图使用/重生成说明
-│   └── screenshots/                          # 官网截图（集成测试驱动真实流程产出）
+│   └── screenshots/                          # 公开的播放器截图，含来源名称的原图仅供本地使用
 ├── follow/
 │   └── FOLLOW_UPDATES_REQUIREMENTS.md        # 追更、更新检查与提醒需求
 ├── recommendation/
@@ -89,7 +89,7 @@ doc/
 │   ├── TMDB_CATALOG_LANGUAGE_AND_LATEST_FILTER_PLAN.md # 语言/地区元数据与新片榜清洗计划
 │   └── TMDB_CATALOG_BACKEND_API_REQUIREMENTS.md # TMDB Catalog 后端需求与接口契约
 ├── vod-source/
-│   ├── SYNCNEXT_SOURCE_INTEGRATION_PLAN.md   # Syncnext / AGE 接入方案
+│   ├── SYNCNEXT_SOURCE_INTEGRATION_PLAN.md   # Syncnext / 动画接口接入方案
 │   ├── VOD_SOURCE_PERSONALIZATION_DISCOVERY.md # JTBD、机会方案树、方案比较与验证实验
 │   ├── VOD_SOURCE_PERSONALIZATION_DESIGN.md  # 原地管理态、置顶/置底、本机编辑与选源筛选方案
 │   ├── VOD_SOURCE_PERSONALIZATION_IMPLEMENTATION.md # P0 实施与验证记录
@@ -153,7 +153,7 @@ doc/
 | [`recommendation/ARK_DIRECT_SETUP.md`](recommendation/ARK_DIRECT_SETUP.md) | 历史过渡方案 | 仅供本地 Debug/Profile 验证，禁止作为生产链路 |
 | [`recommendation/LLM_RECOMMENDATION_BACKEND_REQUIREMENTS.md`](recommendation/LLM_RECOMMENDATION_BACKEND_REQUIREMENTS.md) | 后端已部署，客户端核心链路已迁移 | 跨端推荐总需求：匿名主体、Cursor 幂等分页、容量与成本保护、客户端 VOD 最终验证 |
 | [`backend/BACKEND_TECHNICAL_REQUIREMENTS.md`](backend/BACKEND_TECHNICAL_REQUIREMENTS.md) | 进行中 | V1.2 后端：VOD 源目录、远程配置，以及可选的邮箱密码注册/登录 |
-| [`vod-source/SYNCNEXT_SOURCE_INTEGRATION_PLAN.md`](vod-source/SYNCNEXT_SOURCE_INTEGRATION_PLAN.md) | 第二期进行中 | 接入 SyncnextPlugin 源；AGE Dart Adapter + 通用 JS 插件运行时 |
+| [`vod-source/SYNCNEXT_SOURCE_INTEGRATION_PLAN.md`](vod-source/SYNCNEXT_SOURCE_INTEGRATION_PLAN.md) | 第二期进行中 | 接入 SyncnextPlugin 源；动画接口 Dart Adapter + 通用 JS 插件运行时 |
 | [`vod-source/VOD_SOURCE_PERSONALIZATION_DISCOVERY.md`](vod-source/VOD_SOURCE_PERSONALIZATION_DISCOVERY.md) | 产品假设，待验证 | JTBD、三类机会与九个备选方案、POC 选择和原型验证门槛 |
 | [`vod-source/VOD_SOURCE_PERSONALIZATION_DESIGN.md`](vod-source/VOD_SOURCE_PERSONALIZATION_DESIGN.md) | P0 已实现，待真机验收 | 选择/管理原地切换、置顶/置底、个人编辑与筛选；新增/删除/停用保留后续评审 |
 | [`vod-source/VOD_SOURCE_PERSONALIZATION_IMPLEMENTATION.md`](vod-source/VOD_SOURCE_PERSONALIZATION_IMPLEMENTATION.md) | P0 自动化验证完成 | 共享管理态、四处排序同步、742 项回归通过及 3 项基线问题记录 |

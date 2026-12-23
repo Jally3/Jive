@@ -77,8 +77,8 @@ void main() {
           ]),
       });
       final (sourceId, fullSourceName) = platform == TargetPlatform.android
-          ? ('movie', '电影天堂')
-          : ('subo', '速播资源');
+          ? ('movie', '示例影库')
+          : ('demo01', '示例片库');
       final json = discoveryFixture(
         fetchedAt: DateTime.now().toUtc().toIso8601String(),
       );
@@ -384,8 +384,8 @@ void main() {
       (tester) async {
         SharedPreferences.setMockInitialValues({});
         final source = VodSource(
-          id: 'jszy',
-          name: '极速资源',
+          id: 'demo31',
+          name: '示例片源',
           baseUri: Uri.parse('https://s.test'),
           adapterType: 'test',
         );
@@ -422,7 +422,7 @@ void main() {
         );
         await tester.pumpAndSettle();
         await tester.tap(find.byType(PageView));
-        final progress = find.text('正在极速资源查找《今天是太阳雨》');
+        final progress = find.text('正在示例片源查找《今天是太阳雨》');
         await tester.pump(const Duration(milliseconds: 399));
         expect(progress, findsNothing);
         if (season == 2) {
@@ -431,7 +431,7 @@ void main() {
         }
         const video = Video(
           id: '157175',
-          sourceId: 'jszy',
+          sourceId: 'demo31',
           title: '今天是太阳雨',
           category: '内地剧',
           year: '2026',
@@ -444,7 +444,7 @@ void main() {
         await tester.pump(const Duration(milliseconds: 350));
         expect(progress, findsNothing);
         if (season == 2) {
-          expect(find.text('极速资源未标注季号，请确认作品'), findsOneWidget);
+          expect(find.text('示例片源未标注季号，请确认作品'), findsOneWidget);
           await tester.tap(find.text('2026 · 内地剧 · 第24集已完结'));
           await tester.pump();
           await tester.pump(const Duration(milliseconds: 350));
@@ -454,7 +454,7 @@ void main() {
               .widget<VideoDetailPage>(find.byType(VideoDetailPage))
               .video
               .globalId,
-          'jszy:157175',
+          'demo31:157175',
         );
         expect(adapter.searches, 1);
         await tester.pumpWidget(const SizedBox());

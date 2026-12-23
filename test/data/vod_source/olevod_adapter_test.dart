@@ -9,9 +9,9 @@ import 'package:jive/domain/video.dart';
 import 'package:jive/domain/vod_source.dart';
 
 final _source = VodSource(
-  id: 'olevod',
-  name: '新欧乐影院',
-  baseUri: Uri.parse('https://api.olelive.com'),
+  id: 'demo26',
+  name: '示例影院',
+  baseUri: Uri.parse('https://api.example.invalid'),
   adapterType: OlevodAdapter.adapterTypeName,
 );
 
@@ -59,7 +59,7 @@ void main() {
     expect(page.items.single.sourceVideoId, '48027');
     expect(
       page.items.single.posterUrl,
-      'https://static.olelive.com/upload/a.jpg',
+      'https://images.example.invalid/upload/a.jpg',
     );
     expect(page.pageCount, 2);
   });
@@ -134,7 +134,7 @@ void main() {
 
     final video = await adapter.resolvePlayback(
       _source,
-      const VideoRef(sourceId: 'olevod', sourceVideoId: '48027'),
+      const VideoRef(sourceId: 'demo26', sourceVideoId: '48027'),
     );
     expect(video.title, '沧元图');
     expect(video.episodes, hasLength(1));
@@ -170,7 +170,7 @@ void main() {
     );
     final video = await adapter.fetchDetail(
       _source,
-      const VideoRef(sourceId: 'olevod', sourceVideoId: '48027'),
+      const VideoRef(sourceId: 'demo26', sourceVideoId: '48027'),
     );
     expect(video.title, '沧元图');
     expect(video.episodes, hasLength(1));

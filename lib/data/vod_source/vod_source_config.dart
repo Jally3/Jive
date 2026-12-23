@@ -3,16 +3,16 @@ import 'dart:convert';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
+import '../../domain/vod_settings.dart';
 import '../../domain/vod_source.dart';
 import '../network/diagnostic_http_client.dart';
 
 class VodSourceConfig {
-  static const _remoteUrl = 'https://hey-rickytse.com/data/vod_sources.json';
   static const _remoteTimeout = Duration(seconds: 10);
   static const _remoteCacheKey = 'vod_source_config_remote_cache';
   // Earlier versions cached these retired catalog entries. Skip them during
   // startup even if the background refresh cannot reach the server.
-  static const _retiredCatalogIds = {'dbzy', 'kuaibo'};
+  static Set<String> get _retiredCatalogIds => VodSettings.current.retiredIds;
 
   VodSourceConfig({SharedPreferences? preferences})
     : _preferences = preferences;
@@ -49,10 +49,12 @@ class VodSourceConfig {
   }
 
   Future<List<VodSource>?> _loadRemote(http.Client? injected) async {
+    final catalogUrl = VodSettings.current.catalogUrl;
+    if (catalogUrl.isEmpty) return null;
     final client = injected ?? createDiagnosticClient('sourceConfig');
     try {
       final response = await client
-          .get(Uri.parse(_remoteUrl))
+          .get(Uri.parse(catalogUrl))
           .timeout(_remoteTimeout);
       if (response.statusCode != 200) return null;
       final raw = utf8.decode(response.bodyBytes);

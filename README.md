@@ -69,6 +69,12 @@ fvm dart run tool/generate_tmdb_catalog.dart \
 
 ## VOD 源配置
 
+### 构建配置
+
+从 [配置示例](assets/vod/example.json) 复制一份到 `assets/vod/local.json`，填入获授权的 HTTPS 目录地址 `catalogUrl`，根据需要设置解析、图片、插件迁移和来源策略。删除不适用的示例字段。更换工作树或在 CI 打包时，需在构建前单独提供此文件。缺少文件时不请求在线目录。
+
+`local.json` 已由 Git 忽略，但会随应用打包。此目录仅存放构建所需的公开客户端参数，切勿放入密钥、令牌或其他私密文件。更新已有应用时应保留原有的 `legacyId` 和来源 ID，确保历史记录和收藏仍能匹配。
+
 ### JSON 示例
 
 以下名称、ID 和地址均为占位示例，`example.invalid` 不提供实际服务。使用前请替换为已获授权的 HTTPS 接口，并选择与接口匹配的适配器。请勿在公开文档中填写真实来源或访问凭据。

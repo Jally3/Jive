@@ -17,38 +17,41 @@ import 'package:jive/domain/vod_source.dart';
 import 'package:jive/features/detail/detail_source_controller.dart';
 
 const _configJson = {
-  'name': '独播库',
-  'host': 'https://www.dbku.tv',
+  'name': '示例站点',
+  'host': 'https://site.example.invalid',
   'files': ['txml.js', 'app.js'],
   'pages': [
     {
       'key': 'index',
       'title': '连续剧',
-      'url': 'https://www.dbku.tv/vodtype/2--------\${pageNumber}---.html',
+      'url':
+          'https://site.example.invalid/vodtype/2--------\${pageNumber}---.html',
       'javascript': 'buildMedias',
     },
     {
       'key': 'movie',
       'title': '电影',
-      'url': 'https://www.dbku.tv/vodtype/1--------\${pageNumber}---.html',
+      'url':
+          'https://site.example.invalid/vodtype/1--------\${pageNumber}---.html',
       'javascript': 'buildMedias',
     },
   ],
   'episodes': {'javascript': 'Episodes'},
   'player': {'javascript': 'Player'},
   'search': {
-    'url': 'https://www.dbku.tv/vodsearch/-------------.html?wd=\${keyword}',
+    'url':
+        'https://site.example.invalid/vodsearch/-------------.html?wd=\${keyword}',
     'javascript': 'Search',
   },
 };
 
 final _source = VodSource(
-  id: 'dbku',
-  name: '独播库',
-  baseUri: Uri.parse('https://www.dbku.tv'),
+  id: 'demo14',
+  name: '示例站点',
+  baseUri: Uri.parse('https://site.example.invalid'),
   adapterType: SyncnextPluginAdapter.adapterTypeName,
   pluginConfigUri: Uri.parse(
-    'https://raw.githubusercontent.com/qoli/syncnextPlugin/main/plugin_dbku/config.json',
+    'https://raw.githubusercontent.com/example/sample-plugins/main/sample-site/config.json',
   ),
 );
 
@@ -88,8 +91,8 @@ class _ScriptedSession implements SyncnextPluginSession {
 void main() {
   test('parses plugin pages, search and player endpoints', () {
     final config = _config();
-    expect(config.name, '独播库');
-    expect(config.host, 'https://www.dbku.tv');
+    expect(config.name, '示例站点');
+    expect(config.host, 'https://site.example.invalid');
     expect(config.files, ['txml.js', 'app.js']);
     expect(config.pages.map((page) => page.title), ['连续剧', '电影']);
     expect(config.categories().map((item) => '${item.id}:${item.name}'), [
@@ -104,14 +107,14 @@ void main() {
   });
 
   test(
-    'migrates only the known libvio bundle and preserves URL templates',
+    'migrates only the known demo35 bundle and preserves URL templates',
     () async {
       final plugin = Uri.parse(
-        'https://raw.githubusercontent.com/qoli/syncnextPlugin/main/plugin_libvio/config.json',
+        'https://plugins.example.invalid/migration/config.json',
       );
       final json = jsonEncode(
         _configJson,
-      ).replaceAll('www.dbku.tv', 'libviobd.com');
+      ).replaceAll('site.example.invalid', 'old-b.example.invalid');
       final client = MockClient(
         (request) async => http.Response.bytes(
           utf8.encode(
@@ -121,51 +124,54 @@ void main() {
         ),
       );
       final migrated = (await SyncnextPluginBundle.load(client, plugin)).config;
-      expect(migrated.host, 'https://www.libvio.lat');
+      expect(migrated.host, 'https://current.example.invalid');
       expect(
         fillPluginTemplate(migrated.pages.first.url, pageNumber: 3),
-        'https://www.libvio.lat/vodtype/2--------3---.html',
+        'https://current.example.invalid/vodtype/2--------3---.html',
       );
       expect(
         fillPluginTemplate(migrated.search!.url, keyword: 'A B'),
-        'https://www.libvio.lat/vodsearch/-------------.html?wd=A%20B',
+        'https://current.example.invalid/vodsearch/-------------.html?wd=A%20B',
       );
       final unrelated = (await SyncnextPluginBundle.load(
         client,
         _source.pluginConfigUri!,
       )).config;
-      expect(unrelated.host, 'https://libviobd.com');
+      expect(unrelated.host, 'https://old-b.example.invalid');
     },
   );
 
   test('fills page and keyword placeholders', () {
     expect(
       fillPluginTemplate(
-        'https://www.dbku.tv/vodtype/2--------\${pageNumber}---.html',
+        'https://site.example.invalid/vodtype/2--------\${pageNumber}---.html',
         pageNumber: 3,
       ),
-      'https://www.dbku.tv/vodtype/2--------3---.html',
+      'https://site.example.invalid/vodtype/2--------3---.html',
     );
     expect(
       fillPluginTemplate(
-        'https://www.dbku.tv/vodsearch/?wd=\${keyword}',
+        'https://site.example.invalid/vodsearch/?wd=\${keyword}',
         keyword: '港剧',
       ),
-      'https://www.dbku.tv/vodsearch/?wd=%E6%B8%AF%E5%89%A7',
+      'https://site.example.invalid/vodsearch/?wd=%E6%B8%AF%E5%89%A7',
     );
   });
 
   test('maps plugin media cards onto Video', () {
     final video = videoFromPluginMedia(_source, {
-      'id': 'https://www.dbku.tv/voddetail/12.html',
+      'id': 'https://site.example.invalid/voddetail/12.html',
       'title': '某剧',
       'coverURLString': 'https://img.example.com/a.jpg',
       'descriptionText': '更新至12',
-      'detailURLString': 'https://www.dbku.tv/voddetail/12.html',
+      'detailURLString': 'https://site.example.invalid/voddetail/12.html',
     }, typeId: 1);
     expect(video.title, '某剧');
-    expect(video.sourceId, 'dbku');
-    expect(video.sourceVideoId, 'https://www.dbku.tv/voddetail/12.html');
+    expect(video.sourceId, 'demo14');
+    expect(
+      video.sourceVideoId,
+      'https://site.example.invalid/voddetail/12.html',
+    );
     expect(video.posterUrl, 'https://img.example.com/a.jpg');
     expect(video.remarks, '更新至12');
     expect(video.typeId, 1);
@@ -175,7 +181,7 @@ void main() {
     final video = videoFromPluginMedia(_source, {
       'id': '12',
       'title': '坏链',
-      'detailURLString': 'http://www.dbku.tv/voddetail/12.html',
+      'detailURLString': 'http://site.example.invalid/voddetail/12.html',
     });
     expect(video.sourceVideoId, '12');
   });
@@ -185,12 +191,12 @@ void main() {
       {
         'id': 'e1',
         'title': '第1集',
-        'episodeDetailURL': 'https://www.dbku.tv/vodplay/1-1-1.html',
+        'episodeDetailURL': 'https://site.example.invalid/vodplay/1-1-1.html',
       },
       {
         'id': 'e2',
         'title': '第2集',
-        'episodeDetailURL': 'https://www.dbku.tv/vodplay/1-1-2.html',
+        'episodeDetailURL': 'https://site.example.invalid/vodplay/1-1-2.html',
       },
     ]);
     expect(lines, hasLength(1));
@@ -205,24 +211,24 @@ void main() {
       {
         'id': 'e1',
         'title': '第1集',
-        'episodeDetailURL': 'youknow-episode:%7B%22vodId%22%3A%221%22%7D',
+        'episodeDetailURL': 'sample-episode:%7B%22vodId%22%3A%221%22%7D',
       },
       {
         'id': 'e2',
         'title': '第2集',
         'episodeDetailURL':
-            'syncnext-libvio://episode-candidates?data=%7B%22sources%22%3A%5B%5D%7D',
+            'sample-plugin://episode-candidates?data=%7B%22sources%22%3A%5B%5D%7D',
       },
       {
         'id': 'bad',
         'title': '坏链',
-        'episodeDetailURL': 'http://www.dbku.tv/vodplay/1.html',
+        'episodeDetailURL': 'http://site.example.invalid/vodplay/1.html',
       },
     ]);
     expect(lines, hasLength(1));
     expect(lines.first.episodes.map((item) => item.name), ['第1集', '第2集']);
-    expect(lines.first.episodes.first.url, startsWith('youknow-episode:'));
-    expect(lines.first.episodes.last.url, startsWith('syncnext-libvio://'));
+    expect(lines.first.episodes.first.url, startsWith('sample-episode:'));
+    expect(lines.first.episodes.last.url, startsWith('sample-plugin://'));
   });
 
   test('maps grouped episode candidates to playback lines', () {
@@ -233,7 +239,8 @@ void main() {
         'episodes': [
           {
             'title': '01',
-            'episodeDetailURL': 'https://www.dbku.tv/vodplay/1-1-1.html',
+            'episodeDetailURL':
+                'https://site.example.invalid/vodplay/1-1-1.html',
           },
         ],
       },
@@ -243,7 +250,8 @@ void main() {
         'episodes': [
           {
             'title': '01',
-            'episodeDetailURL': 'https://www.dbku.tv/vodplay/1-2-1.html',
+            'episodeDetailURL':
+                'https://site.example.invalid/vodplay/1-2-1.html',
           },
         ],
       },
@@ -260,13 +268,13 @@ void main() {
       const PluginInvokeResult(
         type: 'playerJson',
         payload:
-            '{"url":"https://cdn.example.com/index.m3u8","headers":{"Referer":"https://www.dbku.tv/"}}',
+            '{"url":"https://cdn.example.com/index.m3u8","headers":{"Referer":"https://site.example.invalid/"}}',
       ),
-      referer: Uri.parse('https://www.dbku.tv'),
+      referer: Uri.parse('https://site.example.invalid'),
     );
     expect(source.url.toString(), 'https://cdn.example.com/index.m3u8');
     expect(source.format, PlaybackFormat.hls);
-    expect(source.headers['Referer'], 'https://www.dbku.tv/');
+    expect(source.headers['Referer'], 'https://site.example.invalid/');
     expect(source.headers['User-Agent'], isNotEmpty);
   });
 
@@ -277,7 +285,7 @@ void main() {
         payload:
             '[{"url":"http://bad.example/a.m3u8"},{"url":"https://cdn.example.com/b.m3u8"}]',
       ),
-      referer: Uri.parse('https://www.dbku.tv'),
+      referer: Uri.parse('https://site.example.invalid'),
     );
     expect(source.url.toString(), 'https://cdn.example.com/b.m3u8');
   });
@@ -285,8 +293,8 @@ void main() {
   test(
     'Syncnext manual switching combines the matched card with the plugin episodes',
     () async {
-      const detailUrl = 'https://www.dbku.tv/voddetail/99.html';
-      const playUrl = 'https://www.dbku.tv/vodplay/99-1-1.html';
+      const detailUrl = 'https://site.example.invalid/voddetail/99.html';
+      const playUrl = 'https://site.example.invalid/vodplay/99-1-1.html';
       final session = _ScriptedSession(_config(), {
         'Search': (_, _) => const PluginInvokeResult(
           type: 'searchMedias',
@@ -357,9 +365,10 @@ void main() {
               type: 'medias',
               payload: [
                 {
-                  'id': 'https://www.dbku.tv/voddetail/12.html',
+                  'id': 'https://site.example.invalid/voddetail/12.html',
                   'title': '某剧',
-                  'detailURLString': 'https://www.dbku.tv/voddetail/12.html',
+                  'detailURLString':
+                      'https://site.example.invalid/voddetail/12.html',
                   'coverURLString': 'https://img.example.com/a.jpg',
                   'descriptionText': '更新至12',
                 },
@@ -369,9 +378,10 @@ void main() {
               type: 'searchMedias',
               payload: [
                 {
-                  'id': 'https://www.dbku.tv/voddetail/99.html',
+                  'id': 'https://site.example.invalid/voddetail/99.html',
                   'title': '搜索剧',
-                  'detailURLString': 'https://www.dbku.tv/voddetail/99.html',
+                  'detailURLString':
+                      'https://site.example.invalid/voddetail/99.html',
                 },
               ],
             ),
@@ -380,7 +390,8 @@ void main() {
               payload: [
                 {
                   'title': '第1集',
-                  'episodeDetailURL': 'https://www.dbku.tv/vodplay/12-1-1.html',
+                  'episodeDetailURL':
+                      'https://site.example.invalid/vodplay/12-1-1.html',
                 },
               ],
             ),
@@ -411,8 +422,8 @@ void main() {
       final detail = await adapter.resolvePlayback(
         _source,
         const VideoRef(
-          sourceId: 'dbku',
-          sourceVideoId: 'https://www.dbku.tv/voddetail/12.html',
+          sourceId: 'demo14',
+          sourceVideoId: 'https://site.example.invalid/voddetail/12.html',
         ),
       );
       expect(detail.episodes, hasLength(1));
@@ -421,7 +432,7 @@ void main() {
 
       final playable = await adapter.resolveEpisodePlayback(
         _source,
-        'https://www.dbku.tv/vodplay/12-1-1.html',
+        'https://site.example.invalid/vodplay/12-1-1.html',
       );
       expect(playable.url.toString(), 'https://cdn.example.com/12.m3u8');
       expect(playable.format, PlaybackFormat.hls);
@@ -517,7 +528,10 @@ void main() {
           }),
     );
     await expectLater(
-      adapter.resolveEpisodePlayback(_source, 'https://www.dbku.tv/play.html'),
+      adapter.resolveEpisodePlayback(
+        _source,
+        'https://site.example.invalid/play.html',
+      ),
       throwsA(isA<VideoDataException>()),
     );
   });
@@ -535,7 +549,7 @@ void main() {
     );
     final playable = await adapter.resolveEpisodePlayback(
       _source,
-      'youknow-episode:%7B%22vodId%22%3A%221%22%7D',
+      'sample-episode:%7B%22vodId%22%3A%221%22%7D',
     );
     expect(playable.url.toString(), 'https://cdn.example.com/ok.m3u8');
   });
@@ -589,9 +603,9 @@ void main() {
     expect(
       VodSourceConfig.isLoadable(
         VodSource(
-          id: 'dbku',
-          name: '独播库',
-          baseUri: Uri.parse('https://www.dbku.tv'),
+          id: 'demo14',
+          name: '示例站点',
+          baseUri: Uri.parse('https://site.example.invalid'),
           adapterType: SyncnextPluginAdapter.adapterTypeName,
         ),
       ),
@@ -601,14 +615,14 @@ void main() {
 
   test('github raw plugin uris get jsdelivr mirrors', () {
     final github = Uri.parse(
-      'https://raw.githubusercontent.com/qoli/syncnextPlugin/main/plugin_dbku/config.json',
+      'https://raw.githubusercontent.com/example/sample-plugins/main/sample-site/config.json',
     );
     expect(pluginResourceCandidates(github).map((uri) => '$uri'), [
       '$github',
-      'https://cdn.jsdelivr.net/gh/qoli/syncnextPlugin@main/plugin_dbku/config.json',
-      'https://cdn.jsdmirror.com/gh/qoli/syncnextPlugin@main/plugin_dbku/config.json',
+      'https://cdn.jsdelivr.net/gh/example/sample-plugins@main/sample-site/config.json',
+      'https://cdn.jsdmirror.com/gh/example/sample-plugins@main/sample-site/config.json',
     ]);
-    final site = Uri.parse('https://www.dbku.tv/vodtype/2.html');
+    final site = Uri.parse('https://site.example.invalid/vodtype/2.html');
     expect(pluginResourceCandidates(site), [site]);
   });
 
@@ -639,7 +653,7 @@ void main() {
       client,
       _source.pluginConfigUri!,
     );
-    expect(bundle.config.name, '独播库');
+    expect(bundle.config.name, '示例站点');
     expect(bundle.scripts.map((script) => script.name), ['txml.js', 'app.js']);
     expect(requested.any((url) => url.contains('cdn.jsdelivr.net')), isTrue);
   });

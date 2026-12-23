@@ -124,28 +124,28 @@ void main() {
     final container = ProviderContainer();
     addTearDown(container.dispose);
     expect(
-      await container.read(skipPolicyProvider('storm:1').future),
+      await container.read(skipPolicyProvider('legacy:1').future),
       const SkipPolicy(),
     );
     await container
-        .read(skipPolicyProvider('storm:1').notifier)
+        .read(skipPolicyProvider('legacy:1').notifier)
         .setIntroSeconds(90);
     await container
-        .read(skipPolicyProvider('storm:1').notifier)
+        .read(skipPolicyProvider('legacy:1').notifier)
         .setOutroSeconds(45);
     expect(
-      container.read(skipPolicyProvider('storm:1')).value,
+      container.read(skipPolicyProvider('legacy:1')).value,
       const SkipPolicy(introSeconds: 90, outroSeconds: 45),
     );
     expect(
-      await container.read(skipPolicyProvider('storm:2').future),
+      await container.read(skipPolicyProvider('legacy:2').future),
       const SkipPolicy(),
     );
     final prefs = await SharedPreferences.getInstance();
     final stored =
         jsonDecode(prefs.getString(skipPolicyStoreKey)!)
             as Map<String, dynamic>;
-    expect(stored['storm:1'], {'introSeconds': 90, 'outroSeconds': 45});
-    expect(stored.containsKey('storm:2'), isFalse);
+    expect(stored['legacy:1'], {'introSeconds': 90, 'outroSeconds': 45});
+    expect(stored.containsKey('legacy:2'), isFalse);
   });
 }

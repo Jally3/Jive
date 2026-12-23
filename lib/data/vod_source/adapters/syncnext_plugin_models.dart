@@ -1,4 +1,5 @@
 import 'dart:convert';
+import '../../../domain/vod_settings.dart';
 import '../../../domain/playback_selection.dart';
 import '../../../domain/playback_source.dart';
 import '../../../domain/video.dart';
@@ -77,14 +78,14 @@ class SyncnextPluginConfig {
     Map<String, dynamic> json, {
     Uri? configUri,
   }) {
-    const knownBundle =
-        'https://raw.githubusercontent.com/qoli/syncnextPlugin/main/plugin_libvio/config.json';
-    const oldOrigins = {'https://www.libvios.com', 'https://libviobd.com'};
+    final settings = VodSettings.current;
+    final oldOrigins = settings.previousOrigins;
     final original = _str(json['host']);
     final migrate =
-        configUri?.toString() == knownBundle &&
+        settings.pluginOrigin.isNotEmpty &&
+        configUri?.toString() == settings.pluginUrl &&
         oldOrigins.contains(original.replaceFirst(RegExp(r'/$'), ''));
-    final host = migrate ? 'https://www.libvio.lat' : original;
+    final host = migrate ? settings.pluginOrigin : original;
     final origins = migrate ? oldOrigins : const <String>{};
     final search = _endpoint(json['search'], requireUrl: true);
 
@@ -383,7 +384,7 @@ String _httpsOrEmpty(String value) {
 }
 
 /// Episode handles consumed by plugin `Player()`. HTTPS play pages are kept;
-/// Syncnext private payloads such as `youknow-episode:` are kept too.
+/// Syncnext private payloads such as `sample-episode:` are kept too.
 String pluginEpisodeHandle(String value) {
   final text = value.trim();
   if (text.isEmpty) return '';

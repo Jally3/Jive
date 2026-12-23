@@ -6,6 +6,7 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:jive/data/vod_source/vod_source_config.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:jive/domain/vod_settings.dart';
 
 const _remoteJson = '''
 {
@@ -42,6 +43,22 @@ void main() {
     SharedPreferences.setMockInitialValues({});
   });
 
+  test(
+    'no configured catalog skips HTTP and leaves fallback available',
+    () async {
+      final original = VodSettings.current;
+      addTearDown(() => VodSettings.current = original);
+      VodSettings.current = VodSettings.fromJson('{}');
+      var requests = 0;
+      final client = MockClient((request) async {
+        requests++;
+        return http.Response('failed', 500);
+      });
+      await VodSourceConfig().load(client: client);
+      expect(requests, 0);
+    },
+  );
+
   test('loads and sorts remote sources, filtering non-HTTPS ones', () async {
     final client = MockClient(
       (request) async => http.Response.bytes(utf8.encode(_remoteJson), 200),
@@ -53,13 +70,13 @@ void main() {
   test('retains remote entries which are listed but default off', () async {
     final raw = jsonEncode({
       'sources': [
-        {'id': 'dytt', 'baseUri': 'https://example.com', 'enabled': false},
+        {'id': 'demo15', 'baseUri': 'https://example.com', 'enabled': false},
       ],
     });
     final sources = await VodSourceConfig().load(
       client: MockClient((_) async => http.Response(raw, 200)),
     );
-    expect(sources.single.id, 'dytt');
+    expect(sources.single.id, 'demo15');
     expect(sources.single.enabled, isFalse);
   });
 

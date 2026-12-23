@@ -67,6 +67,7 @@ flutter:
 
   assets:
     - assets/branding/splash_logo.png
+    - assets/vod/
     - assets/tmdb/v1/
     - assets/fonts/ZCOOLKuaiLe-OFL.txt
 

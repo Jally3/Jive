@@ -1254,7 +1254,7 @@ class _SearchPageState extends ConsumerState<SearchPage> {
       return AppEmptyView(
         icon: Icons.search_off,
         message: activeState.limitReached
-            ? '暴风资源前 3 页未找到匹配'
+            ? '该来源前 3 页未找到匹配'
             : allEmpty
             ? '${range.length} 个来源均未找到结果'
             : '该来源未找到结果',
@@ -1279,7 +1279,7 @@ class _SearchPageState extends ConsumerState<SearchPage> {
           controller: _sourceScroll,
           footer: Column(
             children: [
-              if (activeState.limitReached) const Text('已搜索暴风资源前 3 页（最多 30 条）'),
+              if (activeState.limitReached) const Text('已搜索该来源前 3 页（最多 30 条）'),
               if (activeState.limitedSearch &&
                   activeState.hasMore &&
                   !activeState.pending &&

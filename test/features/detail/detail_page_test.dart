@@ -43,14 +43,14 @@ VodSource _src(String id, String name) => VodSource(
 );
 
 final _sources = [
-  _src('storm', '暴风'),
+  _src('legacy', '示例'),
   _src('sa', '来源A'),
   _src('sb', '来源B'),
   _src('sc', '来源C'),
   _src('sd', '来源D'),
 ];
 
-const _entryVideo = Video(id: '1', title: '测试剧集', sourceId: 'storm');
+const _entryVideo = Video(id: '1', title: '测试剧集', sourceId: 'legacy');
 
 List<Episode> _episodes(int count) => List.generate(
   count,
@@ -169,7 +169,7 @@ class _DownloadSnapshotRepository extends _FakeDetailRepository {
     VodSource source,
     VideoRef ref, {
     bool forceRefresh = false,
-  }) => source.id == 'storm' && resolutionGate != null
+  }) => source.id == 'legacy' && resolutionGate != null
       ? resolutionGate!.future
       : source.id == 'sa' && alternateResolutionGate != null
       ? alternateResolutionGate!.future
@@ -504,7 +504,7 @@ void main() {
       final platforms = _installPlayerPlatforms();
       addTearDown(platforms.restore);
       final plugin = VodSource(
-        id: 'storm',
+        id: 'legacy',
         name: 'plugin',
         baseUri: _sources.first.baseUri,
         adapterType: 'syncnext_plugin',
@@ -909,7 +909,7 @@ void main() {
     await tester.pump();
     expect(tester.takeException(), isNull);
     expect(find.text('视频详情'), findsOneWidget);
-    expect(find.text('暴风 36集'), findsOneWidget);
+    expect(find.text('示例 36集'), findsOneWidget);
   });
 
   testWidgets(
@@ -982,7 +982,7 @@ void main() {
         );
       }
       await tester.pumpAndSettle();
-      expect(find.text('暴风 36集'), findsOneWidget);
+      expect(find.text('示例 36集'), findsOneWidget);
       expect(
         find.descendant(
           of: find.byType(DetailSourceSection),
@@ -1014,7 +1014,7 @@ void main() {
       await tester.tap(find.text('来源A —'));
       await tester.pump();
       expect(find.text('来源A 切换中…'), findsOneWidget);
-      expect(find.text('暴风 36集'), findsOneWidget);
+      expect(find.text('示例 36集'), findsOneWidget);
       repository.resolutionGate!.complete(
         await repository.fetchDetail(
           _sources[1],
@@ -1026,7 +1026,7 @@ void main() {
       expect(find.text('确认切换来源'), findsNothing);
       // ignore: avoid_dynamic_calls
       expect(pageState.selected, 4);
-      expect(find.text('暴风 36集'), findsOneWidget);
+      expect(find.text('示例 36集'), findsOneWidget);
     },
   );
 
@@ -1039,7 +1039,7 @@ void main() {
     await _pumpDetailPage(tester, container);
     await tester.pump();
     expect(tester.takeException(), isNull);
-    expect(find.text('暴风 正片'), findsOneWidget);
+    expect(find.text('示例 正片'), findsOneWidget);
   });
 
   testWidgets(
@@ -1072,7 +1072,7 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(find.byKey(const ValueKey('confirm-download-button')));
       await _pumpUntil(tester, () => manager.enqueued.isNotEmpty);
-      expect(manager.enqueued.single.sourceId, 'storm');
+      expect(manager.enqueued.single.sourceId, 'legacy');
       expect(manager.enqueued.single.episode.name, '第1集');
       await tester.pumpWidget(const SizedBox.shrink());
     },
@@ -1147,9 +1147,9 @@ void main() {
         }
         await _pumpUntil(tester, () => manager.enqueued.length == 3);
         expect(manager.enqueued.map((item) => item.sourceId), [
-          'storm',
-          'storm',
-          'storm',
+          'legacy',
+          'legacy',
+          'legacy',
         ]);
         expect(manager.enqueued.map((item) => item.episode.name), [
           '第1集',
@@ -1221,7 +1221,7 @@ void main() {
     () {
       const task = DownloadTask(
         taskId: 'saved',
-        sourceId: 'storm',
+        sourceId: 'legacy',
         sourceVideoId: '1',
         title: '测试剧集',
         playbackLineIdentity: 'line',
@@ -1271,7 +1271,7 @@ void main() {
         ..tasks = const [
           DownloadTask(
             taskId: 'other-season',
-            sourceId: 'storm',
+            sourceId: 'legacy',
             sourceVideoId: '1',
             title: '测试剧集 第二季',
             playbackLineIdentity: 'line',
@@ -1327,7 +1327,7 @@ void main() {
       ..tasks = const [
         DownloadTask(
           taskId: 'offline',
-          sourceId: 'storm',
+          sourceId: 'legacy',
           sourceVideoId: '1',
           title: '测试剧集',
           playbackLineIdentity: 'original',
@@ -1376,7 +1376,7 @@ void main() {
   ) async {
     const task = DownloadTask(
       taskId: 'existing',
-      sourceId: 'storm',
+      sourceId: 'legacy',
       sourceVideoId: '1',
       title: '测试剧集',
       playbackLineIdentity: 'previous-line',
@@ -1414,7 +1414,9 @@ void main() {
   testWidgets('error view can finish switching to a detected source', (
     tester,
   ) async {
-    final container = _container(_FakeDetailRepository(failSources: {'storm'}));
+    final container = _container(
+      _FakeDetailRepository(failSources: {'legacy'}),
+    );
     await container.read(vodSourceRegistryProvider.future);
     addTearDown(container.dispose);
     await _pumpDetailPage(tester, container);

@@ -6,7 +6,7 @@
 
 - `APP_REQUIREMENTS_V1.md`
 - `ARCHITECTURE.md`
-- 当前 VOD 源：暴风资源 API
+- 当前 VOD 源：示例资源 API
 
 ## 2. 开发策略
 
@@ -48,7 +48,7 @@
 - 确认 Android 和 iOS 最低支持版本。
 - 准备 Android 真机和 iPhone 真机。
 - 选取一个真实 `vod_id`。
-- 请求暴风资源详情接口。
+- 请求示例资源详情接口。
 - 确认 `vod_play_url` 的实际结构。
 
 ### 交付物
@@ -74,9 +74,9 @@
 
 ### 工作内容
 
-- 实现 `StormApiClient`。
+- 实现 `LegacyApiClient`。
 - 实现列表、分类、搜索和详情请求。
-- 实现 `StormParser`。
+- 实现 `LegacyParser`。
 - 解析视频、分类、剧集和播放地址。
 - 建立统一的 `Video`、`VideoDetail`、`Episode`、`PlaySource` 模型。
 - 实现 `VideoRepository` 和 `PlayerRepository`。
@@ -85,7 +85,7 @@
 
 ### 交付物
 
-- `StormAdapter` 或等价的暴风资源 DataSource。
+- `LegacyAdapter` 或等价的示例资源 DataSource。
 - 详情页到播放页的完整链路。
 - 可播放的最小播放器页面。
 
@@ -275,7 +275,7 @@
 - 构建 iOS 测试包。
 - 检查隐私权限声明。
 - 整理接口样例和错误码。
-- 将当前 `StormApiClient` 的接口抽象为 Source Adapter。
+- 将当前 `LegacyApiClient` 的接口抽象为 Source Adapter。
 - 预留 `OwnBackendDataSource` 实现位置。
 - 记录真实 VOD 源字段和播放地址规则。
 
@@ -371,7 +371,7 @@ Flutter 保留 Repository 接口
   ↓
 新增 OwnBackendDataSource
   ↓
-后端实现 StormAdapter
+后端实现 LegacyAdapter
   ↓
 将列表、详情和播放请求切换到 /api/v1
   ↓

@@ -67,7 +67,7 @@ void main() {
     'resume snapshot preserves identity and position without media URLs',
     () {
       final snapshot = PlaybackCompatibilityResume(
-        sourceId: 'dytt',
+        sourceId: 'demo15',
         sourceVideoId: '84806',
         title: '玉簟秋',
         episodeId: '4',
@@ -85,7 +85,7 @@ void main() {
       expect(loaded?.positionMs, 123456);
       expect(loaded?.episodeIdentity, 'ep4');
       expect(loaded?.lineIdentity, 'line');
-      expect(loaded?.sourceId, 'dytt');
+      expect(loaded?.sourceId, 'demo15');
       expect(loaded?.sourceVideoId, '84806');
       expect(jsonDecode(raw), isNot(contains('url')));
       expect(

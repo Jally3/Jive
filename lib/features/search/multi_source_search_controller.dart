@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'package:flutter/foundation.dart';
+import '../../domain/vod_settings.dart';
 import '../../data/video_repository.dart';
 import '../../domain/video.dart';
 import '../../domain/vod_source.dart';
@@ -117,9 +118,8 @@ class _CacheEntry {
 }
 
 class MultiSourceSearchController extends ChangeNotifier {
-  static const _stormSourceId = 'bfzy';
-  static const _stormPageSize = 10;
-  static const _stormPageLimit = 3;
+  static const _limitedPageSize = 10;
+  static const _limitedPageLimit = 3;
   static final _titleWhitespace = RegExp(r'\s+');
 
   MultiSourceSearchController({
@@ -430,7 +430,7 @@ class MultiSourceSearchController extends ChangeNotifier {
       ),
     );
     final abort = _abort.future;
-    final limitedSearch = source.id == _stormSourceId;
+    final limitedSearch = source.id == VodSettings.current.limitedSearchId;
     var requestedPage = page;
     Completer<void>? slot;
     try {
@@ -452,14 +452,14 @@ class MultiSourceSearchController extends ChangeNotifier {
           requestedPage,
           gen,
           manual: manual,
-          pageSize: limitedSearch ? _stormPageSize : null,
+          pageSize: limitedSearch ? _limitedPageSize : null,
         );
         if (gen != _searchGeneration || _disposed || _seq[source.id] != seq) {
           return;
         }
         matches = limitedSearch
             ? result.items
-                  .take(_stormPageSize)
+                  .take(_limitedPageSize)
                   .where((video) => _searchTitle(video.title).contains(keyword))
                   .where((video) => known.add(video.globalId))
                   .toList()
@@ -467,7 +467,7 @@ class MultiSourceSearchController extends ChangeNotifier {
         if (!limitedSearch ||
             matches.isNotEmpty ||
             !result.hasMore ||
-            requestedPage >= _stormPageLimit) {
+            requestedPage >= _limitedPageLimit) {
           break;
         }
         requestedPage++;
@@ -478,7 +478,7 @@ class MultiSourceSearchController extends ChangeNotifier {
         ...matches,
       ].where((v) => seen.add(v.globalId)).toList();
       final limitReached =
-          limitedSearch && requestedPage >= _stormPageLimit && result.hasMore;
+          limitedSearch && requestedPage >= _limitedPageLimit && result.hasMore;
       _groups.add(matches);
       _update(
         source.id,

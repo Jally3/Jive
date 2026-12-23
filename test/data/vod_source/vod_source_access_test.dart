@@ -19,49 +19,49 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   setUp(() => SharedPreferences.setMockInitialValues({}));
 
-  test('groups all 36 published sources using the mainland direct retest', () {
+  test('groups all 36 example sources by configured access profile', () {
     const expected = {
       SourceAccessGroup.mainland: [
-        'subo',
-        'iqiyi',
-        'hhzy',
-        'zy360',
-        'jinying',
-        'uku',
-        'ffzy',
-        'hongniu',
-        'bdzy',
-        'bayz',
-        'modu',
-        'age',
-        'ddys',
-        'dbku',
+        'demo01',
+        'demo12',
+        'demo06',
+        'demo07',
+        'demo02',
+        'demo08',
+        'demo09',
+        'demo10',
+        'demo03',
+        'demo11',
+        'demo04',
+        'demo05',
+        'demo13',
+        'demo14',
       ],
       SourceAccessGroup.partial: [
-        'guangsu',
-        'jszy',
-        'tianya',
-        'sdzy',
-        'wujin',
-        'maoyan',
-        'youknow',
-        'libvio',
-        'maotai',
+        'demo28',
+        'demo31',
+        'demo29',
+        'demo30',
+        'demo32',
+        'demo33',
+        'demo36',
+        'demo35',
+        'demo34',
       ],
       SourceAccessGroup.restricted: [
-        'dytt',
-        'ruyi',
-        'bfzy',
-        'ikun',
-        'lzi',
-        'yhzy',
-        'suoni',
-        'zuida',
-        'kuaiche',
-        'moduzy',
-        'olevod',
-        'czzy',
-        'thanju',
+        'demo15',
+        'demo16',
+        'demo17',
+        'demo18',
+        'demo19',
+        'demo23',
+        'demo20',
+        'demo27',
+        'demo24',
+        'demo21',
+        'demo26',
+        'demo25',
+        'demo22',
       ],
     };
     for (final entry in expected.entries) {
@@ -75,15 +75,15 @@ void main() {
         );
       }
     }
-    for (final id in ['guangsu', 'jszy', 'tianya', 'sdzy', 'wujin']) {
+    for (final id in ['demo28', 'demo31', 'demo29', 'demo30', 'demo32']) {
       final item = source(id).effectiveAccess(true);
       expect(item.search, isFalse, reason: id);
       expect(item.supportsAutomaticPlayback, isTrue, reason: id);
     }
-    for (final id in ['maoyan', 'youknow', 'libvio', 'maotai']) {
+    for (final id in ['demo33', 'demo36', 'demo35', 'demo34']) {
       expect(source(id).supportsAutomaticPlayback, isFalse, reason: id);
     }
-    expect(source('dbku').accessNote, contains('首页列表本轮超时'));
+    expect(source('demo14').accessNote, contains('首页列表本轮超时'));
   });
 
   test(
@@ -91,19 +91,19 @@ void main() {
     () async {
       SharedPreferences.setMockInitialValues({
         'vod_source_enabled_overrides_v1':
-            '{"iqiyi":false,"zuida":true,"jszy":true,"youknow":true}',
+            '{"demo12":false,"demo27":true,"demo31":true,"demo36":true}',
       });
       final c = ProviderContainer(
         overrides: [
           vodSourceConfigProvider.overrideWith(
             (_) async => [
               for (final id in [
-                'zuida',
-                'jszy',
-                'youknow',
-                'iqiyi',
-                'hhzy',
-                'ddys',
+                'demo27',
+                'demo31',
+                'demo36',
+                'demo12',
+                'demo06',
+                'demo13',
               ])
                 source(id),
             ],
@@ -113,19 +113,19 @@ void main() {
       addTearDown(c.dispose);
       final registry = await c.read(vodSourceRegistryProvider.future);
       expect(registry.enabledSources.map((s) => s.id), [
-        'hhzy',
-        'ddys',
-        'zuida',
-        'jszy',
-        'youknow',
+        'demo06',
+        'demo13',
+        'demo27',
+        'demo31',
+        'demo36',
       ]);
       expect(registry.searchableSources.map((s) => s.id), [
-        'hhzy',
-        'ddys',
-        'zuida',
-        'youknow',
+        'demo06',
+        'demo13',
+        'demo27',
+        'demo36',
       ]);
-      expect(registry.findById('youknow')!.supportsAutomaticPlayback, isFalse);
+      expect(registry.findById('demo36')!.supportsAutomaticPlayback, isFalse);
     },
   );
 
@@ -133,10 +133,10 @@ void main() {
     'catalog, enabled and searchable views honor policy and explicit overrides',
     () async {
       final remote = [
-        source('dytt', enabled: false),
-        source('maoyan'),
-        source('sdzy'),
-        source('subo'),
+        source('demo15', enabled: false),
+        source('demo33'),
+        source('demo30'),
+        source('demo01'),
       ];
       ProviderContainer session() => ProviderContainer(
         overrides: [vodSourceConfigProvider.overrideWith((_) async => remote)],
@@ -145,27 +145,27 @@ void main() {
       addTearDown(c.dispose);
       var registry = await c.read(vodSourceRegistryProvider.future);
       expect(registry.allSources, hasLength(4));
-      expect(registry.enabledSources.map((s) => s.id), ['subo']);
+      expect(registry.enabledSources.map((s) => s.id), ['demo01']);
       final changes = c.read(sourceAccessOverridesProvider.notifier);
       await Future.wait([
-        changes.setEnabled('dytt', true),
-        changes.setEnabled('sdzy', true),
+        changes.setEnabled('demo15', true),
+        changes.setEnabled('demo30', true),
       ]);
       registry = await c.read(vodSourceRegistryProvider.future);
       expect(registry.enabledSources.map((s) => s.id), [
-        'subo',
-        'dytt',
-        'sdzy',
+        'demo01',
+        'demo15',
+        'demo30',
       ]);
-      expect(registry.searchableSources.map((s) => s.id), ['subo', 'dytt']);
-      expect(registry.findById('maoyan')!.supportsAutomaticPlayback, isFalse);
+      expect(registry.searchableSources.map((s) => s.id), ['demo01', 'demo15']);
+      expect(registry.findById('demo33')!.supportsAutomaticPlayback, isFalse);
       final restart = session();
       addTearDown(restart.dispose);
       final restored = await restart.read(vodSourceRegistryProvider.future);
       expect(restored.enabledSources.map((s) => s.id), [
-        'subo',
-        'dytt',
-        'sdzy',
+        'demo01',
+        'demo15',
+        'demo30',
       ]);
     },
   );
@@ -176,22 +176,22 @@ void main() {
       SharedPreferences.setMockInitialValues({
         'vod_source_config_remote_cache': '''
           {"sources":[
-            {"id":"subo","baseUri":"https://example.org"},
-            {"id":"dbzy","baseUri":"https://example.org","priority":1},
-            {"id":"kuaibo","baseUri":"https://example.org","enabled":false}
+            {"id":"demo01","baseUri":"https://example.org"},
+            {"id":"retired1","baseUri":"https://example.org","priority":1},
+            {"id":"retired2","baseUri":"https://example.org","enabled":false}
           ]}
         ''',
-        'selected_vod_source_id': 'dbzy',
-        'vod_source_enabled_overrides_v1': '{"dbzy":true,"kuaibo":true}',
+        'selected_vod_source_id': 'retired1',
+        'vod_source_enabled_overrides_v1': '{"retired1":true,"retired2":true}',
       });
       final c = ProviderContainer();
       addTearDown(c.dispose);
       c.listen(selectedVodSourceProvider, (_, _) {});
       final registry = await c.read(vodSourceRegistryProvider.future);
-      expect(registry.allSources.map((source) => source.id), ['subo']);
-      expect(registry.searchableSources.map((source) => source.id), ['subo']);
+      expect(registry.allSources.map((source) => source.id), ['demo01']);
+      expect(registry.searchableSources.map((source) => source.id), ['demo01']);
       await Future<void>.delayed(Duration.zero);
-      expect(c.read(selectedVodSourceProvider).value?.id, 'subo');
+      expect(c.read(selectedVodSourceProvider).value?.id, 'demo01');
     },
   );
 
@@ -199,12 +199,12 @@ void main() {
     'old selection does not opt in, disabling current falls back, and last off is recoverable',
     () async {
       SharedPreferences.setMockInitialValues({
-        'selected_vod_source_id': 'dytt',
+        'selected_vod_source_id': 'demo15',
       });
       final c = ProviderContainer(
         overrides: [
           vodSourceConfigProvider.overrideWith(
-            (_) async => [source('dytt'), source('subo')],
+            (_) async => [source('demo15'), source('demo01')],
           ),
         ],
       );
@@ -212,20 +212,20 @@ void main() {
       c.listen(selectedVodSourceProvider, (_, _) {});
       await c.read(vodSourceRegistryProvider.future);
       await Future<void>.delayed(Duration.zero);
-      expect(c.read(selectedVodSourceProvider).value?.id, 'subo');
+      expect(c.read(selectedVodSourceProvider).value?.id, 'demo01');
       final changes = c.read(sourceAccessOverridesProvider.notifier);
-      await changes.setEnabled('dytt', true);
+      await changes.setEnabled('demo15', true);
       final registry = await c.read(vodSourceRegistryProvider.future);
       await c
           .read(selectedVodSourceProvider.notifier)
-          .select(registry.findById('dytt')!);
-      await changes.setEnabled('dytt', false);
-      expect(c.read(selectedVodSourceProvider).value?.id, 'subo');
-      await changes.setEnabled('subo', false);
+          .select(registry.findById('demo15')!);
+      await changes.setEnabled('demo15', false);
+      expect(c.read(selectedVodSourceProvider).value?.id, 'demo01');
+      await changes.setEnabled('demo01', false);
       expect(c.read(selectedVodSourceProvider).hasError, isTrue);
-      await changes.setEnabled('dytt', true);
+      await changes.setEnabled('demo15', true);
       await Future<void>.delayed(Duration.zero);
-      expect(c.read(selectedVodSourceProvider).value?.id, 'dytt');
+      expect(c.read(selectedVodSourceProvider).value?.id, 'demo15');
     },
   );
 }

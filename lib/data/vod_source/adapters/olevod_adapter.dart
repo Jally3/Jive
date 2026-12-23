@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'package:crypto/crypto.dart';
 import 'package:http/http.dart' as http;
+import '../../../domain/vod_settings.dart';
 import '../../../domain/video.dart';
 import '../../../domain/vod_source.dart';
 import '../../video_repository.dart';
@@ -397,7 +398,8 @@ Map<String, dynamic> _dataMap(Map<String, dynamic> json) {
 String _imageUrl(String pic) {
   if (pic.startsWith('https://')) return pic;
   if (pic.isEmpty || pic.startsWith('http://')) return '';
-  return 'https://static.olelive.com/$pic';
+  final origin = VodSettings.current.imageOrigin;
+  return origin.isEmpty ? '' : '$origin/$pic';
 }
 
 String _httpsOrEmpty(String value) {

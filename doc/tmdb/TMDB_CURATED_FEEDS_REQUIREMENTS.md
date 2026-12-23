@@ -124,7 +124,7 @@ Jive 当前首页列表来自所选 VOD 源。不同源对“热门”“高分�
 - `VideoFeed` 已定义 `updated / popular / newReleases / topRated`。
 - 首页原有“更新 / 热门”，现已调整为“默认 / 最新 / 最热 / 高分”。
 - “默认”继续使用当前 VOD Adapter 的原生列表。
-- AGE 当前能按 `time` 和 `click` 排序，但其他源未必具备对应能力。
+- 动画接口 当前能按 `time` 和 `click` 排序，但其他源未必具备对应能力。
 
 本需求使用 TMDB 建立与 VOD 协议无关的统一榜单。TMDB 结果本身不可播放，必须映射到当前 VOD 源的 `Video` 后才能进入详情和播放器。
 
@@ -589,7 +589,7 @@ Jive App
   → 在当前 VOD 源进行本地搜索和匹配
 ```
 
-Jive 已经从 `https://hey-rickytse.com/data/vod_sources.json` 加载远程源配置，因此榜单可以沿用同一 HTTPS 域名和“远程成功 → 最近缓存 → 错误态”的客户端模式，但必须使用独立 URL、独立缓存键和独立 schema，不能把榜单塞进 `vod_sources.json`。
+Jive 已经从 `https://catalog.example.invalid/sources.json` 加载远程源配置，因此榜单可以沿用同一 HTTPS 域名和“远程成功 → 最近缓存 → 错误态”的客户端模式，但必须使用独立 URL、独立缓存键和独立 schema，不能把榜单塞进 `vod_sources.json`。
 
 静态 JSON 的能力边界：
 

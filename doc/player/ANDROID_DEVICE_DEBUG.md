@@ -78,7 +78,7 @@ adb -s T9Y0221910001175 shell am start -n com.jive.app.jive/.MainActivity --ez j
 
 - 原路径及仅关闭 Impeller：同一海思 AVC 解码器配置 ImageReader 输出时失败，
   `setBufferCount(6) returned Invalid argument`；代理与直连均失败。媒体请求已有 HTTP 200 和数据返回。
-- 本次安装调试 APK、启用 SurfaceTexture 对照后，电影天堂 `dytt` 来源
+- 本次安装调试 APK、启用 SurfaceTexture 对照后，示例影库 `demo15` 来源
   《玉簟秋》第 04 集（资源 84806）起播成功，画面截图已确认。
 - 起播 trace `pb-1793366989315829`：`result=success`，总耗时 3946.029 ms，
   HLS 代理模式 `streamingAndCaching`、`usedProxy=true`。

@@ -32,7 +32,7 @@ import 'fixtures/home_discovery_fixture.dart';
 import 'support/navigation_frames.dart';
 
 final _testSource = VodSource(
-  id: 'storm',
+  id: 'legacy',
   name: '测试源',
   baseUri: Uri.parse('https://test.example.com/api.php/provide/vod'),
   adapterType: 'mac_cms_v10',
@@ -543,7 +543,7 @@ void main() {
       video: const Video(
         id: '1',
         title: '追更剧集',
-        sourceId: 'storm',
+        sourceId: 'legacy',
         category: '连续剧',
       ),
       createdAt: now,
@@ -633,7 +633,7 @@ void main() {
     await tester.pump(const Duration(milliseconds: 500));
     expect(find.text('搜索尚未验证'), findsNWidgets(2));
     final prefs = await SharedPreferences.getInstance();
-    expect(prefs.getString('source_health_v1'), contains('storm|'));
+    expect(prefs.getString('source_health_v1'), contains('legacy|'));
     expect(prefs.getString('source_health_v1'), contains('alt|'));
   });
 
@@ -668,7 +668,7 @@ void main() {
       await tester.pumpAndSettle();
       final prefs = await SharedPreferences.getInstance();
       expect(prefs.getString('source_health_v1'), contains('alt|'));
-      expect(prefs.getString('source_health_storm'), isNull);
+      expect(prefs.getString('source_health_legacy'), isNull);
       expect(container.read(selectedVodSourceProvider).value!.id, originalId);
       expect(find.text('来源健康记录'), findsOneWidget);
       expect(find.byType(TextField), findsNothing);
@@ -860,13 +860,13 @@ void main() {
           VodSourceCustomizationStore.storageKey: jsonEncode({
             'schemaVersion': 1,
             'sources': {
-              'storm': {
+              'legacy': {
                 'displayName': '名字很长的个人专属高清电影综艺资源站',
                 'tags': ['movie', 'series', 'animation', 'variety'],
                 'note': '这里是一段很长的个人备注，需要截断而不能挤出屏幕',
               },
             },
-            'pinnedSourceIds': ['storm'],
+            'pinnedSourceIds': ['legacy'],
           }),
         });
         final container = ProviderContainer(overrides: _testOverrides);
@@ -894,14 +894,14 @@ void main() {
         for (final label in ['完成', '导入 JSON', '检测已开启来源', '筛选']) {
           expect(find.text(label).hitTestable(), findsOneWidget, reason: label);
         }
-        final firstRow = find.byKey(const ValueKey('managed-source-storm'));
+        final firstRow = find.byKey(const ValueKey('managed-source-legacy'));
         expect(
           tester.element(firstRow).appColors.accentForeground,
           brightness == Brightness.dark
               ? const Color(0xffb4acff)
               : const Color(0xff6353b5),
         );
-        await tester.tap(find.byKey(const ValueKey('source-menu-storm')));
+        await tester.tap(find.byKey(const ValueKey('source-menu-legacy')));
         await tester.pumpAndSettle();
         expect(find.text('检测来源').hitTestable(), findsOneWidget);
         expect(find.text('编辑').hitTestable(), findsOneWidget);

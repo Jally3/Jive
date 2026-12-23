@@ -130,7 +130,7 @@ PlaybackSelection? selectionFor(
   if (match == null) return null;
   final (selectedLine, matched) = match;
   if (selectedLine.identity.isEmpty || matched.identity.isEmpty) return null;
-  // Some sources (including AGE) give every part of an episode the same
+  // Some sources give every part of an episode the same
   // identity. Scope only those cache/history keys by the full, verified label.
   final shared = _sharedIdentity(selectedLine, matched);
   if (shared && _label(episode).isEmpty) return null;

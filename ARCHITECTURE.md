@@ -131,8 +131,8 @@ lib/data/
     ├── vod_source_preferences.dart   # selectedVodSourceProvider（持久化全局源）
     └── adapters/
         ├── mac_cms_v10_adapter.dart  # Mac CMS V10 解析实现
-        ├── age_adapter.dart          # AGE JSON API（age_v2）；剧集 URL 为 resolver 句柄
-        ├── olevod_adapter.dart       # 欧乐 JSON API（olevod_v1）；_vv 签名 + 直链 HLS
+        ├── age_adapter.dart          # 动画 JSON 接口 API（age_v2）；剧集 URL 为 resolver 句柄
+        ├── olevod_adapter.dart       # 签名 JSON API（olevod_v1）；_vv 签名 + 直链 HLS
         ├── syncnext_plugin_adapter.dart  # Syncnext JS 插件（syncnext_plugin）
         ├── syncnext_plugin_models.dart
         └── syncnext_plugin_runtime.dart  # flutter_js + $http/$next 桥
@@ -300,7 +300,7 @@ watchHistoryControllerProvider
 
 - `selectedVodSourceProvider`：全局浏览源，持久化到 SharedPreferences，决定首页与分类，并提供普通搜索的默认来源。
 - `recentPlaybackSourceProvider`：本机最近观看的来源 ID。主动播放和手动换源在连续在线播放约 5 秒后写入。
-- 搜索页：`MultiSourceSearchController` 维护 `SearchSessionState`（关键词、当前来源、上次观看来源、每源状态与 generation）。普通搜索优先派发可用的上次观看来源，其余按现有顺序双并发查询。「综合」与「按来源」共享队列及结果。当前源复核入口先查指定来源，可手动补查。首轮显式搜索和综合刷新尝试各来源，自动分页继续遵守健康退避。各来源独立保存分页、加载、错误、总数和结果列表滚动位置。首次查询失败时隐藏 Tab，可在「更多」重试，成功后按原顺序插回。暴风资源关键词搜索使用每页 10 条、最多 3 页的预算，并按完整关键词过滤标题。相同「关键词 + 来源 + 页码」的结果缓存约 7 分钟。
+- 搜索页：`MultiSourceSearchController` 维护 `SearchSessionState`（关键词、当前来源、上次观看来源、每源状态与 generation）。普通搜索优先派发可用的上次观看来源，其余按现有顺序双并发查询。「综合」与「按来源」共享队列及结果。当前源复核入口先查指定来源，可手动补查。首轮显式搜索和综合刷新尝试各来源，自动分页继续遵守健康退避。各来源独立保存分页、加载、错误、总数和结果列表滚动位置。首次查询失败时隐藏 Tab，可在「更多」重试，成功后按原顺序插回。示例资源关键词搜索使用每页 10 条、最多 3 页的预算，并按完整关键词过滤标题。相同「关键词 + 来源 + 页码」的结果缓存约 7 分钟。
 - 跨源：`CrossSourceSearchService` 接收不依赖 `VideoRef` 的 `VideoSearchTarget`，为首页策展未匹配卡片与详情页提供共享的最多 3 源检索、`VideoMatcher` 严格匹配和播放解析。`DetailSourceController` 维护 `activeVideo`、各源检测状态与独立切换/检测代次；点击来源后自动严格匹配并校验播放信息，原子切换且失败保留旧详情。批量检测最多 3 源并发，结果在全部来源弹窗逐行刷新，检测后未确认有资源的来源（未找到同片、缺集、匹配歧义、请求失败）按结果确认顺序实时移至末尾（200ms 合并，按压/滚动/切源时延后并保护可见行锚点）；未检测及检测中不改变分组，重试找到资源后恢复正常组。当前源固定顶部，普通组沿用个人排序；关闭/停止后不再派发，顶部来源栏保持有限手动入口。
 
 ## 6. 数据层设计
@@ -341,7 +341,7 @@ VideoRef
 ```
 
 - 所有资源键（缓存、收藏、历史、Widget Key）使用 `globalId`，不同源的相同 `vod_id` 互不覆盖。
-- 旧本地数据缺少 `sourceId` 时，`Video.fromJson` 迁移为默认值 `storm`。
+- 旧本地数据缺少 `sourceId` 时，`Video.fromJson` 迁移为默认值 `legacy`。
 - 收藏仍保存具体来源资源；详情页切源不会自动改变收藏。
 - 观看历史记录实际播放的来源和资源 ID，继续播放时从该来源刷新地址。
 
@@ -355,7 +355,7 @@ VideoRef
 
 ### 6.1.3 内容源与播放线路分离
 
-- `VodSource`：内容源（"暴风资源 / 来源 A / 来源 B"）。
+- `VodSource`：内容源（"示例资源 / 来源 A / 来源 B"）。
 - `PlaybackLine`：同一资源 `vod_play_url` 中以 `$$$` 分隔的线路。解析模型保留全部有效线路，第一期界面只实现内容源切换。
 
 ### 6.2 播放地址接口

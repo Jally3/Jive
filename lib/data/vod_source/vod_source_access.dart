@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../../domain/vod_settings.dart';
 import '../../domain/vod_source.dart';
 
 enum SourceAccessGroup { mainland, restricted, partial, other }
@@ -59,37 +60,10 @@ enum _Profile {
   final bool playback;
 }
 
-_Profile _catalogProfile(String id) => switch (id) {
-  'subo' || 'jinying' || 'bdzy' || 'modu' => _Profile.intermittent,
-  'iqiyi' ||
-  'hhzy' ||
-  'zy360' ||
-  'uku' ||
-  'ffzy' ||
-  'hongniu' ||
-  'bayz' ||
-  'age' => _Profile.mainland,
-  'ddys' => _Profile.pluginIntermittent,
-  'dbku' => _Profile.categoryPlayback,
-  'dytt' ||
-  'ruyi' ||
-  'bfzy' ||
-  'ikun' ||
-  'lzi' ||
-  'suoni' ||
-  'moduzy' ||
-  'thanju' => _Profile.restricted,
-  'yhzy' || 'kuaiche' => _Profile.restrictedWithoutSearch,
-  'czzy' || 'olevod' => _Profile.denied,
-  'zuida' => _Profile.incompleteCatalog,
-  'guangsu' || 'tianya' || 'sdzy' => _Profile.browseIntermittent,
-  'jszy' || 'wujin' => _Profile.searchDenied,
-  'maoyan' => _Profile.certificate,
-  'maotai' => _Profile.catalogOnly,
-  'libvio' => _Profile.pluginCatalog,
-  'youknow' => _Profile.pluginMediaTimeout,
-  _ => _Profile.other,
-};
+final _profilesByName = _Profile.values.asNameMap();
+
+_Profile _catalogProfile(String id) =>
+    _profilesByName[VodSettings.current.profiles[id]] ?? _Profile.other;
 
 extension VodSourceAccess on VodSource {
   _Profile get _profile => isLocalImport ? _Profile.other : _catalogProfile(id);

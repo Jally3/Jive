@@ -22,7 +22,7 @@ void main() {
                 'id': 9,
                 'name': '剧名 第二季',
                 'playlists': {
-                  'ffm3u8': [
+                  'line1': [
                     ['第1集（上）', 'upper'],
                     ['第1集（下）', 'lower'],
                     ['第2集', 'second'],
@@ -37,12 +37,12 @@ void main() {
       addTearDown(client.close);
       final video = await AgeAdapter(client).resolvePlayback(
         VodSource(
-          id: 'age',
-          name: 'AGE',
-          baseUri: Uri.parse('https://age.example.com'),
+          id: 'demo05',
+          name: '示例动画',
+          baseUri: Uri.parse('https://animation.example.invalid'),
           adapterType: AgeAdapter.adapterTypeName,
         ),
-        const VideoRef(sourceId: 'age', sourceVideoId: '9'),
+        const VideoRef(sourceId: 'demo05', sourceVideoId: '9'),
       );
       const prior = Episode(id: '1', name: '第1集 (下)', url: '');
       final target = matchSourceSwitchEpisode(prior, video.episodes)!;
@@ -311,7 +311,7 @@ void main() {
     addTearDown(client.close);
     final video = await MacCmsV10Adapter(client).resolvePlayback(
       _source,
-      const VideoRef(sourceId: 'storm', sourceVideoId: '7'),
+      const VideoRef(sourceId: 'legacy', sourceVideoId: '7'),
     );
     expect(video.playbackLines.single.episodes, hasLength(2));
     expect(selectionFor(video, video.episodes.first), isNull);
@@ -434,7 +434,7 @@ void main() {
     );
     final video = await adapter.resolvePlayback(
       _source,
-      const VideoRef(sourceId: 'storm', sourceVideoId: '7'),
+      const VideoRef(sourceId: 'legacy', sourceVideoId: '7'),
     );
     expect(video.playbackLines, hasLength(2));
     expect(video.playbackLines.first.identity, 'macv10:line:0:线路a');
@@ -585,7 +585,7 @@ void main() {
       identity: 'ep:1',
     );
     final previous = PlaybackSelection(
-      sourceId: 'storm',
+      sourceId: 'legacy',
       sourceVideoId: '7',
       title: '测试片',
       playbackLineIdentity: 'line:b',
@@ -605,7 +605,7 @@ void main() {
     final fresh = Video(
       id: '7',
       title: '测试片',
-      sourceId: 'storm',
+      sourceId: 'legacy',
       playbackLines: const [
         PlaybackLine(
           id: '0',
@@ -654,7 +654,7 @@ void main() {
         identity: 'old-identity',
       );
       final previous = PlaybackSelection(
-        sourceId: 'storm',
+        sourceId: 'legacy',
         sourceVideoId: '7',
         title: '测试片',
         playbackLineIdentity: 'line:b',
@@ -674,7 +674,7 @@ void main() {
       final fresh = Video(
         id: '7',
         title: '测试片',
-        sourceId: 'storm',
+        sourceId: 'legacy',
         playbackLines: const [
           PlaybackLine(
             id: '0',
@@ -721,7 +721,7 @@ void main() {
         identity: 'ep:1',
       );
       final previous = PlaybackSelection(
-        sourceId: 'storm',
+        sourceId: 'legacy',
         sourceVideoId: '7',
         title: '测试片',
         playbackLineIdentity: 'line:b',
@@ -735,7 +735,7 @@ void main() {
       final fresh = Video(
         id: '7',
         title: '测试片',
-        sourceId: 'storm',
+        sourceId: 'legacy',
         playbackLines: const [
           PlaybackLine(
             id: '0',
@@ -782,7 +782,7 @@ void main() {
       final fresh = Video(
         id: '7',
         title: '测试片',
-        sourceId: 'storm',
+        sourceId: 'legacy',
         playbackLines: const [
           PlaybackLine(
             id: '0',
@@ -837,7 +837,7 @@ void main() {
 }
 
 final _source = VodSource(
-  id: 'storm',
+  id: 'legacy',
   name: '测试源',
   baseUri: Uri.parse('https://test.example.com/api.php/provide/vod'),
   adapterType: 'mac_cms_v10',

@@ -305,7 +305,7 @@ List<HlsSegment> _groups(
   return out;
 }
 
-/// 电影天堂中插形态：1+3 段、约 16 秒，夹在 5 段节奏组之间。
+/// 示例影库中插形态：1+3 段、约 16 秒，夹在 5 段节奏组之间。
 List<HlsSegment> _adClip(String prefix) => [
   seg('cdn', '${prefix}0', 6.67, discontinuity: true),
   seg('cdn', '${prefix}1', 2.13, discontinuity: true),

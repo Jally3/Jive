@@ -17,13 +17,13 @@ import 'package:jive/features/search/multi_source_search_controller.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 final _testSource = VodSource(
-  id: 'storm',
+  id: 'legacy',
   name: '测试源',
   baseUri: Uri.parse('https://test.example.com/api.php/provide/vod'),
   adapterType: 'mac_cms_v10',
 );
 
-VideoRef _ref(String id) => VideoRef(sourceId: 'storm', sourceVideoId: id);
+VideoRef _ref(String id) => VideoRef(sourceId: 'legacy', sourceVideoId: id);
 
 void main() {
   test(
@@ -96,11 +96,11 @@ void main() {
   );
 
   test(
-    '暴风资源 search filters titles and stops after three pages of ten',
+    '示例资源 search filters titles and stops after three pages of ten',
     () async {
       final source = VodSource(
-        id: 'bfzy',
-        name: '暴风资源',
+        id: 'demo17',
+        name: '示例资源',
         baseUri: _testSource.baseUri,
         adapterType: _testSource.adapterType,
       );
@@ -845,7 +845,7 @@ void main() {
     expect(page.items.single.title, '测试片');
     expect(page.items.single.description, '简介');
     expect(page.items.single.year, '2026');
-    expect(page.items.single.sourceId, 'storm');
+    expect(page.items.single.sourceId, 'legacy');
     expect(page.items.single.episodes, isEmpty);
   });
 

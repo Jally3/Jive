@@ -182,8 +182,8 @@ void main() {
     'one management entry can enable and disable a restricted source',
     (tester) async {
       final sources = [
-        _site(id: 'age', name: '新 AGE', adapterType: 'age_v2'),
-        _site(id: 'dytt', name: '电影天堂', adapterType: 'mac_cms_v10'),
+        _site(id: 'demo05', name: '示例动画', adapterType: 'age_v2'),
+        _site(id: 'demo15', name: '示例影库', adapterType: 'mac_cms_v10'),
       ];
       await tester.pumpWidget(
         ProviderScope(
@@ -205,16 +205,16 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(find.text('打开来源'));
       await tester.pumpAndSettle();
-      expect(find.text('新 AGE').hitTestable(), findsOneWidget);
+      expect(find.text('示例动画').hitTestable(), findsOneWidget);
       expect(find.text('网络受限 · 1'), findsNothing);
-      expect(find.text('电影天堂'), findsNothing);
+      expect(find.text('示例影库'), findsNothing);
       await tester.tap(find.text('管理来源'));
       await tester.pumpAndSettle();
       expect(find.text('管理更多来源'), findsNothing);
       await tester.tap(find.byTooltip('展开网络受限'));
       await tester.pumpAndSettle();
       expect(find.text('网络受限 · 1'), findsOneWidget);
-      final toggle = find.byKey(const ValueKey('source-access-dytt'));
+      final toggle = find.byKey(const ValueKey('source-access-demo15'));
       expect(tester.widget<Switch>(toggle).value, isFalse);
       await tester.tap(toggle);
       await tester.pumpAndSettle();
@@ -223,8 +223,8 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('网络受限 · 1'), findsOneWidget);
       expect(
-        tester.getTopLeft(find.text('新 AGE')).dy,
-        lessThan(tester.getTopLeft(find.text('电影天堂')).dy),
+        tester.getTopLeft(find.text('示例动画')).dy,
+        lessThan(tester.getTopLeft(find.text('示例影库')).dy),
       );
 
       await tester.tap(find.text('管理来源'));
@@ -234,7 +234,7 @@ void main() {
       await tester.tap(find.text('完成'));
       await tester.pumpAndSettle();
       expect(find.text('网络受限 · 1'), findsNothing);
-      expect(find.text('电影天堂'), findsNothing);
+      expect(find.text('示例影库'), findsNothing);
     },
   );
 
@@ -243,15 +243,15 @@ void main() {
     (tester) async {
       SharedPreferences.setMockInitialValues({
         'vod_source_config_remote_cache':
-            '{"sources":[{"id":"subo","name":"速播资源","baseUri":"https://example.org"}]}',
+            '{"sources":[{"id":"demo01","name":"示例片库","baseUri":"https://example.org"}]}',
       });
       await tester.pumpWidget(
         const ProviderScope(child: MaterialApp(home: SourceManagementPage())),
       );
       await tester.pumpAndSettle();
-      expect(find.text('速播资源'), findsOneWidget);
-      expect(find.text('豆瓣资源'), findsNothing);
-      expect(find.text('快播资源'), findsNothing);
+      expect(find.text('示例片库'), findsOneWidget);
+      expect(find.text('旧来源甲'), findsNothing);
+      expect(find.text('旧来源乙'), findsNothing);
       expect(find.textContaining('当前不可用 ·'), findsNothing);
     },
   );
@@ -510,13 +510,13 @@ void main() {
     (tester) async {
       final repository = _CheckRepository();
       final sources = [
-        _site(id: 'subo', name: '速播资源', adapterType: 'mac_cms_v10'),
+        _site(id: 'demo01', name: '示例片库', adapterType: 'mac_cms_v10'),
         _site(
-          id: 'dytt',
-          name: '电影天堂',
+          id: 'demo15',
+          name: '示例影库',
           adapterType: 'mac_cms_v10',
         ).withAccess(enabled: false, search: true),
-        _site(id: 'bfzy', name: '暴风资源', adapterType: 'mac_cms_v10'),
+        _site(id: 'demo17', name: '示例资源', adapterType: 'mac_cms_v10'),
       ];
       await tester.pumpWidget(
         ProviderScope(
@@ -533,30 +533,30 @@ void main() {
 
       final probe = find.byTooltip('检测网络受限（2 个来源）');
       final expand = find.byTooltip('展开网络受限');
-      expect(find.text('电影天堂'), findsNothing);
+      expect(find.text('示例影库'), findsNothing);
       expect(tester.getCenter(probe).dx, lessThan(tester.getCenter(expand).dx));
       await tester.tap(probe);
       await tester.pump();
       await tester.pump();
 
-      expect(repository.pending.keys, unorderedEquals(['dytt', 'bfzy']));
-      expect(find.text('电影天堂'), findsNothing);
+      expect(repository.pending.keys, unorderedEquals(['demo15', 'demo17']));
+      expect(find.text('示例影库'), findsNothing);
       expect(expand, findsOneWidget);
-      repository.pending['dytt']!.completeError(TimeoutException('timeout'));
-      repository.pending['bfzy']!.complete(
+      repository.pending['demo15']!.completeError(TimeoutException('timeout'));
+      repository.pending['demo17']!.complete(
         const VideoPage(items: [], page: 1, pageCount: 1),
       );
       await tester.pumpAndSettle();
 
       await tester.tap(expand);
       await tester.pumpAndSettle();
-      final row = find.byKey(const ValueKey('managed-source-dytt'));
+      final row = find.byKey(const ValueKey('managed-source-demo15'));
       expect(
         find.descendant(of: row, matching: find.text('列表检测失败')),
         findsOneWidget,
       );
       expect(find.textContaining('列表可用'), findsOneWidget);
-      final toggle = find.byKey(const ValueKey('source-access-dytt'));
+      final toggle = find.byKey(const ValueKey('source-access-demo15'));
       expect(tester.widget<Switch>(toggle).value, isFalse);
     },
   );
@@ -1194,11 +1194,11 @@ void main() {
   ) async {
     SharedPreferences.setMockInitialValues({
       VodSourceCustomizationStore.storageKey:
-          '{"schemaVersion":1,"pinnedSourceIds":["iqiyi"]}',
+          '{"schemaVersion":1,"pinnedSourceIds":["demo12"]}',
     });
     final sources = [
       ..._sources(30),
-      _site(id: 'iqiyi', name: '爱奇艺资源', adapterType: 'mac_cms_v10'),
+      _site(id: 'demo12', name: '示例资源甲', adapterType: 'mac_cms_v10'),
     ];
     await _pumpSheet(tester, sources: sources, selectedId: 's25');
 
@@ -1208,7 +1208,7 @@ void main() {
     expect(_sheetPixels(tester), 0);
     expect(
       tester.getBottomLeft(selected).dy,
-      lessThan(tester.getTopLeft(find.text('爱奇艺资源')).dy),
+      lessThan(tester.getTopLeft(find.text('示例资源甲')).dy),
     );
   });
 
@@ -1229,15 +1229,15 @@ void main() {
       tester,
       sources: [
         ..._sources(1),
-        _site(id: 'iqiyi', name: '爱奇艺资源', adapterType: 'mac_cms_v10'),
-        _site(id: 'age', name: '新 AGE', adapterType: 'age_v2'),
-        _site(id: 'guangsu', name: '光速资源', adapterType: 'mac_cms_v10'),
+        _site(id: 'demo12', name: '示例资源甲', adapterType: 'mac_cms_v10'),
+        _site(id: 'demo05', name: '示例动画', adapterType: 'age_v2'),
+        _site(id: 'demo28', name: '示例资源乙', adapterType: 'mac_cms_v10'),
       ],
       selectedId: 's0',
     );
 
     expect(find.byType(TabBar), findsNothing);
-    final rows = ['源0', '可用 · 2', '新 AGE', '爱奇艺资源', '部分可用 · 1', '光速资源'];
+    final rows = ['源0', '可用 · 2', '示例动画', '示例资源甲', '部分可用 · 1', '示例资源乙'];
     for (var i = 1; i < rows.length; i++) {
       expect(
         tester.getTopLeft(find.text(rows[i - 1])).dy,
@@ -1253,12 +1253,12 @@ void main() {
         tester,
         sources: [
           ..._sources(2),
-          _site(id: 'dbku', name: '独播库'),
+          _site(id: 'demo14', name: '示例站点'),
         ],
-        selectedId: 'dbku',
+        selectedId: 'demo14',
       );
 
-      expect(find.text('独播库'), findsOneWidget);
+      expect(find.text('示例站点'), findsOneWidget);
       expect(find.text('源0'), findsOneWidget);
     },
   );
