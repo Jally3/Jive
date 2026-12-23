@@ -21,10 +21,10 @@ Flutter Android/iOS 视频点播 MVP。列表、搜索和详情直连配置的 V
 - 本地保存最近观看、当前剧集和播放进度，支持继续播放
 - 封面图片缓存和两分钟详情请求缓存（最多 32 条、估算 8 MiB，LRU 与到期自动淘汰）
 - 第三方接口不可用时自动回退到官方演示视频
-- **多 VOD 源架构**：`VodSourceRegistry` + `VodSourceAdapter`（Mac CMS V10、AGE JSON、Syncnext 插件）按源发起请求，源列表优先使用本地成功缓存启动，后台刷新缓存供下次启动使用
+- **多 VOD 源架构**　`VodSourceRegistry` 管理来源，`VodSourceAdapter` 处理不同接口的请求和响应。
 - **全局内容源切换**：首页标题区可切换全局浏览源，切换后首页分类与列表重建。全局浏览源也是普通搜索的默认回退
-- **来源选择与管理**　按 2026-11-22 晚间内地直连复测分为 14 个内地可用、13 个网络受限和 9 个部分可用来源。首页选源将当前来源放在列表首行，其余已开启来源按可用状态分组。点面板顶部「管理来源」可展开分组、开启或探测来源，也可从「我的 → 播放源」进入管理页。网络受限和部分可用来源默认关闭，管理页可手动开启、导入本地来源、检测已开启来源，以及编辑备注和调整组内置顶。搜索页选源作用于当前查询，详情和播放器共用按影片匹配的来源面板。
-- **全来源搜索**：点击搜索按钮或按键盘「搜索」后，双并发查询全部已启用且支持搜索的来源。「综合」和「按来源」共享查询，逐步显示结果。零结果保留 Tab，首次查询失败的来源可在「更多」中重试。暴风资源关键词搜索最多查 3 页，每页 10 条，并按完整标题关键词筛选。
+- **来源选择与管理**　首页选源面板优先显示当前来源，其余已开启来源按可用状态分组。在面板顶部点「管理来源」，或从「我的 → 播放源」进入管理页，可导入、启用、检测来源，编辑备注和调整组内置顶。搜索页选源仅作用于当前查询，详情页和播放器共用按影片匹配的来源面板。
+- **全来源搜索**　提交关键词后，同时查询最多两个已启用且支持搜索的来源，直到查完全部来源。「综合」和「按来源」共享查询结果并逐步展示。首次查询失败的来源可在「更多」中重试。
 - **上次观看来源优先**：主动播放或手动换源并连续在线播放约 5 秒后，本机记住该来源。下次普通搜索优先查询它，「按来源」将其列在首位，「综合」将它的同片版本优先展示。
 - **详情页局部切源**：默认只请求当前源，点击"检测其他来源"才探测最多 3 个备用源；跨源候选确认后原子切换，保留当前选集
 - **资源身份**：`Video` 带 `sourceId`/`sourceVideoId`，`globalId = sourceId:sourceVideoId`；收藏、历史和播放器重试均按源绑定，不同源的相同 `vod_id` 互不冲突
@@ -60,65 +60,59 @@ App 不直连 TMDB，也不包含 TMDB Token。定时任务使用本地生成器
 ```bash
 fvm dart run tool/generate_tmdb_catalog.dart \
   --output assets/tmdb/v1 \
-  --pages 10 \
-  --proxy http://127.0.0.1:1087
+  --pages 10
 ```
 
-本地测试可把 TMDB Read Access Token 单独写入项目根目录 `.tmdb-token`（已被 `.gitignore` 排除）；定时任务则使用 `TMDB_READ_ACCESS_TOKEN` 环境变量。
-不需要代理时可省略 `--proxy`，也可使用 `HTTPS_PROXY` 环境变量。
+本地测试可把 TMDB Read Access Token 单独写入项目根目录的 `.tmdb-token`（已由 `.gitignore` 排除）。定时任务使用 `TMDB_READ_ACCESS_TOKEN` 环境变量。需要代理时，可通过 `--proxy` 参数或 `HTTPS_PROXY` 环境变量指定。
 
-正式版直接请求 `https://hey-rickytse.com/api/tmdb/v1/catalog?feed=...`，按 Feed 保存响应、ETag 与最近验证时间；首次安装或远端不可用时回退 `assets/tmdb/v1/` 中的打包快照。客户端不包含 TMDB Token，Token 只能放在后端 Secret 中。
+正式版从榜单服务获取数据，按 Feed 缓存响应、ETag 和最近验证时间。首次安装或远端不可用时，客户端回退到 `assets/tmdb/v1/` 中的打包快照。
 
 ## VOD 源配置
 
-应用启动时优先使用本地有效 VOD 源配置，后台请求在线 JSON 更新缓存；新配置在下次启动生效，本次会话使用稳定快照。无有效缓存时才等待在线配置。`config/vod_sources.json` 不再声明为 Flutter asset，因此干净 checkout、CI 或新工作树即使没有该文件也可以正常构建。在线配置和缓存都不可用时，启动页会显示“没有可用的来源”，用户可检查网络后重试（重新请求配置），或点击“查看离线下载”进入下载管理并播放已完成的下载。下载任务加载不依赖在线来源服务。
+### JSON 示例
 
-**本地追加**：在「来源管理 → 导入 JSON」选择同格式文件（最多 1 MB）。预览只读取文件，不访问来源；确认后立即追加，不切换当前来源。可连续导入多个文件，保存后不再依赖原文件。默认来源仍按原策略刷新，远端不可用时可使用已导入来源；首次启动无可用来源时也能从错误页导入。
-
-同 ID 的默认来源不可覆盖（以后远端新增同 ID 也以默认来源为准）。同 ID 的本地来源若地址相同则跳过，地址不同须逐条勾选，仅更新地址。管理列表中带「本地导入」的来源可从更多菜单单独移除，不删除记录、备注或下载。本地文件支持 HTTPS 的 `mac_cms_v10`、`age_v2`、`olevod_v1`；不会从用户导入的文件加载远程 JS 插件。
-
-在线配置使用以下字段格式：
+以下名称、ID 和地址均为占位示例，`example.invalid` 不提供实际服务。使用前请替换为已获授权的 HTTPS 接口，并选择与接口匹配的适配器。请勿在公开文档中填写真实来源或访问凭据。
 
 ```json
 {
   "sources": [
     {
-      "id": "storm",
-      "name": "暴风资源",
-      "baseUri": "https://bfzyapi.com/api.php/provide/vod",
+      "id": "demo_source",
+      "name": "示例来源",
+      "baseUri": "https://example.invalid/api/vod",
       "adapterType": "mac_cms_v10",
       "search": true,
       "enabled": true,
-      "priority": 1
-    },
-    {
-      "id": "age",
-      "name": "新 AGE",
-      "baseUri": "https://ageapi.omwjhz.com:18888",
-      "adapterType": "age_v2",
-      "search": true,
-      "enabled": true,
-      "priority": 31,
-      "notification": "AGE 动漫；部分网络可能拦截 18888 端口"
-    },
-    {
-      "id": "dbku",
-      "name": "独播库",
-      "baseUri": "https://www.dbku.tv",
-      "adapterType": "syncnext_plugin",
-      "pluginConfigUri": "https://raw.githubusercontent.com/qoli/syncnextPlugin/main/plugin_dbku/config.json",
-      "search": true,
-      "enabled": true,
-      "priority": 38,
-      "notification": "dbku.tv 线上看"
+      "priority": 1,
+      "notification": "仅用于演示配置格式"
     }
   ]
 }
 ```
 
-`age_v2` 为 AGE 动漫 JSON 源。`olevod_v1` 为欧乐 JSON 源（`_vv` 签名直链，官方阻挡中国 IP）。`syncnext_plugin` 加载官方 Syncnext 插件 `config.json` + `files`，在设备上跑 JS（`$http` / `$next`）。AGE 与插件源暂不支持下载。`Syncnext://MDD`（埋堆堆）无公开契约，不会接入。单条格式错误会被跳过，保留同批有效来源；空配置或请求失败不会覆盖成功缓存。未知 `adapterType` 会被忽略，不会让整张源列表失效。插件脚本默认从 GitHub raw 拉取，网络不可达时该源会加载失败。
+| 字段 | 说明 |
+| --- | --- |
+| `id`、`name` | 唯一且稳定的来源标识和界面显示名称。收藏、历史及播放记录依赖来源标识。 |
+| `baseUri`、`adapterType` | HTTPS 接口地址和对应的适配器类型。示例使用通用的 Mac CMS V10 接口格式。 |
+| `search`、`enabled` | 是否参与搜索、是否默认启用。用户在本机设置的开关优先。 |
+| `priority` | 在线目录按数值从小到大排序，相同时按 `id` 排序。 |
+| `notification` | 可选的来源提示文字。 |
 
-> 来源目录要求有效的 HTTPS 地址。目录保留 `enabled: false` 的来源，供管理页展示。已下线的豆瓣和快播会从旧配置缓存中跳过。用户开关独立保存在本机，优先于来源默认值。检测更新健康记录，既有选择、历史和置顶不会开启来源。
+### 在线配置
+
+启动时优先使用有效缓存，后台刷新成功后，下次启动再应用新配置。没有有效缓存时，应用会等待在线配置。单条格式错误不影响其他有效来源。请求失败或配置为空时保留原缓存。
+
+在线目录保留 `enabled: false` 的条目，供用户在管理页开启。脚本插件还需配置 HTTPS 地址 `pluginConfigUri`。部分适配器不支持下载。
+
+构建时无需提供 `config/vod_sources.json`。如果启动时没有可用来源，可以重试、导入本地配置，或点「查看离线下载」播放已完成的下载。
+
+### 本地导入
+
+在「来源管理 → 导入 JSON」选择同格式文件（最大 1 MB）。预览只读取文件，不访问来源。确认后立即追加，不切换当前来源，保存后不再依赖原文件。
+
+- 仅导入已启用且本地支持的 HTTPS 来源，不加载远程脚本插件。
+- 默认来源不可覆盖。文件内重复的 ID 会被跳过。与已有本地来源同 ID、同适配器时，地址相同则跳过，地址不同须逐条确认后才更新地址。
+- 移除本地来源不会删除观看记录、备注或下载。
 
 > 第三方 VOD 内容和播放源在正式发布前必须完成授权与平台合规确认。
 
